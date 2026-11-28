@@ -6,7 +6,6 @@
 #include "Framework/Core/FluxPrimeBaseController.h"
 #include "FluxPrimeCrowdsController.generated.h"
 
-class UFluxPrimeCrowdsManager;
 class UFluxPrimeCrowdsDebugComponent;
 class UManagerConfiguration;
 
@@ -19,9 +18,6 @@ class FLUXPRIME_API AFluxPrimeCrowdsController : public AFluxPrimeBaseController
 private:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Crowds", meta = (AllowPrivateAccess = true))
 	TObjectPtr<UFluxPrimeCrowdsManager> CrowdsManager;
-
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Crowds|Debug", meta = (AllowPrivateAccess = true))
-	TObjectPtr<UFluxPrimeCrowdsDebugComponent> CrowdsDebug;
 	
 public:
 	AFluxPrimeCrowdsController();
@@ -34,11 +30,5 @@ public:
 	inline UFluxPrimeCrowdsManager* GetCrowdsManager() const
 	{
 		return CrowdsManager;
-	};
-
-	UFUNCTION(BlueprintCallable, BlueprintPure)
-	inline UFluxPrimeCrowdsDebugComponent* GetCrowdsDebugComponent() const
-	{
-		return CrowdsDebug;
 	};
 };

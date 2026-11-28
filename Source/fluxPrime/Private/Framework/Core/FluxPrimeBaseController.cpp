@@ -3,6 +3,7 @@
 
 #include "Framework/Core/FluxPrimeBaseController.h"
 
+#include "Framework/Core/FluxPrimeDebugComponent.h"
 #include "Framework/Net/FluxPrimeNetManager.h"
 
 AFluxPrimeBaseController::AFluxPrimeBaseController()
@@ -15,6 +16,7 @@ AFluxPrimeBaseController::AFluxPrimeBaseController()
 	RootComponent = sceneRoot;
 		
 	NetManager = CreateDefaultSubobject<UFluxPrimeNetManager>(TEXT("NetManager"));
+	EntityDebug = CreateDefaultSubobject<UFluxPrimeDebugComponent>(TEXT("EntityDebug"));
 }
 
 void AFluxPrimeBaseController::OnConstruction(const FTransform& Transform)

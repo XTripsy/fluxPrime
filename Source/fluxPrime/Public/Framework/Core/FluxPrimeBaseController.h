@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "FluxPrimeBaseController.generated.h"
 
+class UFluxPrimeDebugComponent;
 class UFluxPrimeNetManager;
 
 UCLASS(Abstract, NotBlueprintable, HideCategories=(Rendering, Replication, Collision, Input, 
@@ -20,7 +21,10 @@ private:
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Net", meta = (AllowPrivateAccess = true))
 	TObjectPtr<UFluxPrimeNetManager> NetManager;
-		
+	
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Debug", meta = (AllowPrivateAccess = true))
+	TObjectPtr<UFluxPrimeDebugComponent> EntityDebug;
+	
 public:
 	AFluxPrimeBaseController();
 		

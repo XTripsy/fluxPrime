@@ -13,7 +13,6 @@ AFluxPrimeCrowdsController::AFluxPrimeCrowdsController()
 	SetMinNetUpdateFrequency(20);
 	
 	CrowdsManager = CreateDefaultSubobject<UFluxPrimeCrowdsManager>(TEXT("CrowdsManager"));
-	CrowdsDebug = CreateDefaultSubobject<UFluxPrimeCrowdsDebugComponent>(TEXT("CrowdsDebug"));
 }
 
 void AFluxPrimeCrowdsController::BeginPlay()
@@ -30,5 +29,5 @@ void AFluxPrimeCrowdsController::BeginPlay()
 	}
 	
 	CrowdsManager->PreLoading();
-	CrowdsDebug->BindManager(CrowdsManager);
+	EntityDebug->BindManager(CrowdsManager);
 }
