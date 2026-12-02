@@ -3,12 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "FluxPrimeStateIdentity.h"
+#include "FluxPrimeStateConfiguration.h"
 #include "Engine/DataAsset.h"
-#include "FluxPrimeBaseIdentity.generated.h"
+#include "FluxPrimeBaseEntityConfiguration.generated.h"
 
 UCLASS(Abstract)
-class FLUXPRIME_API UFluxPrimeBaseIdentity : public UPrimaryDataAsset
+class FLUXPRIME_API UFluxPrimeBaseEntityConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()
 	
@@ -17,7 +17,7 @@ public:
 	TSoftObjectPtr<UStaticMesh> Mesh;
 	
 	UPROPERTY(EditAnywhere)
-	TObjectPtr<UFluxPrimeStateIdentity> StateIdentity;
+	TObjectPtr<UFluxPrimeStateConfiguration> StateIdentity;
 	
 	UPROPERTY(EditAnywhere)
 	FName Identity;

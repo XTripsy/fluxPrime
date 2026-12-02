@@ -2,7 +2,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Authoring/FluxPrimeAuthoringService.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "ObjectTools.h"
 #include "Editor.h"
@@ -13,6 +13,8 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "PackageTools.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include "Validation/FluxPrimeValidationService.h"
@@ -81,7 +83,7 @@ bool FFluxPrimeCatalogOverflowTest::RunTest(const FString& Parameters)
 	FluxPrimeEditorTest::ConfigureValidManager(Fixture);
 	UPackage* Package = NewObject<UPackage>(nullptr, *FString::Printf(
 		TEXT("/Game/FluxPrimeAutomation/CatalogFull_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)), RF_Transient);
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Package);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Package);
 	for (int32 Index = 0; Index < 128; ++Index)
 	{
 		UFluxPrimeCrowdsIdentity* Identity = NewObject<UFluxPrimeCrowdsIdentity>(Package);
@@ -93,7 +95,7 @@ bool FFluxPrimeCatalogOverflowTest::RunTest(const FString& Parameters)
 	}
 
 	const FFluxPrimeResolvedProfile Context = FFluxPrimeConfigurationResolver::ResolveObjects(Fixture.Manager, Catalog);
-	UFluxPrimeEntityCatalogIdentity* Candidate = DuplicateObject<UFluxPrimeEntityCatalogIdentity>(Catalog, GetTransientPackage());
+	UFluxPrimeEntityCatalogConfiguration* Candidate = DuplicateObject<UFluxPrimeEntityCatalogConfiguration>(Catalog, GetTransientPackage());
 	UFluxPrimeCrowdsIdentity* Overflow = NewObject<UFluxPrimeCrowdsIdentity>(Package);
 	Overflow->Identity = TEXT("Overflow");
 	FFluxPrimeArchetypeEntityCatalog Entry;
@@ -149,8 +151,8 @@ bool FFluxPrimeRegistrationUndoTest::RunTest(const FString& Parameters)
 	UPackage* VATPackage = NewObject<UPackage>(nullptr, *FString::Printf(
 		TEXT("/Game/FluxPrimeAutomation/VAT_%s"), *Suffix), RF_Transient);
 
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(CatalogPackage);
-	UFluxPrimeStateIdentity* State = NewObject<UFluxPrimeStateIdentity>(ContentPackage);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(CatalogPackage);
+	UFluxPrimeStateConfiguration* State = NewObject<UFluxPrimeStateConfiguration>(ContentPackage);
 	UFluxPrimeAnimationData* VAT = NewObject<UFluxPrimeAnimationData>(VATPackage, TEXT("VAT"));
 	UFluxPrimeCrowdsIdentity* Identity = NewObject<UFluxPrimeCrowdsIdentity>(ContentPackage);
 	Identity->Identity = TEXT("Undoable");
@@ -253,13 +255,13 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 		return true;
 	}
 
-	UFluxPrimeBaseIdentity* Identity = nullptr;
-	UFluxPrimeStateIdentity* State = nullptr;
+	UFluxPrimeBaseEntityConfiguration* Identity = nullptr;
+	UFluxPrimeStateConfiguration* State = nullptr;
 	UFluxPrimeAnimationData* VAT = nullptr;
 	for (UObject* Asset : Result.CreatedAssets)
 	{
-		if (!Identity) Identity = Cast<UFluxPrimeBaseIdentity>(Asset);
-		if (!State) State = Cast<UFluxPrimeStateIdentity>(Asset);
+		if (!Identity) Identity = Cast<UFluxPrimeBaseEntityConfiguration>(Asset);
+		if (!State) State = Cast<UFluxPrimeStateConfiguration>(Asset);
 		if (!VAT) VAT = Cast<UFluxPrimeAnimationData>(Asset);
 	}
 	if (!TestNotNull(TEXT("Identity exists"), Identity) || !TestNotNull(TEXT("State exists"), State) ||
@@ -303,7 +305,7 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 
 	if (bReloaded)
 	{
-		UFluxPrimeBaseIdentity* Reloaded = FindObject<UFluxPrimeBaseIdentity>(nullptr, *IdentityPath);
+		UFluxPrimeBaseEntityConfiguration* Reloaded = FindObject<UFluxPrimeBaseEntityConfiguration>(nullptr, *IdentityPath);
 		if (TestNotNull(TEXT("Identity comes back after reload"), Reloaded))
 		{
 			UFluxPrimeCrowdsIdentity* Crowds = Cast<UFluxPrimeCrowdsIdentity>(Reloaded);

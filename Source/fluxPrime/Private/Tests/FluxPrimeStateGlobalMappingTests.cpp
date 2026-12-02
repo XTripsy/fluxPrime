@@ -5,7 +5,7 @@
 #include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateMachineSystem.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Data/FluxPrimeStateData.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "NativeGameplayTags.h"
 
@@ -25,14 +25,14 @@ FFluxPrimeStateDataEditor MakeEntry(FGameplayTag StateTag, bool bIdle)
 	return Entry;
 }
 
-UFluxPrimeStateIdentity* MakeStateIdentity(UObject* Outer, const TArray<FFluxPrimeStateDataEditor>& Entries)
+UFluxPrimeStateConfiguration* MakeStateIdentity(UObject* Outer, const TArray<FFluxPrimeStateDataEditor>& Entries)
 {
-	UFluxPrimeStateIdentity* Identity = NewObject<UFluxPrimeStateIdentity>(Outer);
+	UFluxPrimeStateConfiguration* Identity = NewObject<UFluxPrimeStateConfiguration>(Outer);
 	Identity->StateData = Entries;
 	return Identity;
 }
 
-UFluxPrimeCrowdsIdentity* MakeCrowdIdentity(UObject* Outer, FName Name, UFluxPrimeStateIdentity* StateIdentity)
+UFluxPrimeCrowdsIdentity* MakeCrowdIdentity(UObject* Outer, FName Name, UFluxPrimeStateConfiguration* StateIdentity)
 {
 	UFluxPrimeCrowdsIdentity* Identity = NewObject<UFluxPrimeCrowdsIdentity>(Outer);
 	Identity->Identity = Name;
@@ -75,9 +75,9 @@ bool FFluxPrimeStateGlobalMappingTest::RunTest(const FString& Parameters)
 	};
 
 	// The same two states are authored in opposite asset order.
-	UFluxPrimeStateIdentity* StateA = MakeStateIdentity(Outer, {
+	UFluxPrimeStateConfiguration* StateA = MakeStateIdentity(Outer, {
 		MakeEntry(TAG_StateMappingIdle, true), MakeEntry(TAG_StateMappingWalk, false) });
-	UFluxPrimeStateIdentity* StateB = MakeStateIdentity(Outer, {
+	UFluxPrimeStateConfiguration* StateB = MakeStateIdentity(Outer, {
 		MakeEntry(TAG_StateMappingWalk, false), MakeEntry(TAG_StateMappingIdle, true) });
 
 	TArray<FFluxPrimeArchetypeEntityCatalog> Catalog;
@@ -122,7 +122,7 @@ bool FFluxPrimeStateGlobalMappingTest::RunTest(const FString& Parameters)
 		System.GetRuntimeDataStateMachine()[0].State.Num(), 2);
 
 	// A sparse global table leaves explicit holes instead of dense shifting.
-	UFluxPrimeStateIdentity* StateC = MakeStateIdentity(Outer, { MakeEntry(TAG_StateMappingIdle, true) });
+	UFluxPrimeStateConfiguration* StateC = MakeStateIdentity(Outer, { MakeEntry(TAG_StateMappingIdle, true) });
 	TArray<FFluxPrimeArchetypeEntityCatalog> SparseCatalog;
 	FFluxPrimeArchetypeEntityCatalog EntryC;
 	EntryC.EntityIdentity = MakeCrowdIdentity(Outer, TEXT("C"), StateC);
@@ -153,7 +153,7 @@ bool FFluxPrimeStateGlobalMappingTest::RunTest(const FString& Parameters)
 	TestNull(TEXT("Global id 5 is an explicit hole"), SparseStates[5].Execute);
 
 	// A state that is not in the global table is a named initialization failure.
-	UFluxPrimeStateIdentity* StateMissing = MakeStateIdentity(Outer, { MakeEntry(TAG_StateMappingUnknown, true) });
+	UFluxPrimeStateConfiguration* StateMissing = MakeStateIdentity(Outer, { MakeEntry(TAG_StateMappingUnknown, true) });
 	TArray<FFluxPrimeArchetypeEntityCatalog> MissingCatalog;
 	FFluxPrimeArchetypeEntityCatalog EntryMissing;
 	EntryMissing.EntityIdentity = MakeCrowdIdentity(Outer, TEXT("Missing"), StateMissing);
@@ -168,7 +168,7 @@ bool FFluxPrimeStateGlobalMappingTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Failed initialization leaves no executor table"), MissingSystem.GetRuntimeDataStateMachine().Num(), 0);
 
 	// Authoring the same state tag twice would silently overwrite one executor; it is rejected instead.
-	UFluxPrimeStateIdentity* StateDuplicate = MakeStateIdentity(Outer, {
+	UFluxPrimeStateConfiguration* StateDuplicate = MakeStateIdentity(Outer, {
 		MakeEntry(TAG_StateMappingIdle, true), MakeEntry(TAG_StateMappingIdle, false) });
 	TArray<FFluxPrimeArchetypeEntityCatalog> DuplicateCatalog;
 	FFluxPrimeArchetypeEntityCatalog EntryDuplicate;

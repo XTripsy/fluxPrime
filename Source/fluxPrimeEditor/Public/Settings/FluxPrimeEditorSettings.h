@@ -4,10 +4,10 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
-#include "Framework/Data/FluxPrimeBaseIdentity.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "FluxPrimeEditorSettings.generated.h"
 
 /**
@@ -25,10 +25,10 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeAuthoringProfile
 	FName ProfileName;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Profile")
-	TSoftObjectPtr<UManagerConfiguration> ManagerConfiguration;
+	TSoftObjectPtr<UFluxPrimeModuleConfiguration> ManagerConfiguration;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Profile")
-	TSoftObjectPtr<UFluxPrimeEntityCatalogIdentity> EntityCatalog;
+	TSoftObjectPtr<UFluxPrimeEntityCatalogConfiguration> EntityCatalog;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Profile")
 	TSoftObjectPtr<UFluxPrimeDebugConfiguration> DebugConfiguration;
@@ -63,10 +63,10 @@ public:
 	FName DefaultProfile;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Templates")
-	TSoftObjectPtr<UFluxPrimeBaseIdentity> IdentityTemplate;
+	TSoftObjectPtr<UFluxPrimeBaseEntityConfiguration> IdentityTemplate;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Templates")
-	TSoftObjectPtr<UFluxPrimeStateIdentity> StateTemplate;
+	TSoftObjectPtr<UFluxPrimeStateConfiguration> StateTemplate;
 
 	/** Optional defaults keyed by concrete asset class; factories reject incompatible templates. */
 	UPROPERTY(Config, EditAnywhere, Category = "Templates")

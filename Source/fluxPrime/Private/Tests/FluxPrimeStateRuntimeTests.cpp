@@ -4,7 +4,7 @@
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateMachineSystem.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "NativeGameplayTags.h"
 
@@ -42,7 +42,7 @@ bool FFluxPrimeStateRuntimeIsolationTest::RunTest(const FString& Parameters)
 {
 	UObject* outer = GetTransientPackage();
 
-	UFluxPrimeStateIdentity* stateIdentity = NewObject<UFluxPrimeStateIdentity>(outer);
+	UFluxPrimeStateConfiguration* stateIdentity = NewObject<UFluxPrimeStateConfiguration>(outer);
 	FFluxPrimeStateDataEditor entry;
 	entry.State.InitializeAs<FFluxPrimeCrowdsAbilityState>();
 	entry.Transition.InitializeAs<FFluxPrimeCrowdsStateTransition>();

@@ -8,7 +8,7 @@
 
 struct FFluxPrimeWorkbenchSession;
 class IPropertyHandle;
-class UFluxPrimeDataStoreIdentity;
+class UFluxPrimeDataStoreConfiguration;
 class UScriptStruct;
 
 /**
@@ -31,7 +31,7 @@ public:
 		IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& CustomizationUtils) override;
 
 private:
-	const UFluxPrimeDataStoreIdentity* GetSchema() const;
+	const UFluxPrimeDataStoreConfiguration* GetSchema() const;
 	FGameplayTag GetCurrentTag() const;
 	UScriptStruct* GetCurrentType() const;
 

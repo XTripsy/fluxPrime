@@ -5,9 +5,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Context/FluxPrimeConfigurationResolver.h"
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsDataModule.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Settings/FluxPrimeEditorSettings.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
 
 namespace
@@ -29,7 +30,7 @@ bool FFluxPrimeEditorContextValidTest::RunTest(const FString& Parameters)
 {
 	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
 	FluxPrimeEditorTest::ConfigureValidManager(Fixture);
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Fixture.Package);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Package);
 
 	const FFluxPrimeResolvedProfile Resolved = FFluxPrimeConfigurationResolver::ResolveObjects(
 		Fixture.Manager, Catalog, nullptr, TEXT("Valid"));
@@ -69,9 +70,9 @@ bool FFluxPrimeEditorContextUnloadableTest::RunTest(const FString& Parameters)
 {
 	FFluxPrimeAuthoringProfile Profile;
 	Profile.ProfileName = TEXT("Unloadable");
-	Profile.ManagerConfiguration = TSoftObjectPtr<UManagerConfiguration>(
+	Profile.ManagerConfiguration = TSoftObjectPtr<UFluxPrimeModuleConfiguration>(
 		FSoftObjectPath(TEXT("/Game/FluxPrimeEditor/__MissingManager.__MissingManager")));
-	Profile.EntityCatalog = TSoftObjectPtr<UFluxPrimeEntityCatalogIdentity>(
+	Profile.EntityCatalog = TSoftObjectPtr<UFluxPrimeEntityCatalogConfiguration>(
 		FSoftObjectPath(TEXT("/Game/FluxPrimeEditor/__MissingCatalog.__MissingCatalog")));
 
 	const FFluxPrimeResolvedProfile Resolved = FFluxPrimeConfigurationResolver::ResolveProfile(Profile);
@@ -96,7 +97,7 @@ bool FFluxPrimeEditorContextAmbiguousTest::RunTest(const FString& Parameters)
 	Fixture.Manager->ModuleFragments.Add(FluxPrimeEditorTest::MakeDataModule(Fixture.DataStore));
 	Fixture.Manager->ModuleFragments.Add(FluxPrimeEditorTest::MakeDataModule(Fixture.DataStore));
 	Fixture.Manager->ModuleFragments.Add(FluxPrimeEditorTest::MakeSystemsModule(Fixture.Systems));
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Fixture.Package);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Package);
 
 	const FFluxPrimeResolvedProfile Resolved = FFluxPrimeConfigurationResolver::ResolveObjects(
 		Fixture.Manager, Catalog);
@@ -116,7 +117,7 @@ bool FFluxPrimeEditorContextMisorderedTest::RunTest(const FString& Parameters)
 	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
 	Fixture.Manager->ModuleFragments.Add(FluxPrimeEditorTest::MakeSystemsModule(Fixture.Systems));
 	Fixture.Manager->ModuleFragments.Add(FluxPrimeEditorTest::MakeDataModule(Fixture.DataStore));
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Fixture.Package);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Package);
 
 	const FFluxPrimeResolvedProfile Resolved = FFluxPrimeConfigurationResolver::ResolveObjects(
 		Fixture.Manager, Catalog);
@@ -140,7 +141,7 @@ bool FFluxPrimeEditorContextMissingDatastoreTest::RunTest(const FString& Paramet
 	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
 	Fixture.Manager->ModuleFragments.Add(FluxPrimeEditorTest::MakeDataModule(nullptr));
 	Fixture.Manager->ModuleFragments.Add(FluxPrimeEditorTest::MakeSystemsModule(Fixture.Systems));
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Fixture.Package);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Package);
 
 	const FFluxPrimeResolvedProfile Resolved = FFluxPrimeConfigurationResolver::ResolveObjects(
 		Fixture.Manager, Catalog);
@@ -159,7 +160,7 @@ bool FFluxPrimeEditorContextReadOnlyTest::RunTest(const FString& Parameters)
 {
 	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
 	FluxPrimeEditorTest::ConfigureValidManager(Fixture);
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Fixture.Package);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Package);
 
 	TestFalse(TEXT("Fixture starts clean"), Fixture.Package->IsDirty());
 

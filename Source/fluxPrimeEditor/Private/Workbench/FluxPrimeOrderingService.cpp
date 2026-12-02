@@ -1,13 +1,13 @@
 #include "Workbench/FluxPrimeOrderingService.h"
 
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
 #include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateTransition.h"
 #include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsAbilityTransition.h"
 #include "Editor.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
 #include "Algo/StableSort.h"
 #include "HAL/FileManager.h"
@@ -176,7 +176,7 @@ FFluxPrimeOrderPreview FFluxPrimeOrderingService::PreviewSystemOrder(const FFlux
 	}
 
 	// Reuse the validation service on a transient candidate so Workbench and Data Validation agree.
-	USystemsConfiguration* Candidate = DuplicateObject<USystemsConfiguration>(Context.SystemsConfiguration, GetTransientPackage());
+	UFluxPrimeSystemsConfiguration* Candidate = DuplicateObject<UFluxPrimeSystemsConfiguration>(Context.SystemsConfiguration, GetTransientPackage());
 	Permute(Candidate->SystemFragments, Preview.Order);
 	FFluxPrimeResolvedProfile CandidateContext = Context;
 	CandidateContext.SystemsConfiguration = Candidate;
@@ -210,7 +210,7 @@ bool FFluxPrimeOrderingService::ApplySystemOrder(const FFluxPrimeResolvedProfile
 		OutError = TEXT("Stop PIE before changing system order.");
 		return false;
 	}
-	USystemsConfiguration* Systems = Context.SystemsConfiguration;
+	UFluxPrimeSystemsConfiguration* Systems = Context.SystemsConfiguration;
 	if (!Systems || !Preview.bSucceeded || !IsValidPermutation(Preview.Order, Systems->SystemFragments.Num()))
 	{
 		OutError = TEXT("The preview is not applicable to this systems configuration.");
@@ -242,7 +242,7 @@ FFluxPrimeOrderPreview FFluxPrimeOrderingService::PreviewCatalogReorder(const FF
 	const int32 FromIndex, const int32 ToIndex)
 {
 	FFluxPrimeOrderPreview Preview;
-	const UFluxPrimeEntityCatalogIdentity* Catalog = Context.EntityCatalog;
+	const UFluxPrimeEntityCatalogConfiguration* Catalog = Context.EntityCatalog;
 	if (!Catalog || !Catalog->ArchetypeEntityCatalog.IsValidIndex(FromIndex) ||
 		!Catalog->ArchetypeEntityCatalog.IsValidIndex(ToIndex))
 	{
@@ -270,7 +270,7 @@ FFluxPrimeOrderPreview FFluxPrimeOrderingService::PreviewCatalogReorder(const FF
 			*GetNameSafe(Entry.EntityIdentity)));
 	}
 
-	UFluxPrimeEntityCatalogIdentity* Candidate = DuplicateObject<UFluxPrimeEntityCatalogIdentity>(Catalog, GetTransientPackage());
+	UFluxPrimeEntityCatalogConfiguration* Candidate = DuplicateObject<UFluxPrimeEntityCatalogConfiguration>(Catalog, GetTransientPackage());
 	Permute(Candidate->ArchetypeEntityCatalog, Preview.Order);
 	const FFluxPrimeValidationReport Baseline = FFluxPrimeValidationService::ValidateCandidateCatalog(Context, Catalog);
 	Preview.Server = FilterNew(Baseline, FFluxPrimeValidationService::ValidateCandidateCatalog(Context, Candidate),
@@ -293,7 +293,7 @@ bool FFluxPrimeOrderingService::ApplyCatalogReorder(const FFluxPrimeResolvedProf
 		OutError = TEXT("Stop PIE before reordering the catalog.");
 		return false;
 	}
-	UFluxPrimeEntityCatalogIdentity* Catalog = Context.EntityCatalog;
+	UFluxPrimeEntityCatalogConfiguration* Catalog = Context.EntityCatalog;
 	if (!Catalog || !Preview.bSucceeded || !IsValidPermutation(Preview.Order, Catalog->ArchetypeEntityCatalog.Num()))
 	{
 		OutError = TEXT("The preview is not applicable to this catalog.");
@@ -306,7 +306,7 @@ bool FFluxPrimeOrderingService::ApplyCatalogReorder(const FFluxPrimeResolvedProf
 		return false;
 	}
 
-	UFluxPrimeEntityCatalogIdentity* Candidate = DuplicateObject<UFluxPrimeEntityCatalogIdentity>(Catalog, GetTransientPackage());
+	UFluxPrimeEntityCatalogConfiguration* Candidate = DuplicateObject<UFluxPrimeEntityCatalogConfiguration>(Catalog, GetTransientPackage());
 	Permute(Candidate->ArchetypeEntityCatalog, Preview.Order);
 	const auto NewDiagnostics = FilterNew(
 		FFluxPrimeValidationService::ValidateCandidateCatalog(Context, Catalog),
@@ -327,7 +327,7 @@ bool FFluxPrimeOrderingService::ApplyCatalogReorder(const FFluxPrimeResolvedProf
 	return true;
 }
 
-bool FFluxPrimeOrderingService::MoveTransition(UFluxPrimeStateIdentity* StateIdentity, const int32 StateIndex,
+bool FFluxPrimeOrderingService::MoveTransition(UFluxPrimeStateConfiguration* StateIdentity, const int32 StateIndex,
 	const int32 TransitionIndex, const int32 Offset, FString& OutError)
 {
 	if (IsPIE())

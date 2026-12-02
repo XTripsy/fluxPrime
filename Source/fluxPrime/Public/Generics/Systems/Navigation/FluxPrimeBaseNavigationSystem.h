@@ -158,7 +158,7 @@ protected:
 
 		// reserve() also resets the element count, so the buffer is reused across agents.
 		dtQueryResult& result = Detour.GetStraightPathResult();
-		result.reserve(FluxConfig::WaypointsCount);
+		result.reserve(FluxNavigationConfig::WaypointsCount);
 
 		dtReal dtStart[3];
 		dtReal dtEnd[3];
@@ -176,7 +176,7 @@ protected:
 
 		if (dtStatusFailed(Status)) return false;
 
-		const int32 maxWaypoints = static_cast<int32>(FluxConfig::WaypointsCount);
+		const int32 maxWaypoints = static_cast<int32>(FluxNavigationConfig::WaypointsCount);
 		const int32 resultCount = result.size();
 		const int32 copiedCount = ClampWaypointCount(resultCount, maxWaypoints);
 
@@ -221,7 +221,7 @@ protected:
 		}
 
 		dtQueryResult& PathResult = Detour.GetPathQueryResult();
-		PathResult.reserve(FluxConfig::CorridorsCount);
+		PathResult.reserve(FluxNavigationConfig::CorridorsCount);
 
 		dtReal dtStart[3];
 		dtReal dtEnd[3];
@@ -252,7 +252,7 @@ protected:
 			}
 		}
 
-		OutCorridorCount = static_cast<uint8>(FMath::Min(pathSize, static_cast<int32>(FluxConfig::CorridorsCount)));
+		OutCorridorCount = static_cast<uint8>(FMath::Min(pathSize, static_cast<int32>(FluxNavigationConfig::CorridorsCount)));
 
 		for (int32 i = 0; i < OutCorridorCount; ++i)
 		{
@@ -281,7 +281,7 @@ protected:
 		if (!result.IsSuccessful()) return false;
 		
 		const FNavMeshPath* NavMeshPath = static_cast<const FNavMeshPath*>(result.Path.Get());
-		OutCorridorCount = FMath::Min(NavMeshPath->PathCorridor.Num(), FluxConfig::CorridorsCount);
+		OutCorridorCount = FMath::Min(NavMeshPath->PathCorridor.Num(), FluxNavigationConfig::CorridorsCount);
 		FMemory::Memcpy(OutCorridor.Corridors.GetData(), NavMeshPath->PathCorridor.GetData(), sizeof(NavNodeRef) * OutCorridorCount);
 
 		return true;
@@ -405,7 +405,7 @@ protected:
 	
 	void Save(FFluxPrimeNavigationCorridor& corridor, uint8& corridorCount)
 	{
-		corridorCount = FMath::Min(GetPathCount(), FluxConfig::CorridorsCount);
+		corridorCount = FMath::Min(GetPathCount(), FluxNavigationConfig::CorridorsCount);
 
 		const dtPolyRef* path = GetPath();
 

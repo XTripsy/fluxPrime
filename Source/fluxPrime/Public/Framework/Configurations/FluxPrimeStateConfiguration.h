@@ -3,15 +3,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "FluxPrimeStateData.h"
+#include "Framework/Data/FluxPrimeStateData.h"
 #include "Engine/DataAsset.h"
-#include "FluxPrimeStateIdentity.generated.h"
+#include "FluxPrimeStateConfiguration.generated.h"
 
 /**
  * 
  */
 UCLASS()
-class FLUXPRIME_API UFluxPrimeStateIdentity : public UPrimaryDataAsset
+class FLUXPRIME_API UFluxPrimeStateConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()
 	

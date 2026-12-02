@@ -3,12 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "FluxPrimeIdentityData.h"
+#include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Engine/DataAsset.h"
-#include "FluxPrimeEntityCatalogIdentity.generated.h"
+#include "FluxPrimeEntityCatalogConfiguration.generated.h"
 
 UCLASS()
-class FLUXPRIME_API UFluxPrimeEntityCatalogIdentity : public UPrimaryDataAsset
+class FLUXPRIME_API UFluxPrimeEntityCatalogConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()
 	

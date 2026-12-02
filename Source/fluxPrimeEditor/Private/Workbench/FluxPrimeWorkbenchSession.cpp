@@ -1,22 +1,22 @@
 #include "Workbench/FluxPrimeWorkbenchSession.h"
 
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
 #include "Framework/Core/FluxPrimeBaseDataModule.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
-#include "Framework/Data/FluxPrimeBaseIdentity.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 
-UFluxPrimeDataStoreIdentity* FFluxPrimeWorkbenchSession::ResolveEffectiveDataStore() const
+UFluxPrimeDataStoreConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveDataStore() const
 {
 	if (DataStoreOverride.IsValid()) return DataStoreOverride.Get();
-	const UManagerConfiguration* Manager = ManagerConfig.Get();
+	const UFluxPrimeModuleConfiguration* Manager = ManagerConfig.Get();
 	if (!Manager) return nullptr;
-	const UFluxPrimeDataStoreIdentity* Result = nullptr;
+	const UFluxPrimeDataStoreConfiguration* Result = nullptr;
 	for (const FInstancedStruct& Fragment : Manager->ModuleFragments)
 	{
 		if (const auto* Module = Fragment.GetPtr<FFluxPrimeBaseDataModule>())
@@ -24,15 +24,15 @@ UFluxPrimeDataStoreIdentity* FFluxPrimeWorkbenchSession::ResolveEffectiveDataSto
 			Result = Module->GetDataStoreIdentity();
 		}
 	}
-	return const_cast<UFluxPrimeDataStoreIdentity*>(Result);
+	return const_cast<UFluxPrimeDataStoreConfiguration*>(Result);
 }
 
-USystemsConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveSystemsConfig() const
+UFluxPrimeSystemsConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveSystemsConfig() const
 {
 	if (SystemsConfigOverride.IsValid()) return SystemsConfigOverride.Get();
-	const UManagerConfiguration* Manager = ManagerConfig.Get();
+	const UFluxPrimeModuleConfiguration* Manager = ManagerConfig.Get();
 	if (!Manager) return nullptr;
-	const USystemsConfiguration* Result = nullptr;
+	const UFluxPrimeSystemsConfiguration* Result = nullptr;
 	for (const FInstancedStruct& Fragment : Manager->ModuleFragments)
 	{
 		if (const auto* Module = Fragment.GetPtr<FFluxPrimeCrowdsSystemsModule>())
@@ -40,7 +40,7 @@ USystemsConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveSystemsConfig
 			Result = Module->GetSystemsConfiguration();
 		}
 	}
-	return const_cast<USystemsConfiguration*>(Result);
+	return const_cast<UFluxPrimeSystemsConfiguration*>(Result);
 }
 
 FFluxPrimeResolvedProfile FFluxPrimeWorkbenchSession::ResolveContext() const
@@ -58,7 +58,7 @@ FFluxPrimeResolvedProfile FFluxPrimeWorkbenchSession::ResolveContext() const
 FFluxPrimeValidationReport FFluxPrimeWorkbenchSession::Validate() const
 {
 	FFluxPrimeResolvedProfile Context = ResolveContext();
-	TStrongObjectPtr<UFluxPrimeEntityCatalogIdentity> Candidate(NewObject<UFluxPrimeEntityCatalogIdentity>(GetTransientPackage()));
+	TStrongObjectPtr<UFluxPrimeEntityCatalogConfiguration> Candidate(NewObject<UFluxPrimeEntityCatalogConfiguration>(GetTransientPackage()));
 	if (TargetCatalog.IsValid()) Candidate->ArchetypeEntityCatalog = TargetCatalog->ArchetypeEntityCatalog;
 	for (const auto& Identity : WorkspaceIdentities)
 	{
@@ -81,11 +81,11 @@ FFluxPrimeValidationReport FFluxPrimeWorkbenchSession::Validate() const
 bool FFluxPrimeWorkbenchSession::AddAsset(UObject* Asset)
 {
 	if (!Asset) return false;
-	if (auto* Manager = Cast<UManagerConfiguration>(Asset)) ManagerConfig = Manager;
-	else if (auto* Data = Cast<UFluxPrimeDataStoreIdentity>(Asset)) DataStoreOverride = Data;
-	else if (auto* Systems = Cast<USystemsConfiguration>(Asset)) SystemsConfigOverride = Systems;
+	if (auto* Manager = Cast<UFluxPrimeModuleConfiguration>(Asset)) ManagerConfig = Manager;
+	else if (auto* Data = Cast<UFluxPrimeDataStoreConfiguration>(Asset)) DataStoreOverride = Data;
+	else if (auto* Systems = Cast<UFluxPrimeSystemsConfiguration>(Asset)) SystemsConfigOverride = Systems;
 	else if (auto* Debug = Cast<UFluxPrimeDebugConfiguration>(Asset)) DebugConfig = Debug;
-	else if (auto* Catalog = Cast<UFluxPrimeEntityCatalogIdentity>(Asset))
+	else if (auto* Catalog = Cast<UFluxPrimeEntityCatalogConfiguration>(Asset))
 	{
 		TargetCatalog = Catalog;
 		for (const auto& Entry : Catalog->ArchetypeEntityCatalog)
@@ -93,12 +93,12 @@ bool FFluxPrimeWorkbenchSession::AddAsset(UObject* Asset)
 			if (Entry.EntityIdentity) WorkspaceIdentities.AddUnique(Entry.EntityIdentity.Get());
 		}
 	}
-	else if (auto* Identity = Cast<UFluxPrimeBaseIdentity>(Asset))
+	else if (auto* Identity = Cast<UFluxPrimeBaseEntityConfiguration>(Asset))
 	{
 		WorkspaceIdentities.AddUnique(Identity);
 		ActiveSelectedIdentity = Identity;
 	}
-	else if (!Asset->IsA<UFluxPrimeStateIdentity>() && !Asset->IsA<UFluxPrimeAnimationData>()) return false;
+	else if (!Asset->IsA<UFluxPrimeStateConfiguration>() && !Asset->IsA<UFluxPrimeAnimationData>()) return false;
 	if (!RetainedAssets.ContainsByPredicate([Asset](const auto& Retained) { return Retained.Get() == Asset; }))
 		RetainedAssets.Emplace(Asset);
 	ActiveInspectedObject = Asset;
@@ -106,7 +106,7 @@ bool FFluxPrimeWorkbenchSession::AddAsset(UObject* Asset)
 	return true;
 }
 
-void FFluxPrimeWorkbenchSession::PopulateFromManagerConfig(UManagerConfiguration* InManagerConfig)
+void FFluxPrimeWorkbenchSession::PopulateFromManagerConfig(UFluxPrimeModuleConfiguration* InManagerConfig)
 {
 	if (InManagerConfig) { AddAsset(InManagerConfig); return; }
 	ManagerConfig.Reset();

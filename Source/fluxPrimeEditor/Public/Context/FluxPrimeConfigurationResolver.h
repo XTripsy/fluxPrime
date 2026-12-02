@@ -6,11 +6,11 @@
 #include "Types/FluxPrimeEditorTypes.h"
 #include "FluxPrimeConfigurationResolver.generated.h"
 
-class UManagerConfiguration;
-class UFluxPrimeEntityCatalogIdentity;
+class UFluxPrimeModuleConfiguration;
+class UFluxPrimeEntityCatalogConfiguration;
 class UFluxPrimeDebugConfiguration;
-class UFluxPrimeDataStoreIdentity;
-class USystemsConfiguration;
+class UFluxPrimeDataStoreConfiguration;
+class UFluxPrimeSystemsConfiguration;
 class UFluxPrimeCrowdsManager;
 struct FFluxPrimeAuthoringProfile;
 
@@ -29,19 +29,19 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeResolvedProfile
 	FName ProfileName;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Context")
-	TObjectPtr<UManagerConfiguration> ManagerConfiguration = nullptr;
+	TObjectPtr<UFluxPrimeModuleConfiguration> ManagerConfiguration = nullptr;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Context")
-	TObjectPtr<UFluxPrimeEntityCatalogIdentity> EntityCatalog = nullptr;
+	TObjectPtr<UFluxPrimeEntityCatalogConfiguration> EntityCatalog = nullptr;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Context")
 	TObjectPtr<UFluxPrimeDebugConfiguration> DebugConfiguration = nullptr;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Context")
-	TObjectPtr<UFluxPrimeDataStoreIdentity> DataStoreIdentity = nullptr;
+	TObjectPtr<UFluxPrimeDataStoreConfiguration> DataStoreIdentity = nullptr;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Context")
-	TObjectPtr<USystemsConfiguration> SystemsConfiguration = nullptr;
+	TObjectPtr<UFluxPrimeSystemsConfiguration> SystemsConfiguration = nullptr;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Context")
 	int32 DataModuleIndex = INDEX_NONE;
@@ -78,8 +78,8 @@ class FLUXPRIMEEDITOR_API FFluxPrimeConfigurationResolver
 {
 public:
 	static FFluxPrimeResolvedProfile ResolveProfile(const FFluxPrimeAuthoringProfile& Profile);
-	static FFluxPrimeResolvedProfile ResolveObjects(UManagerConfiguration* Manager,
-		UFluxPrimeEntityCatalogIdentity* Catalog, UFluxPrimeDebugConfiguration* Debug = nullptr,
+	static FFluxPrimeResolvedProfile ResolveObjects(UFluxPrimeModuleConfiguration* Manager,
+		UFluxPrimeEntityCatalogConfiguration* Catalog, UFluxPrimeDebugConfiguration* Debug = nullptr,
 		FName ProfileName = NAME_None);
 	static FFluxPrimeResolvedProfile ResolveFromManager(const UFluxPrimeCrowdsManager& Manager,
 		FName ProfileName = NAME_None);

@@ -5,15 +5,13 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
-#include "Framework/Data/FluxPrimeBaseIdentity.h"
-#include "Framework/Data/FluxPrimeStateData.h"
-#include "Generics/Data/FluxPrimeAbilityData.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "FluxPrimeCrowdsIdentity.generated.h"
 
 class UFluxPrimeAnimationData;
 
 UCLASS(BlueprintType)
-class FLUXPRIME_API UFluxPrimeCrowdsIdentity : public UFluxPrimeBaseIdentity
+class FLUXPRIME_API UFluxPrimeCrowdsIdentity : public UFluxPrimeBaseEntityConfiguration
 {
 	GENERATED_BODY()
 	

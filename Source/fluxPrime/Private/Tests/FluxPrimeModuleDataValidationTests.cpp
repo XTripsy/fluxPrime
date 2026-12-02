@@ -40,7 +40,7 @@ bool FFluxPrimeModuleDataValidationTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Null expected type rejects resolution"), module.IsAllDataValid);
 
 	FFluxPrimeCrowdsDataModule dataModule;
-	UFluxPrimeDataStoreIdentity* registry = NewObject<UFluxPrimeDataStoreIdentity>();
+	UFluxPrimeDataStoreConfiguration* registry = NewObject<UFluxPrimeDataStoreConfiguration>();
 	auto* registryProperty = FindFProperty<FObjectProperty>(FFluxPrimeBaseDataModule::StaticStruct(), TEXT("DataStoreIdentity"));
 	if (!TestNotNull(TEXT("Registry property"), registryProperty)) return false;
 	registryProperty->SetObjectPropertyValue_InContainer(&dataModule, registry);

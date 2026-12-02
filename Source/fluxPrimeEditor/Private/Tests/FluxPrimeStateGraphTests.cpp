@@ -1,22 +1,23 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseState.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsWalkState.h"
 #include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsDeadState.h"
 #include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDistanceTransition.h"
 #include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDeadTransition.h"
+#include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
 #include "Workbench/FluxPrimeStateGraphModel.h"
 
 namespace
 {
 const FName CrowdsDomain(TEXT("Crowds"));
 
-UFluxPrimeStateIdentity* MakeIdentity()
+UFluxPrimeStateConfiguration* MakeIdentity()
 {
-	UFluxPrimeStateIdentity* Identity = NewObject<UFluxPrimeStateIdentity>();
+	UFluxPrimeStateConfiguration* Identity = NewObject<UFluxPrimeStateConfiguration>();
 	return Identity;
 }
 
@@ -32,7 +33,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphAddStateTest,
 
 bool FFluxPrimeGraphAddStateTest::RunTest(const FString& Parameters)
 {
-	UFluxPrimeStateIdentity* Identity = MakeIdentity();
+	UFluxPrimeStateConfiguration* Identity = MakeIdentity();
 	FFluxPrimeStateGraphModel Model(Identity, CrowdsDomain);
 	FString Error;
 
@@ -57,7 +58,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphAddTransitionTest,
 
 bool FFluxPrimeGraphAddTransitionTest::RunTest(const FString& Parameters)
 {
-	UFluxPrimeStateIdentity* Identity = MakeIdentity();
+	UFluxPrimeStateConfiguration* Identity = MakeIdentity();
 	FFluxPrimeStateGraphModel Model(Identity, CrowdsDomain);
 	FString Error;
 
@@ -97,7 +98,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphTransitionEditsTest,
 
 bool FFluxPrimeGraphTransitionEditsTest::RunTest(const FString& Parameters)
 {
-	UFluxPrimeStateIdentity* Identity = MakeIdentity();
+	UFluxPrimeStateConfiguration* Identity = MakeIdentity();
 	FFluxPrimeStateGraphModel Model(Identity, CrowdsDomain);
 	FString Error;
 
@@ -139,7 +140,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphReadOnlyTest,
 
 bool FFluxPrimeGraphReadOnlyTest::RunTest(const FString& Parameters)
 {
-	UFluxPrimeStateIdentity* Identity = MakeIdentity();
+	UFluxPrimeStateConfiguration* Identity = MakeIdentity();
 	FFluxPrimeStateGraphModel Model(Identity, CrowdsDomain);
 	FString Error;
 

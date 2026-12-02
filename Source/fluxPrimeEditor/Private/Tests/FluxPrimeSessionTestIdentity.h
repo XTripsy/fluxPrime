@@ -1,11 +1,11 @@
 #pragma once
 
-#include "Framework/Data/FluxPrimeBaseIdentity.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "FluxPrimeSessionTestIdentity.generated.h"
 
 /** Concrete non-Crowds identity for session isolation tests. */
 UCLASS()
-class UFluxPrimeSessionTestIdentity : public UFluxPrimeBaseIdentity
+class UFluxPrimeSessionTestIdentity : public UFluxPrimeBaseEntityConfiguration
 {
 	GENERATED_BODY()
 };

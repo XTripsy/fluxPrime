@@ -4,8 +4,8 @@
 #include "Context/FluxPrimeConfigurationResolver.h"
 #include "Validation/FluxPrimeValidationService.h"
 
-class UFluxPrimeBaseIdentity;
-class UFluxPrimeStateIdentity;
+class UFluxPrimeBaseEntityConfiguration;
+class UFluxPrimeStateConfiguration;
 class UFluxPrimeAnimationData;
 
 struct FLUXPRIMEEDITOR_API FFluxPrimeDraftRequest
@@ -13,8 +13,8 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeDraftRequest
 	FString PackagePath;
 	FString Name;
 	bool bCreateVAT = false;
-	TSoftObjectPtr<UFluxPrimeBaseIdentity> IdentityTemplate;
-	TSoftObjectPtr<UFluxPrimeStateIdentity> StateTemplate;
+	TSoftObjectPtr<UFluxPrimeBaseEntityConfiguration> IdentityTemplate;
+	TSoftObjectPtr<UFluxPrimeStateConfiguration> StateTemplate;
 	TSoftObjectPtr<UFluxPrimeAnimationData> Animation;
 };
 
@@ -32,5 +32,5 @@ class FLUXPRIMEEDITOR_API FFluxPrimeAuthoringService
 public:
 	static FFluxPrimeAuthoringResult CreateDraft(const FFluxPrimeDraftRequest& Request);
 	static FFluxPrimeAuthoringResult Register(const FFluxPrimeResolvedProfile& Context,
-		UFluxPrimeBaseIdentity* Identity, int32 PoolCapacity);
+		UFluxPrimeBaseEntityConfiguration* Identity, int32 PoolCapacity);
 };

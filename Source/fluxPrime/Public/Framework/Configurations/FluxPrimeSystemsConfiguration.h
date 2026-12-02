@@ -6,13 +6,13 @@
 #include "Engine/DataAsset.h"
 #include "StructUtils/InstancedStruct.h"
 #include "Generics/Data/FluxPrimeMeshOrientationConfig.h"
-#include "SystemsConfiguration.generated.h"
+#include "FluxPrimeSystemsConfiguration.generated.h"
 
 /**
  * 
  */
 UCLASS()
-class FLUXPRIME_API USystemsConfiguration : public UPrimaryDataAsset
+class FLUXPRIME_API UFluxPrimeSystemsConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()
 	

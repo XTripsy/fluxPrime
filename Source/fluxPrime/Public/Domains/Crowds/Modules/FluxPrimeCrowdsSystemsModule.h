@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "Components/InstancedStaticMeshComponent.h"
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "Framework/Core/FluxPrimeBaseModule.h"
 #include "Generics/Systems/FluxPrimeBoidsSystem.h"
@@ -59,7 +59,7 @@ struct FFluxPrimeCrowdsSystemsModule : public FFluxPrimeBaseModule
 	
 private:
 	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeBaseSystem", ExcludeBaseStruct, AllowPrivateAccess = true))
-	TObjectPtr<USystemsConfiguration> SystemsConfiguration;
+	TObjectPtr<UFluxPrimeSystemsConfiguration> SystemsConfiguration;
 	
 	UPROPERTY()
 	TArray<FInstancedStruct> SystemFragments;
@@ -86,7 +86,7 @@ private:
 	
 public:
 	/** Read-only access for editor validation; the serialized property stays private. */
-	const USystemsConfiguration* GetSystemsConfiguration() const { return SystemsConfiguration; }
+	const UFluxPrimeSystemsConfiguration* GetSystemsConfiguration() const { return SystemsConfiguration; }
 
 	/**
 	 * Returns the first registered instance of T in asset order. Duplicate fragments of the same

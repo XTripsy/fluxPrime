@@ -5,28 +5,28 @@
 #include "Validation/FluxPrimeValidationService.h"
 #include "UObject/StrongObjectPtr.h"
 
-class UManagerConfiguration;
-class UFluxPrimeDataStoreIdentity;
-class USystemsConfiguration;
+class UFluxPrimeModuleConfiguration;
+class UFluxPrimeDataStoreConfiguration;
+class UFluxPrimeSystemsConfiguration;
 class UFluxPrimeDebugConfiguration;
-class UFluxPrimeEntityCatalogIdentity;
-class UFluxPrimeBaseIdentity;
+class UFluxPrimeEntityCatalogConfiguration;
+class UFluxPrimeBaseEntityConfiguration;
 
 struct FLUXPRIMEEDITOR_API FFluxPrimeWorkbenchSession : public TSharedFromThis<FFluxPrimeWorkbenchSession>
 {
-	TWeakObjectPtr<UManagerConfiguration> ManagerConfig;
-	TWeakObjectPtr<UFluxPrimeDataStoreIdentity> DataStoreOverride;
-	TWeakObjectPtr<USystemsConfiguration> SystemsConfigOverride;
+	TWeakObjectPtr<UFluxPrimeModuleConfiguration> ManagerConfig;
+	TWeakObjectPtr<UFluxPrimeDataStoreConfiguration> DataStoreOverride;
+	TWeakObjectPtr<UFluxPrimeSystemsConfiguration> SystemsConfigOverride;
 	TWeakObjectPtr<UFluxPrimeDebugConfiguration> DebugConfig;
-	TWeakObjectPtr<UFluxPrimeEntityCatalogIdentity> TargetCatalog;
-	TArray<TWeakObjectPtr<UFluxPrimeBaseIdentity>> WorkspaceIdentities;
+	TWeakObjectPtr<UFluxPrimeEntityCatalogConfiguration> TargetCatalog;
+	TArray<TWeakObjectPtr<UFluxPrimeBaseEntityConfiguration>> WorkspaceIdentities;
 	TWeakObjectPtr<UObject> ActiveInspectedObject;
-	TWeakObjectPtr<UFluxPrimeBaseIdentity> ActiveSelectedIdentity;
+	TWeakObjectPtr<UFluxPrimeBaseEntityConfiguration> ActiveSelectedIdentity;
 	FSimpleMulticastDelegate OnSessionChanged;
 
-	UFluxPrimeDataStoreIdentity* ResolveEffectiveDataStore() const;
-	USystemsConfiguration* ResolveEffectiveSystemsConfig() const;
-	void PopulateFromManagerConfig(UManagerConfiguration* InManagerConfig);
+	UFluxPrimeDataStoreConfiguration* ResolveEffectiveDataStore() const;
+	UFluxPrimeSystemsConfiguration* ResolveEffectiveSystemsConfig() const;
+	void PopulateFromManagerConfig(UFluxPrimeModuleConfiguration* InManagerConfig);
 	bool AddAsset(UObject* Asset);
 	FFluxPrimeResolvedProfile ResolveContext() const;
 	FFluxPrimeValidationReport Validate() const;

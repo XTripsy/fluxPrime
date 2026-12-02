@@ -1,7 +1,6 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "Domains/Crowds/Data/FluxPrimeCrowdsConfigData.h"
 #include "Generics/Systems/Navigation/FluxPrimeBaseNavigationSystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeNavigationWaypointTest, "FluxPrime.High.NavigationWaypoints",
@@ -9,7 +8,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeNavigationWaypointTest, "FluxPrime.Hi
 
 bool FFluxPrimeNavigationWaypointTest::RunTest(const FString& Parameters)
 {
-	const int32 capacity = static_cast<int32>(FluxConfig::WaypointsCount);
+	const int32 capacity = static_cast<int32>(FluxNavigationConfig::WaypointsCount);
 
 	TestTrue(TEXT("The waypoint budget is positive"), capacity > 0);
 	TestEqual(TEXT("A short path keeps its count"),ClampWaypointCount(3, capacity), 3);

@@ -1,11 +1,11 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "Domains/Crowds/Managers/FluxPrimeCrowdsManager.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 
 namespace
 {
@@ -13,7 +13,7 @@ struct FCrowdsInitializationTestManager : UFluxPrimeCrowdsManager
 {
 	using UFluxPrimeCrowdsManager::ValidateAndResolveConfiguration;
 
-	void Configure(UManagerConfiguration* configuration, UFluxPrimeEntityCatalogIdentity* catalog)
+	void Configure(UFluxPrimeModuleConfiguration* configuration, UFluxPrimeEntityCatalogConfiguration* catalog)
 	{
 		ManagerConfiguration = configuration;
 		EntityCatalogIdentity = catalog;
@@ -27,13 +27,13 @@ UFluxPrimeCrowdsIdentity* MakeIdentity(UObject* outer, FName name, bool withStat
 
 	if (withState)
 	{
-		identity->StateIdentity = NewObject<UFluxPrimeStateIdentity>(outer);
+		identity->StateIdentity = NewObject<UFluxPrimeStateConfiguration>(outer);
 	}
 
 	return identity;
 }
 
-void AddCatalogEntry(UFluxPrimeEntityCatalogIdentity* catalog, UFluxPrimeBaseIdentity* identity)
+void AddCatalogEntry(UFluxPrimeEntityCatalogConfiguration* catalog, UFluxPrimeBaseEntityConfiguration* identity)
 {
 	FFluxPrimeArchetypeEntityCatalog entry;
 	entry.EntityIdentity = identity;
@@ -49,8 +49,8 @@ bool FFluxPrimeCrowdsInitializationTest::RunTest(const FString& Parameters)
 {
 	UObject* outer = GetTransientPackage();
 
-	UManagerConfiguration* configuration = NewObject<UManagerConfiguration>(outer);
-	UFluxPrimeEntityCatalogIdentity* catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(outer);
+	UFluxPrimeModuleConfiguration* configuration = NewObject<UFluxPrimeModuleConfiguration>(outer);
+	UFluxPrimeEntityCatalogConfiguration* catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(outer);
 
 	FCrowdsInitializationTestManager* missingConfiguration = NewObject<FCrowdsInitializationTestManager>(outer);
 	missingConfiguration->Configure(nullptr, catalog);

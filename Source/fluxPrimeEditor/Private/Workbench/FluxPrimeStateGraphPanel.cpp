@@ -2,7 +2,7 @@
 
 #include "Editor.h"
 #include "Framework/Data/FluxPrimeStateData.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
@@ -238,7 +238,7 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 	Refresh();
 }
 
-void SFluxPrimeStateGraphPanel::SetIdentity(UFluxPrimeStateIdentity* InIdentity, FName InDomainName)
+void SFluxPrimeStateGraphPanel::SetIdentity(UFluxPrimeStateConfiguration* InIdentity, FName InDomainName)
 {
 	Model = MakeUnique<FFluxPrimeStateGraphModel>(InIdentity, InDomainName.IsNone() ? FName(TEXT("Crowds")) : InDomainName);
 	SelectedState = INDEX_NONE;

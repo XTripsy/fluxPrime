@@ -4,7 +4,7 @@
 #include "StructUtils/InstancedStruct.h"
 #include "fluxPrime.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "FluxPrimeBaseModule.generated.h"
 
 using FSystemExecute = void(*)(FInstancedStruct&, const float, TArray<FFluxPrimeArchetypeDataStore>&);

@@ -6,13 +6,13 @@
 #include "IAssetTools.h"
 #include "Factories/DataAssetFactory.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "ObjectTools.h"
 #include "ScopedTransaction.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 
 FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPrimeDraftRequest& Request)
 {
@@ -30,13 +30,13 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 		Result.Error = TEXT("Stop PIE and use a nonempty asset name without path separators or punctuation.");
 		return Result;
 	}
-	UFluxPrimeBaseIdentity* IdentityTemplate = Request.IdentityTemplate.LoadSynchronous();
+	UFluxPrimeBaseEntityConfiguration* IdentityTemplate = Request.IdentityTemplate.LoadSynchronous();
 	if (!Request.IdentityTemplate.IsNull() && !IdentityTemplate)
 	{
 		Result.Error = TEXT("The Identity template could not be loaded.");
 		return Result;
 	}
-	UFluxPrimeStateIdentity* Template = Request.StateTemplate.LoadSynchronous();
+	UFluxPrimeStateConfiguration* Template = Request.StateTemplate.LoadSynchronous();
 	UFluxPrimeAnimationData* Animation = Request.Animation.LoadSynchronous();
 	if ((!Request.StateTemplate.IsNull() && !Template) || (!Request.Animation.IsNull() && !Animation) ||
 		(Request.bCreateVAT && !Request.Animation.IsNull()))
@@ -82,9 +82,9 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 		if (Asset) Result.CreatedAssets.Add(Asset);
 		return Asset;
 	};
-	UFluxPrimeStateIdentity* State = Cast<UFluxPrimeStateIdentity>(Create(0, UFluxPrimeStateIdentity::StaticClass(), Template));
+	UFluxPrimeStateConfiguration* State = Cast<UFluxPrimeStateConfiguration>(Create(0, UFluxPrimeStateConfiguration::StaticClass(), Template));
 	UClass* IdentityClass = IdentityTemplate ? IdentityTemplate->GetClass() : UFluxPrimeCrowdsIdentity::StaticClass();
-	UFluxPrimeBaseIdentity* Identity = State ? Cast<UFluxPrimeBaseIdentity>(Create(1, IdentityClass, IdentityTemplate)) : nullptr;
+	UFluxPrimeBaseEntityConfiguration* Identity = State ? Cast<UFluxPrimeBaseEntityConfiguration>(Create(1, IdentityClass, IdentityTemplate)) : nullptr;
 	if (Identity && Request.bCreateVAT) Animation = Cast<UFluxPrimeAnimationData>(Create(2, UFluxPrimeAnimationData::StaticClass(), nullptr));
 	if (!State || !Identity || (Request.bCreateVAT && !Animation))
 	{
@@ -110,7 +110,7 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 }
 
 FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::Register(const FFluxPrimeResolvedProfile& Context,
-	UFluxPrimeBaseIdentity* Identity, int32 PoolCapacity)
+	UFluxPrimeBaseEntityConfiguration* Identity, int32 PoolCapacity)
 {
 	FFluxPrimeAuthoringResult Result;
 	if (!Context.IsComplete() || Context.HasErrors() || !Identity || PoolCapacity < 1 || PoolCapacity > 32767)
@@ -123,7 +123,7 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::Register(const FFluxPrimeR
 		Result.Error = TEXT("Stop PIE before changing the catalog.");
 		return Result;
 	}
-	UFluxPrimeEntityCatalogIdentity* Catalog = Context.EntityCatalog.Get();
+	UFluxPrimeEntityCatalogConfiguration* Catalog = Context.EntityCatalog.Get();
 	const FString PackageName = Catalog->GetOutermost()->GetName();
 	if (!PackageName.StartsWith(TEXT("/Game/")) ||
 		IFileManager::Get().IsReadOnly(*FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension())))
@@ -131,7 +131,7 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::Register(const FFluxPrimeR
 		Result.Error = TEXT("Choose a writable catalog in project content.");
 		return Result;
 	}
-	UFluxPrimeEntityCatalogIdentity* Candidate = DuplicateObject<UFluxPrimeEntityCatalogIdentity>(Catalog, GetTransientPackage());
+	UFluxPrimeEntityCatalogConfiguration* Candidate = DuplicateObject<UFluxPrimeEntityCatalogConfiguration>(Catalog, GetTransientPackage());
 	FFluxPrimeArchetypeEntityCatalog Entry;
 	Entry.EntityIdentity = Identity;
 	Entry.TotalEntityOnPool = PoolCapacity;

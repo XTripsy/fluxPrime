@@ -4,7 +4,7 @@
 #include "GameplayTagContainer.h"
 #include "Workbench/FluxPrimeStateGraphModel.h"
 
-class UFluxPrimeStateIdentity;
+class UFluxPrimeStateConfiguration;
 class SFluxPrimeGraphCanvas;
 class SScrollBox;
 class SEditableTextBox;
@@ -29,7 +29,7 @@ public:
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 
 	/** Selects the asset shown on the canvas. Clears selection and re-runs auto-layout for new nodes. */
-	void SetIdentity(UFluxPrimeStateIdentity* InIdentity, FName InDomainName);
+	void SetIdentity(UFluxPrimeStateConfiguration* InIdentity, FName InDomainName);
 
 	// Canvas contract, called by SFluxPrimeGraphCanvas.
 	void PaintCanvas(const FGeometry& Geometry, FSlateWindowElementList& OutDrawElements, int32 LayerId) const;

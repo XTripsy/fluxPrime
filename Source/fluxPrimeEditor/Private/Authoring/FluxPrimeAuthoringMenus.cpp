@@ -1,7 +1,7 @@
 #include "Authoring/FluxPrimeAuthoringMenus.h"
 #include "Authoring/FluxPrimeAuthoringService.h"
 #include "Settings/FluxPrimeEditorSettings.h"
-#include "Framework/Data/FluxPrimeBaseIdentity.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "ToolMenus.h"
 #include "Framework/Docking/TabManager.h"
 #include "ContentBrowserMenuContexts.h"
@@ -29,10 +29,10 @@ namespace FluxPrimeAuthoringMenus
 			FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser")).Get().SyncBrowserToAssets(Result.CreatedAssets);
 		}
 	}
-	void OpenRegistrationDialog(UFluxPrimeBaseIdentity* Identity,
+	void OpenRegistrationDialog(UFluxPrimeBaseEntityConfiguration* Identity,
 		TFunction<FFluxPrimeResolvedProfile()> ResolveContext, TFunction<void()> OnRegistered)
 	{
-		TWeakObjectPtr<UFluxPrimeBaseIdentity> WeakIdentity = Identity;
+		TWeakObjectPtr<UFluxPrimeBaseEntityConfiguration> WeakIdentity = Identity;
 		auto Window = SNew(SWindow).Title(FText::FromString(TEXT("Register to Catalog"))).ClientSize(FVector2D(440, 150)).SupportsMaximize(false).SupportsMinimize(false);
 		TSharedPtr<SEditableTextBox> Pool;
 		TWeakPtr<SWindow> WeakWindow = Window;
@@ -54,7 +54,7 @@ namespace FluxPrimeAuthoringMenus
 			})]);
 		FSlateApplication::Get().AddModalWindow(Window, nullptr);
 	}
-	void OpenDraftDialog(TFunction<void(UFluxPrimeBaseIdentity*)> OnCreated)
+	void OpenDraftDialog(TFunction<void(UFluxPrimeBaseEntityConfiguration*)> OnCreated)
 	{
 		auto Window = SNew(SWindow).Title(FText::FromString(TEXT("Create Entity Draft"))).ClientSize(FVector2D(440, 230)).SupportsMaximize(false).SupportsMinimize(false);
 		TSharedPtr<SEditableTextBox> Path, Name;
@@ -80,7 +80,7 @@ namespace FluxPrimeAuthoringMenus
 					if (OnCreated)
 					{
 						for (UObject* Asset : Result.CreatedAssets)
-							if (auto* Identity = Cast<UFluxPrimeBaseIdentity>(Asset)) OnCreated(Identity);
+							if (auto* Identity = Cast<UFluxPrimeBaseEntityConfiguration>(Asset)) OnCreated(Identity);
 					}
 					if (WeakWindow.IsValid()) WeakWindow.Pin()->RequestDestroyWindow();
 				}
@@ -105,7 +105,7 @@ namespace FluxPrimeAuthoringMenus
 			if (!Context || Context->SelectedAssets.Num() != 1) return;
 			const FAssetData Asset = Context->SelectedAssets[0];
 			UClass* Class = Asset.GetClass();
-			if (!Class || !Class->IsChildOf(UFluxPrimeBaseIdentity::StaticClass())) return;
+			if (!Class || !Class->IsChildOf(UFluxPrimeBaseEntityConfiguration::StaticClass())) return;
 			for (const auto& Profile : GetDefault<UFluxPrimeEditorSettings>()->Profiles)
 			{
 				Menu->FindOrAddSection(TEXT("FluxPrime")).AddMenuEntry(Profile.ProfileName,
@@ -113,7 +113,7 @@ namespace FluxPrimeAuthoringMenus
 					FText::FromString(TEXT("Choose pool capacity, validate, then register.")), FSlateIcon(),
 					FUIAction(FExecuteAction::CreateLambda([Asset, Profile]()
 					{
-						OpenRegistrationDialog(Cast<UFluxPrimeBaseIdentity>(Asset.GetAsset()),
+						OpenRegistrationDialog(Cast<UFluxPrimeBaseEntityConfiguration>(Asset.GetAsset()),
 							[Profile] { return FFluxPrimeConfigurationResolver::ResolveProfile(Profile); }, {});
 					})));
 			}

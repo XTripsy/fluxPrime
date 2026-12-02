@@ -1,16 +1,16 @@
 ﻿#include "Workbench/FluxPrimeWorkbenchWidget.h"
 #include "Authoring/FluxPrimeAuthoringMenus.h"
 #include "Details/FluxPrimeDataConfigCustomization.h"
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "DragAndDrop/AssetDragDropOp.h"
 #include "Editor.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
-#include "Framework/Data/FluxPrimeBaseIdentity.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "IDetailsView.h"
@@ -532,7 +532,7 @@ namespace FluxPrimeWorkbench
 					return FReply::Handled();
 				}
 				TWeakPtr<FFluxPrimeWorkbenchSession> WeakSession = Session;
-				FluxPrimeAuthoringMenus::OpenDraftDialog([WeakSession](UFluxPrimeBaseIdentity* Identity)
+				FluxPrimeAuthoringMenus::OpenDraftDialog([WeakSession](UFluxPrimeBaseEntityConfiguration* Identity)
 				{
 					if (const auto ActiveSession = WeakSession.Pin())
 					{
@@ -643,7 +643,7 @@ namespace FluxPrimeWorkbench
 
 		for (int32 Index = 0; Index < Context.EntityCatalog->ArchetypeEntityCatalog.Num(); ++Index)
 		{
-			TWeakObjectPtr<UFluxPrimeBaseIdentity> Identity = Context.EntityCatalog->ArchetypeEntityCatalog[Index].EntityIdentity;
+			TWeakObjectPtr<UFluxPrimeBaseEntityConfiguration> Identity = Context.EntityCatalog->ArchetypeEntityCatalog[Index].EntityIdentity;
 			const int32 Pool = Context.EntityCatalog->ArchetypeEntityCatalog[Index].TotalEntityOnPool;
 			Diagnostics->AddSlot()
 			[
@@ -716,7 +716,7 @@ namespace FluxPrimeWorkbench
 		}
 	}
 
-	void SWorkbench::SelectIdentity(UFluxPrimeBaseIdentity* Identity)
+	void SWorkbench::SelectIdentity(UFluxPrimeBaseEntityConfiguration* Identity)
 	{
 		Session->ActiveSelectedIdentity = Identity;
 		Session->ActiveInspectedObject = Identity;
@@ -829,7 +829,7 @@ namespace FluxPrimeWorkbench
 					return FReply::Unhandled();
 				}
 				Refresh();
-				if (auto* Identity = Cast<UFluxPrimeBaseIdentity>(Session->ActiveInspectedObject.Get()))
+				if (auto* Identity = Cast<UFluxPrimeBaseEntityConfiguration>(Session->ActiveInspectedObject.Get()))
 				{
 					SelectIdentity(Identity);
 				}
@@ -892,19 +892,19 @@ namespace FluxPrimeWorkbench
 		{
 			return false;
 		}
-		if (Class->IsChildOf(UFluxPrimeEntityCatalogIdentity::StaticClass()))
+		if (Class->IsChildOf(UFluxPrimeEntityCatalogConfiguration::StaticClass()))
 		{
 			return true;
 		}
 		if (bConfigs)
 		{
-			return Class->IsChildOf(UManagerConfiguration::StaticClass()) ||
-				Class->IsChildOf(UFluxPrimeDataStoreIdentity::StaticClass()) ||
-				Class->IsChildOf(USystemsConfiguration::StaticClass()) ||
+			return Class->IsChildOf(UFluxPrimeModuleConfiguration::StaticClass()) ||
+				Class->IsChildOf(UFluxPrimeDataStoreConfiguration::StaticClass()) ||
+				Class->IsChildOf(UFluxPrimeSystemsConfiguration::StaticClass()) ||
 				Class->IsChildOf(UFluxPrimeDebugConfiguration::StaticClass());
 		}
-		return Class->IsChildOf(UFluxPrimeBaseIdentity::StaticClass()) ||
-			Class->IsChildOf(UFluxPrimeStateIdentity::StaticClass()) ||
+		return Class->IsChildOf(UFluxPrimeBaseEntityConfiguration::StaticClass()) ||
+			Class->IsChildOf(UFluxPrimeStateConfiguration::StaticClass()) ||
 			Class->IsChildOf(UFluxPrimeAnimationData::StaticClass());
 	}
 

@@ -5,10 +5,10 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "StructUtils/InstancedStruct.h"
-#include "ManagerConfiguration.generated.h"
+#include "FluxPrimeModuleConfiguration.generated.h"
 
 UCLASS(BlueprintType)
-class FLUXPRIME_API UManagerConfiguration : public UPrimaryDataAsset
+class FLUXPRIME_API UFluxPrimeModuleConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()
 	

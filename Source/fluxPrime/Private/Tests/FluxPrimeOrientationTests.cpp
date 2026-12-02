@@ -1,6 +1,6 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "UObject/UnrealType.h"
 #include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "Generics/Systems/Navigation/FluxPrimeNavigationSystem.h"
@@ -13,7 +13,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeOrientationTest, "FluxPrime.Medium.Sh
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FFluxPrimeOrientationTest::RunTest(const FString& Parameters)
 {
-	USystemsConfiguration* Config = NewObject<USystemsConfiguration>();
+	UFluxPrimeSystemsConfiguration* Config = NewObject<UFluxPrimeSystemsConfiguration>();
 	FStructProperty* Property = FindFProperty<FStructProperty>(Config->GetClass(), TEXT("MeshOrientation"));
 	if (!TestNotNull(TEXT("One shared orientation source"), Property)) return false;
 	FFloatProperty* Yaw = FindFProperty<FFloatProperty>(Property->Struct, TEXT("ForwardYawOffsetDegrees"));

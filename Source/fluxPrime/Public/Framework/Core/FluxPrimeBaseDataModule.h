@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "Framework/Core/FluxPrimeBaseModule.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "FluxPrimeBaseDataModule.generated.h"
 
@@ -14,7 +14,7 @@ struct FFluxPrimeBaseDataModule : public FFluxPrimeBaseModule
 	
 private:
 	UPROPERTY(EditAnywhere)
-	TObjectPtr<UFluxPrimeDataStoreIdentity> DataStoreIdentity;
+	TObjectPtr<UFluxPrimeDataStoreConfiguration> DataStoreIdentity;
 	
 private:
 	void RegisterData(FFluxPrimeArchetypeDataStore& dataStore, const int32 totalEntityCount, const bool hasAuthority)
@@ -58,7 +58,7 @@ private:
 	
 public:
 	/** Read-only access for editor validation; the serialized property stays private. */
-	const UFluxPrimeDataStoreIdentity* GetDataStoreIdentity() const { return DataStoreIdentity; }
+	const UFluxPrimeDataStoreConfiguration* GetDataStoreIdentity() const { return DataStoreIdentity; }
 
 protected:
 	void InitializedData(FFluxPrimeArchetypeEntityCatalog& entityCatalog, FFluxPrimeArchetypeDataStore& dataStore, const bool hasAuthority)

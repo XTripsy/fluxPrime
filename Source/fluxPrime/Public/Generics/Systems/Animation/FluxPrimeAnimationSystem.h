@@ -197,7 +197,7 @@ public:
 					return false;
 				}
 				
-				for (int32 l = 0; l < FluxConfig::AnimationArrayCount; ++l)
+				for (int32 l = 0; l < FluxAnimationConfig::AnimationArrayCount; ++l)
 				{
 					if (!pair.AnimationNotifies[l].AnimationNotifyTag.IsValid()) continue;
 
@@ -211,11 +211,11 @@ public:
 					}
 
 					const int32 notifyCount = notify.RuntimeAnimationNotifyData[index].AnimationNotifyCount;
-					if (notifyCount < 0 || notifyCount >= FluxConfig::AnimationArrayCount)
+					if (notifyCount < 0 || notifyCount >= FluxAnimationConfig::AnimationArrayCount)
 					{
 						UE_LOG(LogFluxPrime, Error,
 							TEXT("Animation system cannot initialize archetype %d: state '%s' has more than %d notifies."),
-							i, *pair.StateTag.ToString(), FluxConfig::AnimationArrayCount);
+							i, *pair.StateTag.ToString(), FluxAnimationConfig::AnimationArrayCount);
 						return false;
 					}
 

@@ -7,7 +7,7 @@
 #include "FluxPrimeCrowdsController.generated.h"
 
 class UFluxPrimeCrowdsDebugComponent;
-class UManagerConfiguration;
+class UFluxPrimeModuleConfiguration;
 
 UCLASS(Blueprintable, HideCategories=(Rendering, Replication, Collision, Input, Activation, AssetUserData, Navigation,
 		Actor, LOD, Cooking, Transform, Physics, Networking, LevelInstance, HLOD, WorldPartition, DataLayers))

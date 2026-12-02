@@ -1,8 +1,6 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
-#include "Detour/DetourNavMesh.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsConfigData.h"
 #include "FluxPrimeNavigationData.generated.h"
 
 namespace FluxNavigationConfig
@@ -16,6 +14,10 @@ namespace FluxNavigationConfig
 	constexpr float MaxWaitTime = 600.0f;
 	/** Points per second of accumulated wait, matching the historical 10x weighting. */
 	constexpr float WaitTimeScoreScale = 10.0f;
+	
+	constexpr int8 NavigationArrayCount = 8;
+	constexpr int8 WaypointsCount = 16;
+	constexpr int8 CorridorsCount = 64;
 }
 
 /**
@@ -29,7 +31,7 @@ struct FFluxPrimeNavigationWaypoint
 {
 	GENERATED_BODY()
 	
-	TStaticArray<FVector, FluxConfig::WaypointsCount> Waypoints;
+	TStaticArray<FVector, FluxNavigationConfig::WaypointsCount> Waypoints;
 };
 
 USTRUCT(BlueprintType)
@@ -37,7 +39,7 @@ struct FFluxPrimeNavigationCorridor
 {
 	GENERATED_BODY()
 
-	TStaticArray<NavNodeRef, FluxConfig::CorridorsCount> Corridors;
+	TStaticArray<NavNodeRef, FluxNavigationConfig::CorridorsCount> Corridors;
 };
 
 struct FFluxPrimeNavigationTask

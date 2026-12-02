@@ -2,14 +2,14 @@
 
 #include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateTransition.h"
 #include "Framework/Data/FluxPrimeStateData.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "ScopedTransaction.h"
 
 #define LOCTEXT_NAMESPACE "FluxPrimeStateGraphModel"
 
-FFluxPrimeStateGraphModel::FFluxPrimeStateGraphModel(UFluxPrimeStateIdentity* InIdentity, FName InDomainName)
+FFluxPrimeStateGraphModel::FFluxPrimeStateGraphModel(UFluxPrimeStateConfiguration* InIdentity, FName InDomainName)
 	: Identity(InIdentity)
 	, DomainName(InDomainName)
 {

@@ -1,8 +1,8 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
-#include "FluxPrimeBaseIdentity.h"
-#include "FluxPrimeDataStoreIdentity.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "FluxPrimeIdentityData.generated.h"
 
 USTRUCT(BlueprintType)
@@ -11,10 +11,10 @@ struct FFluxPrimeArchetypeEntityCatalog
 	GENERATED_BODY()
 	
 	UPROPERTY(EditAnywhere)
-	TObjectPtr<UFluxPrimeBaseIdentity> EntityIdentity;
+	TObjectPtr<UFluxPrimeBaseEntityConfiguration> EntityIdentity;
 	
 	UPROPERTY(EditAnywhere)
-	TObjectPtr<UFluxPrimeDataStoreIdentity> DataStoreIdentity;
+	TObjectPtr<UFluxPrimeDataStoreConfiguration> DataStoreIdentity;
 	
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
 	int32 TotalEntityOnPool;

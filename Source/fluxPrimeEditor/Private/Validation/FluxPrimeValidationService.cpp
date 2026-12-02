@@ -3,9 +3,8 @@
 #include "Validation/FluxPrimeValidationService.h"
 
 #include "AnimToTextureDataAsset.h"
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsConfigData.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsDataModule.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
@@ -16,7 +15,6 @@
 #include "Domains/Crowds/Systems/Ability/FluxPrimeCrowdsMeleAbility.h"
 #include "Domains/Crowds/Systems/Ability/FluxPrimeCrowdsProjectileAbility.h"
 #include "Domains/Crowds/Systems/Notify/FluxPrimeCrowdsNotifyAbility.h"
-#include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateMachineSystem.h"
 #include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateTransition.h"
 #include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsAbilityState.h"
 #include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsDeadState.h"
@@ -26,12 +24,12 @@
 #include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDeadTransition.h"
 #include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDistanceTransition.h"
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
-#include "Framework/Data/FluxPrimeBaseIdentity.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Data/FluxPrimeStateData.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
@@ -99,7 +97,7 @@ namespace
 		return Context.SystemsConfiguration ? &Context.SystemsConfiguration->SystemFragments : nullptr;
 	}
 
-	const FFluxPrimeDataConfigEditor* FindSchemaEntry(const UFluxPrimeDataStoreIdentity* DataStore,
+	const FFluxPrimeDataConfigEditor* FindSchemaEntry(const UFluxPrimeDataStoreConfiguration* DataStore,
 		const FGameplayTag Tag)
 	{
 		if (!DataStore) return nullptr;
@@ -195,7 +193,7 @@ namespace
 		}
 	}
 
-	void CollectManagerConsumers(const UManagerConfiguration* Manager, TArray<FFluxPrimeConsumerConfig>& Out)
+	void CollectManagerConsumers(const UFluxPrimeModuleConfiguration* Manager, TArray<FFluxPrimeConsumerConfig>& Out)
 	{
 		if (!Manager) return;
 
@@ -305,7 +303,7 @@ FString FFluxPrimeValidationReport::ToSummary() const
 		*ProfileName.ToString(), CountErrors(), CountWarnings());
 }
 
-void FFluxPrimeGlobalRegistry::Build(const UFluxPrimeEntityCatalogIdentity* Catalog)
+void FFluxPrimeGlobalRegistry::Build(const UFluxPrimeEntityCatalogConfiguration* Catalog)
 {
 	StateTags.Reset();
 	NotifyTags.Reset();
@@ -357,7 +355,7 @@ void FFluxPrimeGlobalRegistry::Build(const UFluxPrimeEntityCatalogIdentity* Cata
 namespace
 {
 	void ValidateCatalog(const FFluxPrimeResolvedProfile& Context,
-		const UFluxPrimeEntityCatalogIdentity* Catalog, const FFluxPrimeGlobalRegistry& Registry,
+		const UFluxPrimeEntityCatalogConfiguration* Catalog, const FFluxPrimeGlobalRegistry& Registry,
 		FFluxPrimeValidationReport& Report)
 	{
 		if (!Catalog) return;
@@ -418,7 +416,7 @@ namespace
 				continue;
 			}
 
-			const UFluxPrimeBaseIdentity* BaseIdentity = Entry.EntityIdentity;
+			const UFluxPrimeBaseEntityConfiguration* BaseIdentity = Entry.EntityIdentity;
 			if (!Identity)
 			{
 				if (BaseIdentity->Identity.IsNone())
@@ -501,7 +499,7 @@ namespace
 		}
 	}
 
-	void ValidateState(const FFluxPrimeResolvedProfile& Context, const UFluxPrimeEntityCatalogIdentity* Catalog,
+	void ValidateState(const FFluxPrimeResolvedProfile& Context, const UFluxPrimeEntityCatalogConfiguration* Catalog,
 		const FFluxPrimeGlobalRegistry& Registry, FFluxPrimeValidationReport& Report)
 	{
 		if (!Catalog) return;
@@ -521,7 +519,7 @@ namespace
 			const UFluxPrimeCrowdsIdentity* Identity = Cast<UFluxPrimeCrowdsIdentity>(Entry.EntityIdentity);
 			if (!Identity || !Identity->StateIdentity) continue;
 
-			const UFluxPrimeStateIdentity* StateIdentity = Identity->StateIdentity;
+			const UFluxPrimeStateConfiguration* StateIdentity = Identity->StateIdentity;
 			TSet<FGameplayTag> AuthoredTags;
 			TSet<FGameplayTag> ReachableTags;
 
@@ -666,7 +664,7 @@ namespace
 		}
 	}
 
-	void ValidateVAT(const FFluxPrimeResolvedProfile& Context, const UFluxPrimeEntityCatalogIdentity* Catalog,
+	void ValidateVAT(const FFluxPrimeResolvedProfile& Context, const UFluxPrimeEntityCatalogConfiguration* Catalog,
 		const FFluxPrimeGlobalRegistry& Registry, FFluxPrimeValidationReport& Report)
 	{
 		if (!Catalog) return;
@@ -767,7 +765,7 @@ namespace
 				}
 
 				TArray<int32> NotifyFrames;
-				for (int32 NotifyIndex = 0; NotifyIndex < FluxConfig::AnimationArrayCount; ++NotifyIndex)
+				for (int32 NotifyIndex = 0; NotifyIndex < FluxAnimationConfig::AnimationArrayCount; ++NotifyIndex)
 				{
 					const FFluxCrowdsAnimationNotify& Notify = Definition.AnimationNotifies[NotifyIndex];
 					if (!Notify.AnimationNotifyTag.IsValid()) continue;
@@ -829,7 +827,7 @@ namespace
 
 	void ValidateDatastoreSchema(const FFluxPrimeResolvedProfile& Context, FFluxPrimeValidationReport& Report)
 	{
-		const UFluxPrimeDataStoreIdentity* DataStore = Context.DataStoreIdentity;
+		const UFluxPrimeDataStoreConfiguration* DataStore = Context.DataStoreIdentity;
 		if (!DataStore) return;
 
 		TSet<FGameplayTag> SeenTags;
@@ -870,7 +868,7 @@ namespace
 	void ValidateDatastoreConsumers(const FFluxPrimeResolvedProfile& Context, const EFluxPrimeValidationRole Role,
 		FFluxPrimeValidationReport& Report)
 	{
-		const UFluxPrimeDataStoreIdentity* DataStore = Context.DataStoreIdentity;
+		const UFluxPrimeDataStoreConfiguration* DataStore = Context.DataStoreIdentity;
 		if (!DataStore || !Context.ManagerConfiguration) return;
 
 		TArray<FFluxPrimeConsumerConfig> Consumers;
@@ -1412,7 +1410,7 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateDraft(const UFlu
 }
 
 FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCandidateCatalog(
-	const FFluxPrimeResolvedProfile& Context, const UFluxPrimeEntityCatalogIdentity* CandidateCatalog)
+	const FFluxPrimeResolvedProfile& Context, const UFluxPrimeEntityCatalogConfiguration* CandidateCatalog)
 {
 	FFluxPrimeValidationReport Report;
 	Report.ProfileName = Context.ProfileName;
@@ -1425,7 +1423,7 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCandidateCatalog
 	}
 
 	FFluxPrimeResolvedProfile CandidateContext = Context;
-	CandidateContext.EntityCatalog = const_cast<UFluxPrimeEntityCatalogIdentity*>(CandidateCatalog);
+	CandidateContext.EntityCatalog = const_cast<UFluxPrimeEntityCatalogConfiguration*>(CandidateCatalog);
 	return Validate(CandidateContext);
 }
 
@@ -1469,7 +1467,7 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 			EFluxPrimeValidationRole::Any, Identity, TEXT("Identity"),
 			TEXT("Set a unique Identity name."));
 	}
-	else if (const UFluxPrimeEntityCatalogIdentity* Catalog = Context.EntityCatalog)
+	else if (const UFluxPrimeEntityCatalogConfiguration* Catalog = Context.EntityCatalog)
 	{
 		for (int32 Index = 0; Index < Catalog->ArchetypeEntityCatalog.Num(); ++Index)
 		{

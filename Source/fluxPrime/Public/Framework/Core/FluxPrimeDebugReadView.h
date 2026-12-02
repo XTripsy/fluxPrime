@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "Containers/ArrayView.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 
 /** One validated const buffer view for a single debug inspection pass. */
 struct FFluxPrimeDebugBufferView

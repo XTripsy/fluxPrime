@@ -3,12 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsDataModule.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsSpawnerModule.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "StructUtils/InstancedStruct.h"
 #include "UObject/Field.h"
 #include "UObject/Package.h"
@@ -22,9 +22,9 @@ namespace FluxPrimeEditorTest
 	struct FFluxPrimeEditorFixture
 	{
 		UPackage* Package = nullptr;
-		UManagerConfiguration* Manager = nullptr;
-		UFluxPrimeDataStoreIdentity* DataStore = nullptr;
-		USystemsConfiguration* Systems = nullptr;
+		UFluxPrimeModuleConfiguration* Manager = nullptr;
+		UFluxPrimeDataStoreConfiguration* DataStore = nullptr;
+		UFluxPrimeSystemsConfiguration* Systems = nullptr;
 
 		FFluxPrimeEditorFixture()
 		{
@@ -32,9 +32,9 @@ namespace FluxPrimeEditorTest
 				MakeUniqueObjectName(nullptr, UPackage::StaticClass(), TEXT("FluxPrimeEditorFixture")), RF_Transient);
 			Package->SetFlags(RF_Transient);
 
-			Manager = NewObject<UManagerConfiguration>(Package);
-			DataStore = NewObject<UFluxPrimeDataStoreIdentity>(Package);
-			Systems = NewObject<USystemsConfiguration>(Package);
+			Manager = NewObject<UFluxPrimeModuleConfiguration>(Package);
+			DataStore = NewObject<UFluxPrimeDataStoreConfiguration>(Package);
+			Systems = NewObject<UFluxPrimeSystemsConfiguration>(Package);
 		}
 	};
 
@@ -48,7 +48,7 @@ namespace FluxPrimeEditorTest
 		Property->SetObjectPropertyValue_InContainer(Fragment.GetMutableMemory(), Value);
 	}
 
-	inline FInstancedStruct MakeDataModule(UFluxPrimeDataStoreIdentity* DataStore)
+	inline FInstancedStruct MakeDataModule(UFluxPrimeDataStoreConfiguration* DataStore)
 	{
 		FInstancedStruct Fragment = FInstancedStruct::Make<FFluxPrimeCrowdsDataModule>();
 		if (DataStore)
@@ -59,7 +59,7 @@ namespace FluxPrimeEditorTest
 		return Fragment;
 	}
 
-	inline FInstancedStruct MakeSystemsModule(USystemsConfiguration* Systems)
+	inline FInstancedStruct MakeSystemsModule(UFluxPrimeSystemsConfiguration* Systems)
 	{
 		FInstancedStruct Fragment = FInstancedStruct::Make<FFluxPrimeCrowdsSystemsModule>();
 		if (Systems)

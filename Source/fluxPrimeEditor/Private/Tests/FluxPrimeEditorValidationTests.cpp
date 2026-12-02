@@ -3,7 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Validation/FluxPrimeValidationService.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCandidateContextTest,
@@ -13,7 +13,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCandidateContextTest,
 bool FFluxPrimeCandidateContextTest::RunTest(const FString& Parameters)
 {
 	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Fixture.Package);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Package);
 	const FFluxPrimeResolvedProfile Context = FFluxPrimeConfigurationResolver::ResolveObjects(nullptr, Catalog);
 	const FFluxPrimeValidationReport Report = FFluxPrimeValidationService::ValidateCandidateCatalog(Context, Catalog);
 	TestTrue(TEXT("Registration retains the missing-manager error"), Report.Diagnostics.ContainsByPredicate(

@@ -4,7 +4,7 @@
 #include "Context/FluxPrimeConfigurationResolver.h"
 #include "Validation/FluxPrimeValidationService.h"
 
-class UFluxPrimeStateIdentity;
+class UFluxPrimeStateConfiguration;
 
 /**
  * One proposed ordering. Order maps each new position to the original index,
@@ -41,6 +41,6 @@ public:
 		const FFluxPrimeOrderPreview& Preview, FString& OutError);
 
 	/** Moves one transition within a state entry. Rejects unsupported ability transitions and PIE. */
-	static bool MoveTransition(UFluxPrimeStateIdentity* StateIdentity, int32 StateIndex,
+	static bool MoveTransition(UFluxPrimeStateConfiguration* StateIdentity, int32 StateIndex,
 		int32 TransitionIndex, int32 Offset, FString& OutError);
 };

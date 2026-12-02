@@ -10,11 +10,11 @@
 
 class UFluxPrimeAnimationData;
 class UFluxPrimeCrowdsIdentity;
-class UFluxPrimeDataStoreIdentity;
-class UFluxPrimeEntityCatalogIdentity;
-class UFluxPrimeStateIdentity;
-class UManagerConfiguration;
-class USystemsConfiguration;
+class UFluxPrimeDataStoreConfiguration;
+class UFluxPrimeEntityCatalogConfiguration;
+class UFluxPrimeStateConfiguration;
+class UFluxPrimeModuleConfiguration;
+class UFluxPrimeSystemsConfiguration;
 struct FFluxPrimeArchetypeEntityCatalog;
 
 /** Result of one validation pass. Errors block catalog registration. */
@@ -60,7 +60,7 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeGlobalRegistry
 	TMap<FGameplayTag, int32> StateIds;
 	TMap<FGameplayTag, int32> NotifyIds;
 
-	void Build(const UFluxPrimeEntityCatalogIdentity* Catalog);
+	void Build(const UFluxPrimeEntityCatalogConfiguration* Catalog);
 	bool HasState(FGameplayTag Tag) const { return StateIds.Contains(Tag); }
 	bool HasNotify(FGameplayTag Tag) const { return NotifyIds.Contains(Tag); }
 };
@@ -87,7 +87,7 @@ public:
 
 	/** Validates a candidate catalog (existing entries plus the candidate) before mutation. */
 	static FFluxPrimeValidationReport ValidateCandidateCatalog(const FFluxPrimeResolvedProfile& Context,
-		const UFluxPrimeEntityCatalogIdentity* CandidateCatalog);
+		const UFluxPrimeEntityCatalogConfiguration* CandidateCatalog);
 
 	/** Checks one entry against the catalog position and the resolved schema. */
 	static FFluxPrimeValidationReport ValidateCatalogEntry(const FFluxPrimeResolvedProfile& Context,

@@ -22,10 +22,10 @@ protected:
 };
 
 UCLASS()
-class UFluxPrimeManagerFactory : public UFluxPrimeAssetFactory
+class UFluxPrimeModuleFactory : public UFluxPrimeAssetFactory
 {
 	GENERATED_BODY()
-public: UFluxPrimeManagerFactory();
+public: UFluxPrimeModuleFactory();
 };
 UCLASS()
 class UFluxPrimeSystemsFactory : public UFluxPrimeAssetFactory
@@ -50,6 +50,19 @@ class UFluxPrimeCatalogFactory : public UFluxPrimeAssetFactory
 {
 	GENERATED_BODY()
 public: UFluxPrimeCatalogFactory();
+};
+
+UCLASS()
+class UFluxPrimeEntityFactory : public UFluxPrimeAssetFactory
+{
+	GENERATED_BODY()
+public: UFluxPrimeEntityFactory();
+};
+UCLASS()
+class UFluxPrimeEntityStateFactory : public UFluxPrimeAssetFactory
+{
+	GENERATED_BODY()
+public: UFluxPrimeEntityStateFactory();
 };
 UCLASS()
 class UFluxPrimeVATFactory : public UFluxPrimeAssetFactory

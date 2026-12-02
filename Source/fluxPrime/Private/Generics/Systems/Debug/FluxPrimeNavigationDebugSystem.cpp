@@ -49,7 +49,7 @@ void FFluxPrimeNavigationDebugSystem::ExecuteDebug(const FFluxPrimeDebugExecuteC
 		const int32 Count = Counts ? Counts[Ref.Row].ValueUint8 : 0;
 		if (Paths)
 		{
-			const int32 Bound = FMath::Clamp(Count, 0, FMath::Clamp(MaxWaypointsDrawn, 0, int32(FluxConfig::WaypointsCount)));
+			const int32 Bound = FMath::Clamp(Count, 0, FMath::Clamp(MaxWaypointsDrawn, 0, int32(FluxNavigationConfig::WaypointsCount)));
 			for (int32 I = 1; I < Bound; ++I) { Line.Start = Paths[Ref.Row].Waypoints[I-1]; Line.End = Paths[Ref.Row].Waypoints[I]; FluxPrimeAddDebugShape(Frame, Line); }
 		}
 		FString Text = FString::Printf(TEXT("Nav #%d | wp=%d | wait=%.1f"), Ref.Row, Count, Waits ? Waits[Ref.Row].ValueFloat : 0.f);

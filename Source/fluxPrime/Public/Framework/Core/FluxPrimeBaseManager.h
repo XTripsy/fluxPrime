@@ -6,13 +6,13 @@
 #include "FluxPrimeDataStore.h"
 #include "GameplayTagContainer.h"
 #include "Components/ActorComponent.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "StructUtils/InstancedStruct.h"
 #include "Framework/Core/FluxPrimeDebugReadView.h"
 #include "Framework/Data/FluxPrimeDebugData.h"
 #include "FluxPrimeBaseManager.generated.h"
 
-class UManagerConfiguration;
+class UFluxPrimeModuleConfiguration;
 
 using FModuleExecute = void(*)(FInstancedStruct&, const float, TArray<FFluxPrimeArchetypeDataStore>&);
 
@@ -39,10 +39,10 @@ private:
 
 protected:
 	UPROPERTY(EditAnywhere, Category = "Entity Manager | Configuration", meta = (AllowPrivateAccess = true))
-	TObjectPtr<UManagerConfiguration> ManagerConfiguration;
+	TObjectPtr<UFluxPrimeModuleConfiguration> ManagerConfiguration;
 	
 	UPROPERTY(EditAnywhere, Category = "Entity Manager | Catalogs", meta = (AllowPrivateAccess = true))
-	TObjectPtr<UFluxPrimeEntityCatalogIdentity> EntityCatalogIdentity;
+	TObjectPtr<UFluxPrimeEntityCatalogConfiguration> EntityCatalogIdentity;
 	
 	TArray<FFluxPrimeArchetypeDataStore> DataStores;
 
@@ -57,8 +57,8 @@ private:
 	
 public:
 	/** Read-only access for editor context resolution; the serialized properties stay protected. */
-	const UManagerConfiguration* GetManagerConfiguration() const { return ManagerConfiguration; }
-	const UFluxPrimeEntityCatalogIdentity* GetEntityCatalogIdentity() const { return EntityCatalogIdentity; }
+	const UFluxPrimeModuleConfiguration* GetManagerConfiguration() const { return ManagerConfiguration; }
+	const UFluxPrimeEntityCatalogConfiguration* GetEntityCatalogIdentity() const { return EntityCatalogIdentity; }
 
 	FFluxPrimeDebugReadView CreateDebugReadView() const { return FFluxPrimeDebugReadView(DataStores); }
 	virtual TConstArrayView<FFluxPrimeDebugArchetypeMeta> GetDebugArchetypeMeta() { return {}; }

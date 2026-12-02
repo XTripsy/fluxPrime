@@ -5,14 +5,14 @@
 #include "AssetRegistry/AssetData.h"
 #include "Context/FluxPrimeConfigurationResolver.h"
 #include "DataValidationModule.h"
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "FluxPrimeEditor.h"
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "Settings/FluxPrimeEditorSettings.h"
 #include "Validation/FluxPrimeValidationService.h"
@@ -21,11 +21,11 @@ namespace
 {
 	bool IsFluxPrimeAsset(const UObject* Asset)
 	{
-		return Asset && (Asset->IsA<UManagerConfiguration>() ||
-			Asset->IsA<UFluxPrimeEntityCatalogIdentity>() ||
-			Asset->IsA<UFluxPrimeDataStoreIdentity>() ||
-			Asset->IsA<USystemsConfiguration>() ||
-			Asset->IsA<UFluxPrimeStateIdentity>() ||
+		return Asset && (Asset->IsA<UFluxPrimeModuleConfiguration>() ||
+			Asset->IsA<UFluxPrimeEntityCatalogConfiguration>() ||
+			Asset->IsA<UFluxPrimeDataStoreConfiguration>() ||
+			Asset->IsA<UFluxPrimeSystemsConfiguration>() ||
+			Asset->IsA<UFluxPrimeStateConfiguration>() ||
 			Asset->IsA<UFluxPrimeAnimationData>() ||
 			Asset->IsA<UFluxPrimeCrowdsIdentity>() ||
 			Asset->IsA<UFluxPrimeDebugConfiguration>());

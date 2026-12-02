@@ -16,7 +16,7 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_DataRowSize, "FluxPrime.Tests.DataRow.Size");
 
 namespace
 {
-FFluxPrimeCrowdsDataModule* MakeDataModule(UFluxPrimeDataStoreIdentity* Registry)
+FFluxPrimeCrowdsDataModule* MakeDataModule(UFluxPrimeDataStoreConfiguration* Registry)
 {
 	FFluxPrimeCrowdsDataModule* Module = new FFluxPrimeCrowdsDataModule();
 	auto* RegistryProperty = FindFProperty<FObjectProperty>(
@@ -34,7 +34,7 @@ FFluxPrimeCrowdsDataModule* MakeDataModule(UFluxPrimeDataStoreIdentity* Registry
 	return Module;
 }
 
-void AddRegistryEntry(UFluxPrimeDataStoreIdentity* Registry, FGameplayTag Tag, UScriptStruct* Type)
+void AddRegistryEntry(UFluxPrimeDataStoreConfiguration* Registry, FGameplayTag Tag, UScriptStruct* Type)
 {
 	FFluxPrimeDataConfigEditor Entry;
 	Entry.DataTag = Tag;
@@ -66,7 +66,7 @@ bool FFluxPrimeCrowdsDataRowTest::RunTest(const FString& Parameters)
 {
 	UObject* Outer = GetTransientPackage();
 
-	UFluxPrimeDataStoreIdentity* Registry = NewObject<UFluxPrimeDataStoreIdentity>(Outer);
+	UFluxPrimeDataStoreConfiguration* Registry = NewObject<UFluxPrimeDataStoreConfiguration>(Outer);
 	AddRegistryEntry(Registry, TAG_DataRowLocation, TBaseStructure<FVector>::Get());
 	AddRegistryEntry(Registry, TAG_DataRowRotation, TBaseStructure<FRotator>::Get());
 	AddRegistryEntry(Registry, TAG_DataRowId, FFluxPrimeWrapperInt16::StaticStruct());
@@ -118,7 +118,7 @@ bool FFluxPrimeCrowdsDataRowTest::RunTest(const FString& Parameters)
 	delete Module;
 
 	// The id buffer is still Int16 until REF-028 widens it; reject a pool that would truncate.
-	UFluxPrimeDataStoreIdentity* OverflowRegistry = NewObject<UFluxPrimeDataStoreIdentity>(Outer);
+	UFluxPrimeDataStoreConfiguration* OverflowRegistry = NewObject<UFluxPrimeDataStoreConfiguration>(Outer);
 	AddRegistryEntry(OverflowRegistry, TAG_DataRowLocation, TBaseStructure<FVector>::Get());
 	AddRegistryEntry(OverflowRegistry, TAG_DataRowRotation, TBaseStructure<FRotator>::Get());
 	AddRegistryEntry(OverflowRegistry, TAG_DataRowId, FFluxPrimeWrapperInt16::StaticStruct());

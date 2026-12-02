@@ -157,8 +157,8 @@ private:
 
 		for (int32 indexCatalog = 0; indexCatalog < entityCatalog.Num(); ++indexCatalog)
 		{
-			const UFluxPrimeBaseIdentity* baseIdentity = entityCatalog[indexCatalog].EntityIdentity;
-			const UFluxPrimeStateIdentity* stateIdentity = baseIdentity ? baseIdentity->StateIdentity : nullptr;
+			const UFluxPrimeBaseEntityConfiguration* baseIdentity = entityCatalog[indexCatalog].EntityIdentity;
+			const UFluxPrimeStateConfiguration* stateIdentity = baseIdentity ? baseIdentity->StateIdentity : nullptr;
 			if (!stateIdentity)
 			{
 				UE_LOG(LogFluxPrime, Error,

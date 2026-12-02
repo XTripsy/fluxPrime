@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "FluxPrimeBaseSystem.generated.h"
 
 USTRUCT(BlueprintType)

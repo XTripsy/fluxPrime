@@ -3,10 +3,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Workbench/FluxPrimeWorkbenchSession.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
 #include "Tests/FluxPrimeSessionTestIdentity.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 
@@ -38,7 +38,7 @@ bool FFluxPrimeSessionResolutionTest::RunTest(const FString& Parameters)
 	Session.PopulateFromManagerConfig(Fixture.Manager);
 	TestNotNull(TEXT("Manager supplies its datastore"), Session.ResolveEffectiveDataStore());
 	TestTrue(TEXT("Manager supplies its systems"), Session.ResolveEffectiveSystemsConfig() == Fixture.Systems);
-	UFluxPrimeDataStoreIdentity* Override = NewObject<UFluxPrimeDataStoreIdentity>(Fixture.Package);
+	UFluxPrimeDataStoreConfiguration* Override = NewObject<UFluxPrimeDataStoreConfiguration>(Fixture.Package);
 	Session.DataStoreOverride = Override;
 	TestTrue(TEXT("Explicit datastore wins"), Session.ResolveEffectiveDataStore() == Override);
 	TestNull(TEXT("Other session remains isolated"), OtherSession.ResolveEffectiveDataStore());
@@ -57,8 +57,8 @@ bool FFluxPrimeSessionIntakeTest::RunTest(const FString& Parameters)
 {
 	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
 	FFluxPrimeWorkbenchSession Session;
-	UFluxPrimeBaseIdentity* Identity = NewObject<UFluxPrimeSessionTestIdentity>(Fixture.Package);
-	UFluxPrimeEntityCatalogIdentity* Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Fixture.Package);
+	UFluxPrimeBaseEntityConfiguration* Identity = NewObject<UFluxPrimeSessionTestIdentity>(Fixture.Package);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Package);
 	FFluxPrimeArchetypeEntityCatalog Entry;
 	Entry.EntityIdentity = Identity;
 	Entry.TotalEntityOnPool = 3;

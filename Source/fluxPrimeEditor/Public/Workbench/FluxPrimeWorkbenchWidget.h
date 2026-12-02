@@ -13,7 +13,7 @@ class SDockTab;
 class SFluxPrimeStateGraphPanel;
 class SScrollBox;
 class STextBlock;
-class UFluxPrimeBaseIdentity;
+class UFluxPrimeBaseEntityConfiguration;
 struct FFluxPrimeWorkbenchSession;
 
 namespace FluxPrimeWorkbench
@@ -72,7 +72,7 @@ namespace FluxPrimeWorkbench
 		void Refresh();
 
 		void InspectAsset(UObject* Asset);
-		void SelectIdentity(UFluxPrimeBaseIdentity* Identity);
+		void SelectIdentity(UFluxPrimeBaseEntityConfiguration* Identity);
 
 		void PreviewSystems();
 		void ApplySystems();

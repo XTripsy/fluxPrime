@@ -5,7 +5,7 @@
 #include "Context/FluxPrimeConfigurationResolver.h"
 #include "DetailWidgetRow.h"
 #include "Framework/Commands/UIAction.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "IDetailChildrenBuilder.h"
 #include "PropertyHandle.h"
@@ -98,7 +98,7 @@ void FFluxPrimeDataConfigCustomization::CustomizeChildren(TSharedRef<IPropertyHa
 		];
 }
 
-const UFluxPrimeDataStoreIdentity* FFluxPrimeDataConfigCustomization::GetSchema() const
+const UFluxPrimeDataStoreConfiguration* FFluxPrimeDataConfigCustomization::GetSchema() const
 {
 	const auto Session = WeakSession.Pin();
 	return Session ? Session->ResolveEffectiveDataStore() : nullptr;
@@ -140,7 +140,7 @@ FText FFluxPrimeDataConfigCustomization::GetSummaryText() const
 
 FText FFluxPrimeDataConfigCustomization::GetSchemaText() const
 {
-	const UFluxPrimeDataStoreIdentity* Schema = GetSchema();
+	const UFluxPrimeDataStoreConfiguration* Schema = GetSchema();
 	if (!Schema)
 	{
 		return LOCTEXT("NoProfile", "Drop a DataStoreIdentity or ManagerConfiguration into Workbench to bind schema");
@@ -185,7 +185,7 @@ TSharedRef<SWidget> FFluxPrimeDataConfigCustomization::BuildBindMenu()
 {
 	FMenuBuilder MenuBuilder(true, nullptr);
 
-	const UFluxPrimeDataStoreIdentity* Schema = GetSchema();
+	const UFluxPrimeDataStoreConfiguration* Schema = GetSchema();
 	if (!Schema || Schema->DataConfigEditors.IsEmpty())
 	{
 		MenuBuilder.AddMenuEntry(
@@ -214,7 +214,7 @@ TSharedRef<SWidget> FFluxPrimeDataConfigCustomization::BuildBindMenu()
 void FFluxPrimeDataConfigCustomization::ApplyBinding(const FGameplayTag Tag, UScriptStruct* Type)
 {
 	if (!CanBind()) return;
-	const UFluxPrimeDataStoreIdentity* Schema = GetSchema();
+	const UFluxPrimeDataStoreConfiguration* Schema = GetSchema();
 	if (!Schema || !Schema->DataConfigEditors.ContainsByPredicate([Tag, Type](const FFluxPrimeDataConfigEditor& Entry)
 		{ return Entry.DataTag == Tag && Entry.StructType == Type; })) return;
 	if (PropertyHandle->GetNumPerObjectValues() != 1) return;
@@ -241,7 +241,7 @@ bool FFluxPrimeDataConfigCustomization::CanBind() const
 	if (!PropertyHandle.IsValid() || !TagHandle.IsValid() || !TypeHandle.IsValid()) return false;
 	if (PropertyHandle->GetNumPerObjectValues() != 1) return false;
 
-	const UFluxPrimeDataStoreIdentity* Schema = GetSchema();
+	const UFluxPrimeDataStoreConfiguration* Schema = GetSchema();
 	return Schema && !Schema->DataConfigEditors.IsEmpty();
 }
 

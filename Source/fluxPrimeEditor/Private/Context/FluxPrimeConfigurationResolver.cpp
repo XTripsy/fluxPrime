@@ -2,14 +2,14 @@
 
 #include "Context/FluxPrimeConfigurationResolver.h"
 
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Managers/FluxPrimeCrowdsManager.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsDataModule.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsSpawnerModule.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
-#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Settings/FluxPrimeEditorSettings.h"
 #include "StructUtils/InstancedStruct.h"
 
@@ -42,7 +42,7 @@ namespace
 				Out.ManagerConfiguration->ModuleFragments[Out.DataModuleIndex].GetPtr<FFluxPrimeCrowdsDataModule>();
 			if (DataModule && DataModule->GetDataStoreIdentity())
 			{
-				Out.DataStoreIdentity = const_cast<UFluxPrimeDataStoreIdentity*>(DataModule->GetDataStoreIdentity());
+				Out.DataStoreIdentity = const_cast<UFluxPrimeDataStoreConfiguration*>(DataModule->GetDataStoreIdentity());
 			}
 			else
 			{
@@ -61,7 +61,7 @@ namespace
 				Out.ManagerConfiguration->ModuleFragments[Out.SystemsModuleIndex].GetPtr<FFluxPrimeCrowdsSystemsModule>();
 			if (SystemsModule && SystemsModule->GetSystemsConfiguration())
 			{
-				Out.SystemsConfiguration = const_cast<USystemsConfiguration*>(SystemsModule->GetSystemsConfiguration());
+				Out.SystemsConfiguration = const_cast<UFluxPrimeSystemsConfiguration*>(SystemsModule->GetSystemsConfiguration());
 			}
 			else
 			{
@@ -223,8 +223,8 @@ void FFluxPrimeConfigurationResolver::ResolveModuleFragments(FFluxPrimeResolvedP
 	}
 }
 
-FFluxPrimeResolvedProfile FFluxPrimeConfigurationResolver::ResolveObjects(UManagerConfiguration* Manager,
-	UFluxPrimeEntityCatalogIdentity* Catalog, UFluxPrimeDebugConfiguration* Debug, const FName ProfileName)
+FFluxPrimeResolvedProfile FFluxPrimeConfigurationResolver::ResolveObjects(UFluxPrimeModuleConfiguration* Manager,
+	UFluxPrimeEntityCatalogConfiguration* Catalog, UFluxPrimeDebugConfiguration* Debug, const FName ProfileName)
 {
 	FFluxPrimeResolvedProfile Out;
 	Out.ProfileName = ProfileName;
@@ -257,8 +257,8 @@ FFluxPrimeResolvedProfile FFluxPrimeConfigurationResolver::ResolveProfile(const 
 	FFluxPrimeResolvedProfile Out;
 	Out.ProfileName = Profile.ProfileName;
 
-	UManagerConfiguration* Manager = nullptr;
-	UFluxPrimeEntityCatalogIdentity* Catalog = nullptr;
+	UFluxPrimeModuleConfiguration* Manager = nullptr;
+	UFluxPrimeEntityCatalogConfiguration* Catalog = nullptr;
 	UFluxPrimeDebugConfiguration* Debug = nullptr;
 
 	if (Profile.ManagerConfiguration.IsNull())
@@ -324,8 +324,8 @@ FFluxPrimeResolvedProfile FFluxPrimeConfigurationResolver::ResolveProfile(const 
 FFluxPrimeResolvedProfile FFluxPrimeConfigurationResolver::ResolveFromManager(const UFluxPrimeCrowdsManager& Manager,
 	const FName ProfileName)
 {
-	return ResolveObjects(const_cast<UManagerConfiguration*>(Manager.GetManagerConfiguration()),
-		const_cast<UFluxPrimeEntityCatalogIdentity*>(Manager.GetEntityCatalogIdentity()), nullptr, ProfileName);
+	return ResolveObjects(const_cast<UFluxPrimeModuleConfiguration*>(Manager.GetManagerConfiguration()),
+		const_cast<UFluxPrimeEntityCatalogConfiguration*>(Manager.GetEntityCatalogIdentity()), nullptr, ProfileName);
 }
 
 bool FFluxPrimeConfigurationResolver::AreRequiredProfilesResolvable(TArray<FFluxPrimeDiagnostic>& OutDiagnostics,

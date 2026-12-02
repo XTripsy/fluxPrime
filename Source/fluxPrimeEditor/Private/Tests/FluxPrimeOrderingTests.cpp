@@ -3,16 +3,16 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Workbench/FluxPrimeOrderingService.h"
-#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
 #include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateTransition.h"
 #include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsAbilityTransition.h"
 #include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDeadTransition.h"
 #include "Editor.h"
-#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
-#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Systems/FluxPrimeMovementSystem.h"
 #include "Generics/Systems/FluxPrimeRenderSystem.h"
 #include "Generics/Systems/FluxPrimeVisualInterpolationSystem.h"
@@ -24,12 +24,12 @@ namespace
 	struct FOrderingFixture
 	{
 		FluxPrimeEditorTest::FFluxPrimeEditorFixture Base;
-		UFluxPrimeEntityCatalogIdentity* Catalog = nullptr;
+		UFluxPrimeEntityCatalogConfiguration* Catalog = nullptr;
 		FFluxPrimeResolvedProfile Context;
 
 		FOrderingFixture()
 		{
-			Catalog = NewObject<UFluxPrimeEntityCatalogIdentity>(Base.Package);
+			Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Base.Package);
 			FluxPrimeEditorTest::ConfigureValidManager(Base);
 			Context = FFluxPrimeConfigurationResolver::ResolveObjects(Base.Manager, Catalog);
 		}
@@ -266,7 +266,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeTransitionMoveTest, "FluxPrime.Editor
 
 bool FFluxPrimeTransitionMoveTest::RunTest(const FString& Parameters)
 {
-	UFluxPrimeStateIdentity* State = NewObject<UFluxPrimeStateIdentity>(GetTransientPackage());
+	UFluxPrimeStateConfiguration* State = NewObject<UFluxPrimeStateConfiguration>(GetTransientPackage());
 	FFluxPrimeStateDataEditor Entry;
 	Entry.IdentityState = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Walk"));
 	Entry.Transition = FInstancedStruct::Make<FFluxPrimeCrowdsStateTransition>();
@@ -313,14 +313,14 @@ bool FFluxPrimeOrderSourceTest::RunTest(const FString& Parameters)
 	Fixture.AddSystem<FFluxPrimeMovementSystem>(true, true);
 	const auto SystemPreview = FFluxPrimeOrderingService::PreviewSystemOrder(Fixture.Context);
 	FFluxPrimeResolvedProfile Other = Fixture.Context;
-	Other.SystemsConfiguration = DuplicateObject<USystemsConfiguration>(Fixture.Base.Systems, Fixture.Base.Package);
+	Other.SystemsConfiguration = DuplicateObject<UFluxPrimeSystemsConfiguration>(Fixture.Base.Systems, Fixture.Base.Package);
 	FString Error;
 	TestFalse(TEXT("Equivalent systems on a different asset cannot consume preview"),
 		FFluxPrimeOrderingService::ApplySystemOrder(Other, SystemPreview, Error));
 	Fixture.Catalog->ArchetypeEntityCatalog.SetNum(2);
 	const auto CatalogPreview = FFluxPrimeOrderingService::PreviewCatalogReorder(Fixture.Context, 0, 1);
 	TestTrue(TEXT("Preexisting catalog errors do not block reorder"), CatalogPreview.bSucceeded);
-	Other.EntityCatalog = DuplicateObject<UFluxPrimeEntityCatalogIdentity>(Fixture.Catalog, Fixture.Base.Package);
+	Other.EntityCatalog = DuplicateObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Catalog, Fixture.Base.Package);
 	TestFalse(TEXT("Equivalent catalog on a different asset cannot consume preview"),
 		FFluxPrimeOrderingService::ApplyCatalogReorder(Other, CatalogPreview, Error));
 	return true;
@@ -380,7 +380,7 @@ bool FFluxPrimeOrderReadOnlyTargetTest::RunTest(const FString& Parameters)
 	Fixture.AddSystem<FFluxPrimeVisualInterpolationSystem>(true, true);
 
 	UPackage* EnginePackage = NewObject<UPackage>(nullptr, TEXT("/Engine/FluxPrimeOrderingFixture"), RF_Transient);
-	USystemsConfiguration* EngineSystems = NewObject<USystemsConfiguration>(EnginePackage);
+	UFluxPrimeSystemsConfiguration* EngineSystems = NewObject<UFluxPrimeSystemsConfiguration>(EnginePackage);
 	EngineSystems->SystemFragments = Fixture.Base.Systems->SystemFragments;
 	FFluxPrimeResolvedProfile Context = Fixture.Context;
 	Context.SystemsConfiguration = EngineSystems;

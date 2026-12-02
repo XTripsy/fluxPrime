@@ -2,10 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsConfigData.h"
 #include "FluxPrimeAnimationData.generated.h"
 
 using FGetNotifyID = TFunction<int32(FGameplayTag)>;
+
+namespace FluxAnimationConfig
+{
+	constexpr int8 AnimationArrayCount = 8;
+}
 
 USTRUCT(BlueprintType)
 struct FFluxCrowdsAnimationNotify
@@ -37,7 +41,7 @@ struct FFluxPrimeRuntimeAnimationNotifyData
 	GENERATED_BODY()
 	
 	UPROPERTY(EditAnywhere)
-	FFluxCrowdsRuntimeAnimationNotify AnimationNotify[FluxConfig::AnimationArrayCount];
+	FFluxCrowdsRuntimeAnimationNotify AnimationNotify[FluxAnimationConfig::AnimationArrayCount];
 	
 	UPROPERTY()
 	int8 AnimationNotifyCount;
@@ -77,7 +81,7 @@ struct FFluxPrimeCrowdsAnimationMapping
 	GENERATED_BODY()
 	
 	UPROPERTY(EditAnywhere)
-	FFluxCrowdsAnimationNotify AnimationNotify[FluxConfig::AnimationArrayCount];
+	FFluxCrowdsAnimationNotify AnimationNotify[FluxAnimationConfig::AnimationArrayCount];
 	
 	UPROPERTY(EditAnywhere)
 	uint32 AnimationStart;
@@ -110,5 +114,5 @@ struct FFluxPrimeAnimationDefinition
 	bool AnimationForceNotify = false;
 	
 	UPROPERTY(EditAnywhere)
-	FFluxCrowdsAnimationNotify AnimationNotifies[FluxConfig::AnimationArrayCount];
+	FFluxCrowdsAnimationNotify AnimationNotifies[FluxAnimationConfig::AnimationArrayCount];
 };

@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 
-class UFluxPrimeStateIdentity;
+class UFluxPrimeStateConfiguration;
 struct FFluxPrimeStateDataEditor;
 struct FFluxPrimeTransitionFragment;
 struct FFluxPrimeBaseStateTransition;
@@ -19,9 +19,9 @@ struct FFluxPrimeBaseStateTransition;
  */
 struct FLUXPRIMEEDITOR_API FFluxPrimeStateGraphModel
 {
-	FFluxPrimeStateGraphModel(UFluxPrimeStateIdentity* InIdentity, FName InDomainName);
+	FFluxPrimeStateGraphModel(UFluxPrimeStateConfiguration* InIdentity, FName InDomainName);
 
-	UFluxPrimeStateIdentity* GetIdentity() const { return Identity; }
+	UFluxPrimeStateConfiguration* GetIdentity() const { return Identity; }
 	FName GetDomainName() const { return DomainName; }
 
 	/** PIE and missing assets both read as read-only. */
@@ -54,7 +54,7 @@ private:
 	FFluxPrimeBaseStateTransition* GetMutableWrapper(int32 StateIndex) const;
 	bool EnsureTransitionWrapper(int32 StateIndex, FString& OutError);
 
-	UFluxPrimeStateIdentity* Identity = nullptr;
+	UFluxPrimeStateConfiguration* Identity = nullptr;
 	FName DomainName;
 	bool bReadOnly = false;
 };

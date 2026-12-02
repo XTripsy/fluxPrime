@@ -5,7 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Engine/DataAsset.h"
-#include "FluxPrimeDataStoreIdentity.generated.h"
+#include "FluxPrimeDataStoreConfiguration.generated.h"
 
 USTRUCT()
 struct FFluxPrimeDataConfigEditor 
@@ -36,7 +36,7 @@ struct FFluxPrimeDataConfig
 
 
 UCLASS()
-class FLUXPRIME_API UFluxPrimeDataStoreIdentity : public UPrimaryDataAsset
+class FLUXPRIME_API UFluxPrimeDataStoreConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()
 	

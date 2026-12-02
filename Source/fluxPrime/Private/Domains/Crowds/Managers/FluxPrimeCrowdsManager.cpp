@@ -10,7 +10,7 @@
 #include "Kismet/KismetMathLibrary.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
-#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Domains/Crowds/Managers/FluxPrimeCrowdsTargetManager.h"
 #include "Domains/Crowds/Modules/FluxPrimeCrowdsDataModule.h"
 #include "Domains/Crowds/Data/FluxPrimeCrowdsPayloadData.h"
@@ -57,7 +57,7 @@ bool UFluxPrimeCrowdsManager::ValidateAndResolveConfiguration()
 
 	for (int32 index = 0; index < catalog.Num(); ++index)
 	{
-		UFluxPrimeBaseIdentity* baseIdentity = catalog[index].EntityIdentity;
+		UFluxPrimeBaseEntityConfiguration* baseIdentity = catalog[index].EntityIdentity;
 		UFluxPrimeCrowdsIdentity* identity = Cast<UFluxPrimeCrowdsIdentity>(baseIdentity);
 
 		if (!identity)
@@ -110,7 +110,7 @@ void UFluxPrimeCrowdsManager::PreLoading()
 #if WITH_EDITOR
 	
 	{
-		TObjectPtr<UManagerConfiguration> LocalManagerConfiguration = DuplicateObject<UManagerConfiguration>(ManagerConfiguration, this);
+		TObjectPtr<UFluxPrimeModuleConfiguration> LocalManagerConfiguration = DuplicateObject<UFluxPrimeModuleConfiguration>(ManagerConfiguration, this);
 		ManagerConfiguration = LocalManagerConfiguration;
 	}
 	

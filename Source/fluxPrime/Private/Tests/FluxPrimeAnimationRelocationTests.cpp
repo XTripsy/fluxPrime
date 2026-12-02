@@ -26,7 +26,7 @@ struct FAnimationRelocationFixture
 	TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>> Identities;
 	TArray<FFluxPrimeArchetypeEntityCatalog> Catalog;
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
-	USystemsConfiguration* Configuration = NewObject<USystemsConfiguration>();
+	UFluxPrimeSystemsConfiguration* Configuration = NewObject<UFluxPrimeSystemsConfiguration>();
 	FFluxPrimeCrowdsSystemsModule Module;
 
 	template<typename T>
@@ -228,7 +228,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCrowdsSystemsModuleValidationTest, "F
 
 bool FFluxPrimeCrowdsSystemsModuleValidationTest::RunTest(const FString& Parameters)
 {
-	USystemsConfiguration* Configuration = NewObject<USystemsConfiguration>();
+	UFluxPrimeSystemsConfiguration* Configuration = NewObject<UFluxPrimeSystemsConfiguration>();
 
 	TArray<FFluxPrimeArchetypeEntityCatalog> Catalog;
 	Catalog.SetNum(1);
