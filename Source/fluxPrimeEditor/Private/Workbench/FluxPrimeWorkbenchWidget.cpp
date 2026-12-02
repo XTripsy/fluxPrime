@@ -1,0 +1,1000 @@
+﻿#include "Workbench/FluxPrimeWorkbenchWidget.h"
+#include "Authoring/FluxPrimeAuthoringMenus.h"
+#include "Details/FluxPrimeDataConfigCustomization.h"
+#include "Domains/Crowds/Configurations/ManagerConfiguration.h"
+#include "Domains/Crowds/Configurations/SystemsConfiguration.h"
+#include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
+#include "DragAndDrop/AssetDragDropOp.h"
+#include "Editor.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Framework/Data/FluxPrimeBaseIdentity.h"
+#include "Framework/Data/FluxPrimeDataStoreIdentity.h"
+#include "Framework/Data/FluxPrimeEntityCatalogIdentity.h"
+#include "Framework/Data/FluxPrimeStateIdentity.h"
+#include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
+#include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "IDetailsView.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/MessageDialog.h"
+#include "PropertyEditorModule.h"
+#include "SDropTarget.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "Settings/FluxPrimeWorkbenchUserSettings.h"
+#include "Styling/AppStyle.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SComboButton.h"
+#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SSplitter.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
+#include "Workbench/FluxPrimeStateGraphPanel.h"
+#include "Workbench/FluxPrimeWorkbenchPanels.h"
+#include "Workbench/FluxPrimeWorkbenchSession.h"
+
+namespace FluxPrimeWorkbench
+{
+	void SWorkbench::Construct(const FArguments& Args)
+	{
+		Session = MakeShared<FFluxPrimeWorkbenchSession>();
+		TWeakPtr<FFluxPrimeWorkbenchSession> WeakSession = Session;
+
+		FDetailsViewArgs DetailsArgs;
+		DetailsArgs.bAllowSearch = true;
+		FPropertyEditorModule& PropertyEditor = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
+		AssetDetails = PropertyEditor.CreateDetailView(DetailsArgs);
+		Details = PropertyEditor.CreateDetailView(DetailsArgs);
+		VATDetails = PropertyEditor.CreateDetailView(DetailsArgs);
+
+		for (const auto& View : { AssetDetails, Details, VATDetails })
+		{
+			View->RegisterInstancedCustomPropertyTypeLayout(
+				FFluxPrimeDataConfig::StaticStruct()->GetFName(),
+				FOnGetPropertyTypeCustomizationInstance::CreateLambda([WeakSession]
+				{
+					return FFluxPrimeDataConfigCustomization::MakeInstance(WeakSession);
+				}));
+			View->SetIsPropertyEditingEnabledDelegate(FIsPropertyEditingEnabled::CreateLambda([] { return !IsPIE(); }));
+		}
+		Session->OnSessionChanged.AddSP(this, &SWorkbench::RefreshSessionDetails);
+
+		OwnerTab = Args._OwnerTab;
+		RootDockNode = LoadOrCreateDefaultLayout();
+
+		TWeakPtr<SWorkbench> WeakSelf = SharedThis(this);
+
+		ChildSlot
+		[
+			SNew(SVerticalBox)
+			// Toolbar
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SButton)
+					.Text(FText::FromString(TEXT("Refresh validation")))
+					.OnClicked_Lambda([this] { Refresh(); return FReply::Handled(); })
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SButton)
+					.Text(FText::FromString(TEXT("Preview auto-sort")))
+					.IsEnabled_Lambda([] { return !IsPIE(); })
+					.OnClicked_Lambda([this] { PreviewSystems(); return FReply::Handled(); })
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SButton)
+					.Text(FText::FromString(TEXT("Apply auto-sort")))
+					.IsEnabled_Lambda([this] { return !IsPIE() && SystemPreview.bSucceeded; })
+					.OnClicked_Lambda([this] { ApplySystems(); return FReply::Handled(); })
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SComboButton)
+					.ButtonContent()
+					[
+						SNew(STextBlock).Text(FText::FromString(TEXT("Panels")))
+					]
+					.OnGetMenuContent(this, &SWorkbench::MakePanelsMenu)
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SButton)
+					.Text_Lambda([]
+					{
+						return FText::FromString(IsLayoutLocked() ? TEXT("Layout Locked") : TEXT("Layout Unlocked"));
+					})
+					.ToolTipText(FText::FromString(TEXT("Locked keeps the dock structure frozen and hides panel close buttons. Splitters stay live.")))
+					.OnClicked_Lambda([this] { ToggleLayoutLock(); return FReply::Handled(); })
+				]
+			]
+			// Status bar
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SAssignNew(Status, STextBlock).AutoWrapText(true)
+			]
+			// Embedded Dock Space
+			+ SVerticalBox::Slot()
+			.FillHeight(1.0f)
+			[
+				SAssignNew(DockSpace, SFluxPrimeDockSpace)
+				.RootNode(RootDockNode)
+				.OnCloseTab_Lambda([WeakSelf](FName PanelId)
+				{
+					if (TSharedPtr<SWorkbench> Self = WeakSelf.Pin())
+					{
+						Self->ClosePanel(PanelId);
+					}
+					return FReply::Handled();
+				})
+				.OnCreatePanel_Lambda([WeakSelf](FName PanelId)
+				{
+					return Panels::MakePanel(PanelId, WeakSelf);
+				})
+				.OnGetPanelTitle_Static(&Panels::Title)
+				.OnDockDrop_Lambda([WeakSelf](TSharedPtr<SFluxPrimeDockWell> TargetWell, EDockDropZone DropZone, TSharedPtr<FFluxPrimeDockDragDropOp> DragOp)
+				{
+					if (TSharedPtr<SWorkbench> Self = WeakSelf.Pin())
+					{
+						return Self->HandleDockDrop(TargetWell, DropZone, DragOp);
+					}
+					return FReply::Unhandled();
+				})
+				.OnLayoutChanged_Lambda([WeakSelf]()
+				{
+					if (TSharedPtr<SWorkbench> Self = WeakSelf.Pin())
+					{
+						Self->SaveLayout();
+					}
+				})
+			]
+		];
+
+		Refresh();
+		if (GEditor)
+		{
+			GEditor->RegisterForUndo(this);
+		}
+		ChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddLambda(
+			[this](UObject* Object, FPropertyChangedEvent&)
+			{
+				if (IsSessionRelevant(Object))
+				{
+					bStale = true;
+				}
+			});
+	}
+
+	SWorkbench::~SWorkbench()
+	{
+		FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(ChangedHandle);
+		if (GEditor)
+		{
+			GEditor->UnregisterForUndo(this);
+		}
+	}
+
+	void SWorkbench::Tick(const FGeometry& Geometry, double Time, float Delta)
+	{
+		SCompoundWidget::Tick(Geometry, Time, Delta);
+		if (bStale && GetVisibility().IsVisible() && Time - LastRefresh > 0.25)
+		{
+			bStale = false;
+			LastRefresh = Time;
+			Status->SetText(FText::FromString(TEXT("Checking...")));
+			Refresh();
+			if (Session->ActiveSelectedIdentity.IsValid())
+			{
+				SelectIdentity(Session->ActiveSelectedIdentity.Get());
+			}
+		}
+	}
+
+	bool SWorkbench::IsPIE()
+	{
+		return GEditor && GEditor->PlayWorld != nullptr;
+	}
+
+	bool SWorkbench::IsLayoutLocked()
+	{
+		return GetDefault<UFluxPrimeWorkbenchUserSettings>()->bIsLayoutLocked;
+	}
+
+	void SWorkbench::ClosePanel(FName PanelId)
+	{
+		if (!RootDockNode.IsValid())
+		{
+			return;
+		}
+
+		RootDockNode->RemovePanelId(PanelId);
+		RootDockNode = RootDockNode->PruneEmpty();
+
+		if (!RootDockNode.IsValid())
+		{
+			RootDockNode = FFluxPrimeDockNode::CreateLeafWell({});
+		}
+
+		SaveLayout();
+		RebuildDockSpace();
+	}
+
+	void SWorkbench::AddPanel(FName PanelId)
+	{
+		if (!RootDockNode.IsValid())
+		{
+			RootDockNode = FFluxPrimeDockNode::CreateLeafWell({ PanelId }, PanelId);
+		}
+		else if (FFluxPrimeDockNodePtr ExistingWell = RootDockNode->FindLeafWellContaining(PanelId))
+		{
+			ExistingWell->ActivePanelId = PanelId;
+		}
+		else if (FFluxPrimeDockNodePtr FirstWell = FFluxPrimeDockNode::FindFirstLeafWell(RootDockNode))
+		{
+			FirstWell->PanelIds.Add(PanelId);
+			FirstWell->ActivePanelId = PanelId;
+		}
+		else
+		{
+			RootDockNode = FFluxPrimeDockNode::CreateLeafWell({ PanelId }, PanelId);
+		}
+
+		SaveLayout();
+		RebuildDockSpace();
+	}
+
+	void SWorkbench::ResetLayout()
+	{
+		RootDockNode = CreateDefaultLayout();
+		SaveLayout();
+		RebuildDockSpace();
+	}
+
+	void SWorkbench::ToggleLayoutLock()
+	{
+		UFluxPrimeWorkbenchUserSettings* Settings = GetMutableDefault<UFluxPrimeWorkbenchUserSettings>();
+		Settings->bIsLayoutLocked = !Settings->bIsLayoutLocked;
+		Settings->SaveConfig();
+
+		RebuildDockSpace();
+	}
+
+	FReply SWorkbench::HandleDockDrop(
+		TSharedPtr<SFluxPrimeDockWell> TargetWell,
+		EDockDropZone DropZone,
+		TSharedPtr<FFluxPrimeDockDragDropOp> DragOp)
+	{
+		if (!RootDockNode.IsValid() || !TargetWell.IsValid() || !DragOp.IsValid() || DragOp->PanelId.IsNone())
+		{
+			return FReply::Unhandled();
+		}
+
+		if (IsLayoutLocked() || DropZone == EDockDropZone::None)
+		{
+			return FReply::Unhandled();
+		}
+
+		FFluxPrimeDockNodePtr TargetNode = TargetWell->GetDockNode();
+		if (!TargetNode.IsValid() || TargetNode->NodeType != EDockNodeType::LeafWell)
+		{
+			return FReply::Unhandled();
+		}
+
+		const FName DraggedPanelId = DragOp->PanelId;
+		FFluxPrimeDockNodePtr SourceNode = RootDockNode->FindLeafWellContaining(DraggedPanelId);
+		const bool bSameWell = (SourceNode == TargetNode);
+
+		if (bSameWell && SourceNode.IsValid() && SourceNode->PanelIds.Num() < 2)
+		{
+			return FReply::Unhandled();
+		}
+
+		if (SourceNode.IsValid())
+		{
+			SourceNode->RemovePanelId(DraggedPanelId);
+			RootDockNode = RootDockNode->PruneEmpty();
+		}
+
+		if (!RootDockNode.IsValid())
+		{
+			RootDockNode = FFluxPrimeDockNode::CreateLeafWell({ DraggedPanelId }, DraggedPanelId);
+		}
+		else
+		{
+			if (!TargetNode.IsValid() || TargetNode->PanelIds.Num() == 0)
+			{
+				TargetNode = FFluxPrimeDockNode::FindFirstLeafWell(RootDockNode);
+			}
+
+			if (TargetNode.IsValid())
+			{
+				switch (DropZone)
+				{
+				case EDockDropZone::Center:
+					if (!TargetNode->PanelIds.Contains(DraggedPanelId))
+					{
+						TargetNode->PanelIds.Add(DraggedPanelId);
+					}
+					TargetNode->ActivePanelId = DraggedPanelId;
+					break;
+
+				case EDockDropZone::Left:
+				case EDockDropZone::Right:
+				case EDockDropZone::Top:
+				case EDockDropZone::Bottom:
+					FFluxPrimeDockNode::SplitWell(RootDockNode, TargetNode, DraggedPanelId, DropZone);
+					break;
+
+				default:
+					break;
+				}
+			}
+		}
+
+		SaveLayout();
+		RebuildDockSpace();
+		return FReply::Handled();
+	}
+
+	void SWorkbench::RebuildDockSpace()
+	{
+		if (DockSpace.IsValid())
+		{
+			DockSpace->SetRootNode(RootDockNode);
+		}
+	}
+
+	FFluxPrimeDockNodePtr SWorkbench::LoadOrCreateDefaultLayout()
+	{
+		UFluxPrimeWorkbenchUserSettings* Settings = GetMutableDefault<UFluxPrimeWorkbenchUserSettings>();
+		FString LayoutJsonStr = Settings->DockLayoutJson;
+
+		if (LayoutJsonStr.IsEmpty())
+		{
+			GConfig->GetString(TEXT("FluxPrimeWorkbench"), TEXT("DockLayoutJson"), LayoutJsonStr, GEditorPerProjectIni);
+			if (!LayoutJsonStr.IsEmpty())
+			{
+				Settings->DockLayoutJson = LayoutJsonStr;
+				Settings->SaveConfig();
+			}
+		}
+
+		if (!LayoutJsonStr.IsEmpty())
+		{
+			TSharedPtr<FJsonObject> JsonObj;
+			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(LayoutJsonStr);
+			if (FJsonSerializer::Deserialize(Reader, JsonObj) && JsonObj.IsValid())
+			{
+				FFluxPrimeDockNodePtr Loaded = FFluxPrimeDockNode::FromJson(JsonObj);
+				if (Loaded.IsValid() && Loaded->HasAnyPanels())
+				{
+					return Loaded;
+				}
+			}
+		}
+
+		return CreateDefaultLayout();
+	}
+
+	FFluxPrimeDockNodePtr SWorkbench::CreateDefaultLayout()
+	{
+		// Left column (0.20): Configs (top) / Archetypes (bottom)
+		FFluxPrimeDockNodePtr LeftColumn = FFluxPrimeDockNode::CreateSplit(
+			Orient_Vertical,
+			0.5f,
+			FFluxPrimeDockNode::CreateLeafWell({ Panels::Configs }, Panels::Configs),
+			FFluxPrimeDockNode::CreateLeafWell({ Panels::Archetypes }, Panels::Archetypes));
+
+		// Center column (0.52): StateGraph (top, 0.55) / Identity & VAT (bottom, 0.45)
+		FFluxPrimeDockNodePtr CenterColumn = FFluxPrimeDockNode::CreateSplit(
+			Orient_Vertical,
+			0.55f,
+			FFluxPrimeDockNode::CreateLeafWell({ Panels::Graph }, Panels::Graph),
+			FFluxPrimeDockNode::CreateLeafWell({ Panels::Inspector }, Panels::Inspector));
+
+		// Right column (0.28): Details (top, 0.60) / Validator & Systems Order (bottom, 0.40)
+		FFluxPrimeDockNodePtr RightColumn = FFluxPrimeDockNode::CreateSplit(
+			Orient_Vertical,
+			0.60f,
+			FFluxPrimeDockNode::CreateLeafWell({ Panels::Details }, Panels::Details),
+			FFluxPrimeDockNode::CreateLeafWell({ Panels::Diagnostics }, Panels::Diagnostics));
+
+		FFluxPrimeDockNodePtr LeftCenter = FFluxPrimeDockNode::CreateSplit(
+			Orient_Horizontal,
+			0.20f / (0.20f + 0.52f),
+			LeftColumn,
+			CenterColumn);
+
+		return FFluxPrimeDockNode::CreateSplit(
+			Orient_Horizontal,
+			(0.20f + 0.52f) / (0.20f + 0.52f + 0.28f),
+			LeftCenter,
+			RightColumn);
+	}
+
+	void SWorkbench::SaveLayout()
+	{
+		if (!RootDockNode.IsValid())
+		{
+			return;
+		}
+
+		TSharedRef<FJsonObject> JsonObj = RootDockNode->ToJson();
+		FString OutputString;
+		TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutputString);
+		FJsonSerializer::Serialize(JsonObj, Writer);
+
+		UFluxPrimeWorkbenchUserSettings* Settings = GetMutableDefault<UFluxPrimeWorkbenchUserSettings>();
+		Settings->DockLayoutJson = OutputString;
+		Settings->SaveConfig();
+	}
+
+	// ========================================================================
+	// Panel Content Builders
+	// ========================================================================
+
+	TSharedRef<SWidget> SWorkbench::MakeConfigsPanel()
+	{
+		Configs.Reset();
+		const TSharedRef<SWidget> Panel = MakeDropZone(true, SAssignNew(Configs, SScrollBox));
+		FillConfigs();
+		return Panel;
+	}
+
+	TSharedRef<SWidget> SWorkbench::MakeArchetypesPanel()
+	{
+		Catalog.Reset();
+		const TSharedRef<SWidget> Panel = MakeDropZone(false, SAssignNew(Catalog, SScrollBox));
+		FillCatalog();
+		return Panel;
+	}
+
+	TSharedRef<SWidget> SWorkbench::MakeDetailsPanel()
+	{
+		return AssetDetails.ToSharedRef();
+	}
+
+	TSharedRef<SWidget> SWorkbench::MakeInspectorPanel()
+	{
+		return SNew(SSplitter)
+			+ SSplitter::Slot().Value(0.7f)[Details.ToSharedRef()]
+			+ SSplitter::Slot().Value(0.3f)[VATDetails.ToSharedRef()];
+	}
+
+	TSharedRef<SWidget> SWorkbench::MakeGraphPanel()
+	{
+		if (!GraphPanel.IsValid())
+		{
+			GraphPanel = SNew(SFluxPrimeStateGraphPanel);
+		}
+		if (Session->ActiveSelectedIdentity.IsValid())
+		{
+			GraphPanel->SetIdentity(Session->ActiveSelectedIdentity->StateIdentity.Get(), FName(TEXT("Crowds")));
+		}
+		return GraphPanel.ToSharedRef();
+	}
+
+	TSharedRef<SWidget> SWorkbench::MakeDiagnosticsPanel()
+	{
+		Diagnostics.Reset();
+		SAssignNew(Diagnostics, SScrollBox);
+		FillDiagnostics();
+		return Diagnostics.ToSharedRef();
+	}
+
+	void SWorkbench::FillConfigs()
+	{
+		if (!Configs.IsValid())
+		{
+			return;
+		}
+		Configs->ClearChildren();
+		Configs->AddSlot()
+		[
+			SNew(STextBlock)
+			.AutoWrapText(true)
+			.Text(FText::FromString(TEXT("Workspace configs: drop Manager, DataStore, Systems, Debug or Catalog assets here.")))
+		];
+		AddConfigSlot(Configs, TEXT("Manager"), Session->ManagerConfig.Get(), [this] { Session->ManagerConfig.Reset(); });
+		AddConfigSlot(Configs, TEXT("DataStore"), Session->ResolveEffectiveDataStore(), [this] { Session->DataStoreOverride.Reset(); });
+		AddConfigSlot(Configs, TEXT("Systems"), Session->ResolveEffectiveSystemsConfig(), [this] { Session->SystemsConfigOverride.Reset(); });
+		AddConfigSlot(Configs, TEXT("Debug"), Session->DebugConfig.Get(), [this] { Session->DebugConfig.Reset(); });
+		AddConfigSlot(Configs, TEXT("Catalog"), Session->TargetCatalog.Get(), [this] { Session->TargetCatalog.Reset(); });
+	}
+
+	void SWorkbench::FillCatalog()
+	{
+		if (!Catalog.IsValid())
+		{
+			return;
+		}
+		Catalog->ClearChildren();
+		Catalog->AddSlot()
+		[
+			SNew(STextBlock)
+			.AutoWrapText(true)
+			.Text(FText::FromString(TEXT("Archetypes and drafts: drop Identity, Catalog, State or Animation Data assets here.")))
+		];
+		Catalog->AddSlot()
+		[
+			SNew(SButton)
+			.Text(FText::FromString(TEXT("Create Draft")))
+			.IsEnabled_Lambda([] { return !IsPIE(); })
+			.OnClicked_Lambda([this]
+			{
+				if (IsPIE())
+				{
+					return FReply::Handled();
+				}
+				TWeakPtr<FFluxPrimeWorkbenchSession> WeakSession = Session;
+				FluxPrimeAuthoringMenus::OpenDraftDialog([WeakSession](UFluxPrimeBaseIdentity* Identity)
+				{
+					if (const auto ActiveSession = WeakSession.Pin())
+					{
+						ActiveSession->AddAsset(Identity);
+					}
+				});
+				return FReply::Handled();
+			})
+		];
+		Catalog->AddSlot()
+		[
+			SNew(SButton)
+			.Text(FText::FromString(TEXT("Register selected draft")))
+			.IsEnabled_Lambda([this]
+			{
+				return !IsPIE() && Session->TargetCatalog.IsValid() && Session->ActiveSelectedIdentity.IsValid() &&
+					!Session->TargetCatalog->ArchetypeEntityCatalog.ContainsByPredicate([this](const FFluxPrimeArchetypeEntityCatalog& Entry)
+					{
+						return Entry.EntityIdentity == Session->ActiveSelectedIdentity.Get();
+					});
+			})
+			.OnClicked_Lambda([this]
+			{
+				if (IsPIE())
+				{
+					return FReply::Handled();
+				}
+				TWeakPtr<SWorkbench> WeakWorkbench = SharedThis(this);
+				FluxPrimeAuthoringMenus::OpenRegistrationDialog(
+					Session->ActiveSelectedIdentity.Get(),
+					[WeakWorkbench]
+					{
+						const auto Workbench = WeakWorkbench.Pin();
+						return Workbench ? Workbench->ResolveContext() : FFluxPrimeResolvedProfile();
+					},
+					[WeakWorkbench]
+					{
+						if (const auto Workbench = WeakWorkbench.Pin())
+						{
+							Workbench->RefreshSessionDetails();
+						}
+					});
+				return FReply::Handled();
+			})
+		];
+
+		for (const auto Identity : Session->WorkspaceIdentities)
+		{
+			if (!Identity.IsValid())
+			{
+				continue;
+			}
+			const bool bRegistered = Session->TargetCatalog.IsValid() && Session->TargetCatalog->ArchetypeEntityCatalog.ContainsByPredicate(
+				[Identity](const FFluxPrimeArchetypeEntityCatalog& Entry)
+				{
+					return Entry.EntityIdentity == Identity.Get();
+				});
+
+			Catalog->AddSlot()
+			[
+				SNew(SButton)
+				.Text(FText::FromString(FString::Printf(TEXT("%s [%s]"),
+					*Identity->GetName(), bRegistered ? TEXT("Catalog") : TEXT("Draft"))))
+				.OnClicked_Lambda([this, Identity]
+				{
+					SelectIdentity(Identity.Get());
+					return FReply::Handled();
+				})
+			];
+		}
+	}
+
+	void SWorkbench::FillDiagnostics()
+	{
+		if (!Diagnostics.IsValid())
+		{
+			return;
+		}
+		Diagnostics->ClearChildren();
+
+		const auto Context = ResolveContext();
+		const auto Report = Session->Validate();
+		if (Status.IsValid())
+		{
+			Status->SetText(FText::FromString(Report.HasErrors()
+				? TEXT("Configuration validation failed.")
+				: TEXT("Configuration validation passed. PIE behavior has not been tested.")));
+		}
+
+		for (const auto& Diagnostic : Report.Diagnostics)
+		{
+			Diagnostics->AddSlot()
+			[
+				SNew(STextBlock)
+				.AutoWrapText(true)
+				.Text(FText::FromString(FString::Printf(TEXT("[%s/%s] %s %s"),
+					*FluxPrimeEditor::SeverityToString(Diagnostic.Severity),
+					*FluxPrimeEditor::RoleToString(Diagnostic.Role),
+					*Diagnostic.Code.ToString(),
+					*Diagnostic.Message)))
+			];
+		}
+
+		if (!Context.EntityCatalog)
+		{
+			return;
+		}
+
+		for (int32 Index = 0; Index < Context.EntityCatalog->ArchetypeEntityCatalog.Num(); ++Index)
+		{
+			TWeakObjectPtr<UFluxPrimeBaseIdentity> Identity = Context.EntityCatalog->ArchetypeEntityCatalog[Index].EntityIdentity;
+			const int32 Pool = Context.EntityCatalog->ArchetypeEntityCatalog[Index].TotalEntityOnPool;
+			Diagnostics->AddSlot()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1)
+				[
+					SNew(SButton)
+					.Text(FText::FromString(FString::Printf(TEXT("%d: %s (pool %d)"), Index, *GetNameSafe(Identity.Get()), Pool)))
+					.OnClicked_Lambda([this, Identity]
+					{
+						SelectIdentity(Identity.Get());
+						return FReply::Handled();
+					})
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SButton)
+					.Text(FText::FromString(TEXT("Up")))
+					.IsEnabled_Lambda([] { return !IsPIE(); })
+					.OnClicked_Lambda([this, Index]
+					{
+						MoveCatalog(Index, Index - 1);
+						return FReply::Handled();
+					})
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SButton)
+					.Text(FText::FromString(TEXT("Down")))
+					.IsEnabled_Lambda([] { return !IsPIE(); })
+					.OnClicked_Lambda([this, Index]
+					{
+						MoveCatalog(Index, Index + 1);
+						return FReply::Handled();
+					})
+				]
+			];
+		}
+	}
+
+	void SWorkbench::Refresh()
+	{
+		FillConfigs();
+		FillCatalog();
+		FillDiagnostics();
+	}
+
+	void SWorkbench::InspectAsset(UObject* Asset)
+	{
+		Session->ActiveInspectedObject = Asset;
+		if (AssetDetails.IsValid())
+		{
+			AssetDetails->SetObject(Asset);
+		}
+
+		if (Asset && RootDockNode.IsValid())
+		{
+			if (FFluxPrimeDockNodePtr Well = RootDockNode->FindLeafWellContaining(Panels::Details))
+			{
+				if (Well->ActivePanelId != Panels::Details)
+				{
+					Well->ActivePanelId = Panels::Details;
+					RebuildDockSpace();
+				}
+			}
+			else
+			{
+				AddPanel(Panels::Details);
+			}
+		}
+	}
+
+	void SWorkbench::SelectIdentity(UFluxPrimeBaseIdentity* Identity)
+	{
+		Session->ActiveSelectedIdentity = Identity;
+		Session->ActiveInspectedObject = Identity;
+		Details->SetObject(Identity);
+
+		UFluxPrimeAnimationData* Animation = nullptr;
+		if (const auto* Crowds = Cast<UFluxPrimeCrowdsIdentity>(Identity))
+		{
+			Animation = Crowds->AnimationData.LoadSynchronous();
+		}
+		VATDetails->SetObject(Animation);
+
+		if (GraphPanel.IsValid())
+		{
+			GraphPanel->SetIdentity(Identity ? Identity->StateIdentity.Get() : nullptr, FName(TEXT("Crowds")));
+		}
+	}
+
+	void SWorkbench::PreviewSystems()
+	{
+		SystemPreview = FFluxPrimeOrderingService::PreviewSystemOrder(ResolveContext());
+		if (!SystemPreview.bSucceeded)
+		{
+			Status->SetText(FText::FromString(FString::Printf(TEXT("Auto-sort preview rejected: %s"), *SystemPreview.Error)));
+			return;
+		}
+		FString Order;
+		for (int32 Index = 0; Index < SystemPreview.Labels.Num(); ++Index)
+		{
+			Order += FString::Printf(TEXT("%d. %s\n"), Index, *SystemPreview.Labels[Index]);
+		}
+		Status->SetText(FText::FromString(FString::Printf(
+			TEXT("Auto-sort preview: server %s, client %s.\n%s"),
+			SystemPreview.Server.HasErrors() ? TEXT("fails") : TEXT("passes"),
+			SystemPreview.Client.HasErrors() ? TEXT("fails") : TEXT("passes"),
+			*Order)));
+	}
+
+	void SWorkbench::ApplySystems()
+	{
+		if (FMessageDialog::Open(EAppMsgType::YesNo, FText::FromString(TEXT("Apply the previewed system order?"))) != EAppReturnType::Yes)
+		{
+			return;
+		}
+		FString Error;
+		const bool bApplied = FFluxPrimeOrderingService::ApplySystemOrder(ResolveContext(), SystemPreview, Error);
+		SystemPreview = FFluxPrimeOrderPreview();
+		Status->SetText(FText::FromString(bApplied ? TEXT("System order applied. Undo restores the previous order.") : Error));
+		Refresh();
+	}
+
+	void SWorkbench::MoveCatalog(int32 FromIndex, int32 ToIndex)
+	{
+		const auto Context = ResolveContext();
+		const auto Preview = FFluxPrimeOrderingService::PreviewCatalogReorder(Context, FromIndex, ToIndex);
+		if (!Preview.bSucceeded)
+		{
+			Status->SetText(FText::FromString(FString::Printf(TEXT("Catalog reorder rejected: %s"), *Preview.Error)));
+			return;
+		}
+		FString Ordinals = TEXT("New ordinals:\n");
+		for (const FString& Label : Preview.Labels)
+		{
+			Ordinals += Label + TEXT("\n");
+		}
+		if (FMessageDialog::Open(EAppMsgType::YesNo, FText::FromString(
+			FString::Printf(TEXT("%s\nCrowdType and global state ids depend on catalog order. Apply?"), *Ordinals))) != EAppReturnType::Yes)
+		{
+			return;
+		}
+		FString Error;
+		const bool bApplied = FFluxPrimeOrderingService::ApplyCatalogReorder(Context, Preview, Error);
+		Status->SetText(FText::FromString(bApplied ? TEXT("Catalog reordered. Undo restores the previous ordinals.") : Error));
+		Refresh();
+	}
+
+	TSharedRef<SWidget> SWorkbench::MakeDropZone(bool bConfigs, TSharedRef<SWidget> Content)
+	{
+		return SNew(SDropTarget)
+			.OnAllowDrop_Lambda([bConfigs](TSharedPtr<FDragDropOperation> Operation)
+			{
+				if (IsPIE() || !Operation || !Operation->IsOfType<FAssetDragDropOp>())
+				{
+					return false;
+				}
+				const auto Assets = StaticCastSharedPtr<FAssetDragDropOp>(Operation);
+				return !Assets->GetAssets().IsEmpty() && Assets->GetAssets().ContainsByPredicate(
+					[bConfigs](const FAssetData& Asset)
+					{
+						return AcceptsClass(Asset.GetClass(), bConfigs);
+					});
+			})
+			.OnDropped_Lambda([this, bConfigs](const FGeometry&, const FDragDropEvent& Event)
+			{
+				const auto Operation = Event.GetOperationAs<FAssetDragDropOp>();
+				if (IsPIE() || !Operation)
+				{
+					return FReply::Unhandled();
+				}
+				bool bAccepted = false;
+				for (const FAssetData& Asset : Operation->GetAssets())
+				{
+					if (AcceptsClass(Asset.GetClass(), bConfigs))
+					{
+						bAccepted |= Session->AddAsset(Asset.GetAsset());
+					}
+				}
+				if (!bAccepted)
+				{
+					return FReply::Unhandled();
+				}
+				Refresh();
+				if (auto* Identity = Cast<UFluxPrimeBaseIdentity>(Session->ActiveInspectedObject.Get()))
+				{
+					SelectIdentity(Identity);
+				}
+				else
+				{
+					InspectAsset(Session->ActiveInspectedObject.Get());
+				}
+				return FReply::Handled();
+			})
+			[
+				Content
+			];
+	}
+
+	FFluxPrimeResolvedProfile SWorkbench::ResolveContext() const
+	{
+		return Session->ResolveContext();
+	}
+
+	void SWorkbench::AddConfigSlot(TSharedPtr<SScrollBox> Into, const TCHAR* Label, UObject* Asset, TFunction<void()> Clear)
+	{
+		TWeakObjectPtr<UObject> WeakAsset = Asset;
+		Into->AddSlot()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1)
+			[
+				SNew(SButton)
+				.Text(FText::FromString(FString::Printf(TEXT("%s: %s"), Label, Asset ? *Asset->GetName() : TEXT("None"))))
+				.IsEnabled(Asset != nullptr)
+				.OnClicked_Lambda([this, WeakAsset]
+				{
+					InspectAsset(WeakAsset.Get());
+					return FReply::Handled();
+				})
+			]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SButton)
+				.Text(FText::FromString(TEXT("Clear")))
+				.ToolTipText(FText::FromString(TEXT("Clear this explicit slot. DataStore and Systems fall back to the loaded Manager.")))
+				.OnClicked_Lambda([this, WeakAsset, Clear]()
+				{
+					if (WeakAsset.IsValid() && Session->ActiveInspectedObject == WeakAsset)
+					{
+						InspectAsset(nullptr);
+					}
+					Clear();
+					Session->OnSessionChanged.Broadcast();
+					Refresh();
+					return FReply::Handled();
+				})
+			]
+		];
+	}
+
+	bool SWorkbench::AcceptsClass(const UClass* Class, bool bConfigs)
+	{
+		if (!Class)
+		{
+			return false;
+		}
+		if (Class->IsChildOf(UFluxPrimeEntityCatalogIdentity::StaticClass()))
+		{
+			return true;
+		}
+		if (bConfigs)
+		{
+			return Class->IsChildOf(UManagerConfiguration::StaticClass()) ||
+				Class->IsChildOf(UFluxPrimeDataStoreIdentity::StaticClass()) ||
+				Class->IsChildOf(USystemsConfiguration::StaticClass()) ||
+				Class->IsChildOf(UFluxPrimeDebugConfiguration::StaticClass());
+		}
+		return Class->IsChildOf(UFluxPrimeBaseIdentity::StaticClass()) ||
+			Class->IsChildOf(UFluxPrimeStateIdentity::StaticClass()) ||
+			Class->IsChildOf(UFluxPrimeAnimationData::StaticClass());
+	}
+
+	bool SWorkbench::IsSessionRelevant(const UObject* Object) const
+	{
+		if (!Object || !Session.IsValid())
+		{
+			return false;
+		}
+		const UPackage* Package = Object->GetOutermost();
+		auto Same = [Object, Package](const UObject* Asset)
+		{
+			return Asset && (Asset == Object || Asset->GetOutermost() == Package);
+		};
+		if (Same(Session->ManagerConfig.Get()) || Same(Session->DataStoreOverride.Get()) ||
+			Same(Session->SystemsConfigOverride.Get()) || Same(Session->DebugConfig.Get()) ||
+			Same(Session->TargetCatalog.Get()))
+		{
+			return true;
+		}
+		for (const auto& Identity : Session->WorkspaceIdentities)
+		{
+			if (Same(Identity.Get()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void SWorkbench::RefreshSessionDetails()
+	{
+		SystemPreview = FFluxPrimeOrderPreview();
+		AssetDetails->ForceRefresh();
+		Details->ForceRefresh();
+		VATDetails->ForceRefresh();
+		bStale = true;
+	}
+
+	TSharedRef<SWidget> SWorkbench::MakePanelsMenu()
+	{
+		FMenuBuilder Menu(true, nullptr);
+		for (const FName Id : Panels::All())
+		{
+			bool bIsOpen = false;
+			if (RootDockNode.IsValid())
+			{
+				TArray<FName> AllIds;
+				RootDockNode->CollectAllPanelIds(AllIds);
+				bIsOpen = AllIds.Contains(Id);
+			}
+
+			const FText Label = FText::FromString(FString::Printf(
+				TEXT("%s %s"),
+				bIsOpen ? TEXT("[x]") : TEXT("[ ]"),
+				*Panels::Title(Id).ToString()));
+
+			Menu.AddMenuEntry(
+				Label,
+				FText::GetEmpty(),
+				FSlateIcon(),
+				FUIAction(FExecuteAction::CreateLambda([this, Id, bIsOpen]
+				{
+					if (bIsOpen)
+					{
+						if (RootDockNode.IsValid())
+						{
+							if (FFluxPrimeDockNodePtr Well = RootDockNode->FindLeafWellContaining(Id))
+							{
+								Well->ActivePanelId = Id;
+								SaveLayout();
+								RebuildDockSpace();
+							}
+						}
+						return;
+					}
+					AddPanel(Id);
+				})));
+		}
+
+		Menu.AddMenuSeparator();
+		Menu.AddMenuEntry(
+			FText::FromString(TEXT("Reset Default Layout")),
+			FText::GetEmpty(),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([this]
+			{
+				ResetLayout();
+			})));
+
+		return Menu.MakeWidget();
+	}
+}

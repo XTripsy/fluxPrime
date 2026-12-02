@@ -18,6 +18,9 @@ protected:
 	bool IsAllDataValid = true;
 
 public:
+	/** Read-only access for editor validation; the serialized property stays protected. */
+	FGameplayTag GetNotifyTag() const { return NotifyTag; }
+
 	bool CanSkipEmptyRequest() const { return IsAllDataValid && NotifyID != INDEX_NONE; }
 	
 protected:

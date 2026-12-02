@@ -28,6 +28,10 @@ protected:
 	UPROPERTY()
 	TArray<FAbilityExecutor> AbilityExecutors;
 	
+public:
+	/** Read-only access for editor validation; the serialized array stays protected. */
+	const TArray<FInstancedStruct>& GetAbilityFragments() const { return AbilityFragments; }
+
 protected:
 	template<typename T>
 	int32 RegisterAbility(FInstancedStruct& source)

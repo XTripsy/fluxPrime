@@ -59,47 +59,32 @@ public:
 	
 	TArray<int16> EntityDataStateID;
 	
-private:
-	template<typename T>
-	static void ExecuteState(FInstancedStruct& dataState, float deltaTime, const int32 indexDataID,const int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
-	{
-		T& state = dataState.GetMutable<T>();
-		state.ExecuteState(deltaTime, indexDataID, indexEntity, dataStore);
-	}
-	
-	template<typename T>
-	static void ExecuteTransition(FInstancedStruct& dataTransition, int8& currentState, const int32 indexDataID, const int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
-	{
-		T& transition = dataTransition.GetMutable<T>();
-		transition.ExecuteStateTransition(currentState, indexDataID, indexEntity, dataStore);
-	}
-	
 protected:
-	template<typename TState>
-	int32 RegisterStateRuntimeData(FInstancedStruct& sourceState, int32 indexData, int32 targetState)
+	/** Registers a registry-provided state executor for one archetype/state slot. */
+	int32 RegisterStateRuntimeData(const FStateExecute Execute, FInstancedStruct& sourceState, int32 indexData, int32 targetState)
 	{
-		if (indexData == INDEX_NONE || targetState == INDEX_NONE) return INDEX_NONE;
+		if (!Execute || indexData == INDEX_NONE || targetState == INDEX_NONE) return INDEX_NONE;
 		if (!RuntimeDataStateMachine.IsValidIndex(indexData)) return INDEX_NONE;
 		if (!RuntimeDataStateMachine[indexData].State.IsValidIndex(targetState)) return INDEX_NONE;
 		
 		FStateExecutor executorState;
 		executorState.Data = &sourceState;
-		executorState.Execute = &ExecuteState<TState>;
+		executorState.Execute = Execute;
 		
 		RuntimeDataStateMachine[indexData].State[targetState] = MoveTemp(executorState);
 		return targetState;
 	}
 	
-	template<typename TTransition>
-	int32 RegisterTransitionRuntimeData(FInstancedStruct& sourceTransition, int32 indexData, int32 targetState)
+	/** Registers a registry-provided transition wrapper executor for one archetype/state slot. */
+	int32 RegisterTransitionRuntimeData(const FStateTransitionExecute Execute, FInstancedStruct& sourceTransition, int32 indexData, int32 targetState)
 	{
-		if (indexData == INDEX_NONE || targetState == INDEX_NONE) return INDEX_NONE;
+		if (!Execute || indexData == INDEX_NONE || targetState == INDEX_NONE) return INDEX_NONE;
 		if (!RuntimeDataStateMachine.IsValidIndex(indexData)) return INDEX_NONE;
 		if (!RuntimeDataStateMachine[indexData].Transition.IsValidIndex(targetState)) return INDEX_NONE;
 		
 		FStateTransitionExecutor executorTransition;
 		executorTransition.Data = &sourceTransition;
-		executorTransition.Execute = &ExecuteTransition<TTransition>;
+		executorTransition.Execute = Execute;
 		
 		RuntimeDataStateMachine[indexData].Transition[targetState] = MoveTemp(executorTransition);
 		return targetState;

@@ -1,11 +1,11 @@
 {
 	"FileVersion": 3,
 	"Version": 1,
-	"VersionName": "0.2.1",
+	"VersionName": "0.3.1",
 	"FriendlyName": "fluxPrime",
 	"Description": "",
 	"Category": "Other",
-	"CreatedBy": "adit",
+	"CreatedBy": "aditya",
 	"CreatedByURL": "",
 	"DocsURL": "",
 	"MarketplaceURL": "",
@@ -18,6 +18,11 @@
 		{
 			"Name": "fluxPrime",
 			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "fluxPrimeEditor",
+			"Type": "Editor",
 			"LoadingPhase": "Default"
 		}
 	],
@@ -33,6 +38,13 @@
         {
           "Name": "StructUtils",
           "Enabled": true
-        }
+        },
+		{
+			"Name": "DataValidation",
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
+		}
 	]
 }

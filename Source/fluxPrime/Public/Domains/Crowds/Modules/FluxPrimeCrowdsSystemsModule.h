@@ -85,6 +85,9 @@ private:
 	}
 	
 public:
+	/** Read-only access for editor validation; the serialized property stays private. */
+	const USystemsConfiguration* GetSystemsConfiguration() const { return SystemsConfiguration; }
+
 	/**
 	 * Returns the first registered instance of T in asset order. Duplicate fragments of the same
 	 * system type are allowed: every instance is registered and executes, and this accessor is

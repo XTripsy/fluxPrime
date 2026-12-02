@@ -114,6 +114,9 @@ private:
 	}
 	
 public:
+	/** Read-only access for editor validation; the serialized property stays private. */
+	int32 GetMaxBandwidthBuffer() const { return MaxBandwidthBuffer; }
+
 	void Initialized(FFluxPrimeSnapshotSystemContext context)
 	{
 		check(context.world);

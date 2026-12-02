@@ -312,10 +312,7 @@ bool FFluxPrimeProjectileLegacyPathTest::RunTest(const FString& Parameters)
 	Ability.InitializedProjectileAbilitySystems(Context);
 	FObjectPropertyBase* LegacySystemProperty = FindFProperty<FObjectPropertyBase>(
 		FFluxPrimeCrowdsProjectileAbility::StaticStruct(), TEXT("NiagaraSystem"));
-	if (TestNotNull(TEXT("Serialized legacy system property remains available for fallback"), LegacySystemProperty))
-	{
-		LegacySystemProperty->SetObjectPropertyValue_InContainer(&Ability, PerShotSystem);
-	}
+	TestNull(TEXT("NDC-only ability has no legacy per-shot system property"), LegacySystemProperty);
 
 	TSet<UNiagaraComponent*> ExistingComponents;
 	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
@@ -325,17 +322,17 @@ bool FFluxPrimeProjectileLegacyPathTest::RunTest(const FString& Parameters)
 	const int32 ComponentsBefore = CountProjectileBatchComponents(World, PerShotSystem);
 
 	Ability.Execute(FVector(3000.0, 4000.0, 500.0), FRotator::ZeroRotator, 5.0f);
-	TestEqual(TEXT("Batching off keeps one spawned effect per shot"),
-		CountProjectileBatchComponents(World, PerShotSystem) - ComponentsBefore, 1);
+	TestEqual(TEXT("Disabled batching does not spawn a legacy effect"),
+		CountProjectileBatchComponents(World, PerShotSystem) - ComponentsBefore, 0);
 
-	// Batching requested but not configured must fall back to the per-shot path rather than drop the shot.
+	// NDC-only configuration rejects incomplete batches without spawning a per-shot effect.
 	Ability.bUseBatchedProjectiles = true;
 	Ability.BatchedProjectileSystem = nullptr;
 	Ability.ProjectileSpawnChannel = nullptr;
 
 	Ability.Execute(FVector(3000.0, 4000.0, 500.0), FRotator::ZeroRotator, 5.0f);
-	TestEqual(TEXT("An unconfigured batch falls back to one spawned effect per shot"),
-		CountProjectileBatchComponents(World, PerShotSystem) - ComponentsBefore, 2);
+	TestEqual(TEXT("An unconfigured batch does not spawn a legacy effect"),
+		CountProjectileBatchComponents(World, PerShotSystem) - ComponentsBefore, 0);
 
 	UFluxPrimeCrowdsProjectileBatchSubsystem* Batch = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
 	Batch->ShutdownBatch();
@@ -357,7 +354,14 @@ bool FFluxPrimeProjectileLegacyPathTest::RunTest(const FString& Parameters)
 		Ability.Execute(FVector(3000, 4000, 500), FRotator(20, 30, 45), 5);
 	}
 	TestEqual(TEXT("Completed consumer is reused"), Batch->GetBatchComponent(), PersistentProjectile);
-	TestFalse(TEXT("Next shot reactivates completed consumer"), PersistentProjectile->IsComplete());
+	if (FApp::CanEverRender())
+	{
+		TestFalse(TEXT("Next shot reactivates completed consumer"), PersistentProjectile->IsComplete());
+	}
+	else
+	{
+		AddInfo(TEXT("Niagara activation is disabled by UE under NullRHI; component reuse is verified, visual reactivation requires a rendering run."));
+	}
 	TestEqual(TEXT("Configured muzzle has exactly one persistent consumer across shots"),
 		CountProjectileBatchComponents(World, Ability.MuzzleFlashSystem) - MuzzlesBefore, 1);
 	Batch->ShutdownBatch();

@@ -1,10 +1,9 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
-#include "TransitionLogics/FluxPrimeCrowdsDistanceTransition.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
-#include "TransitionLogics/FluxPrimeCrowdsDeadTransition.h"
+#include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "FluxPrimeCrowdsStateTransition.generated.h"
 
 USTRUCT()
@@ -16,6 +15,7 @@ struct FFluxPrimeCrowdsStateTransitionContext
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
 };
 
+/** Crowds transition wrapper: registers every fragment whose condition is present in the registry. */
 USTRUCT(BlueprintType)
 struct FFluxPrimeCrowdsStateTransition : public FFluxPrimeBaseStateTransition
 {
@@ -26,27 +26,18 @@ private:
 	{
 		Transition.Reset();
 
+		const FFluxPrimeStateMachineRegistry& Registry = FFluxPrimeStateMachineRegistry::Get();
+
 		for (auto& pair : TransitionFragments)
 		{
-			if (pair.TransitionFragment.GetPtr<FFluxPrimeCrowdsDistanceTransition>())
-			{
-				const int32 currentIndex = RegisterTransition<FFluxPrimeCrowdsDistanceTransition>(getStateID, pair.TransitionFragment, pair.FromStateTag, pair.ToStateTag);
-				if (currentIndex == INDEX_NONE) continue;
-				
-				FFluxPrimeStateTransitionExecutor& Executor = Transition[currentIndex];
-				FFluxPrimeCrowdsDistanceTransition& transition = Executor.Data->GetMutable<FFluxPrimeCrowdsDistanceTransition>();
-				transition.Initialized(dataStores);
-			}
-			
-			if (pair.TransitionFragment.GetPtr<FFluxPrimeCrowdsDeadTransition>())
-			{
-				const int32 currentIndex = RegisterTransition<FFluxPrimeCrowdsDeadTransition>(getStateID, pair.TransitionFragment, pair.FromStateTag, pair.ToStateTag);
-				if (currentIndex == INDEX_NONE) continue;
-				
-				FFluxPrimeStateTransitionExecutor& Executor = Transition[currentIndex];
-				FFluxPrimeCrowdsDeadTransition& transition = Executor.Data->GetMutable<FFluxPrimeCrowdsDeadTransition>();
-				transition.Initialized(dataStores);
-			}
+			const FFluxPrimeRegisteredTransitionType* Entry = Registry.FindTransition(pair.TransitionFragment.GetScriptStruct());
+			if (!Entry || !Entry->Condition) continue;
+
+			const int32 currentIndex = RegisterTransition(Entry->Condition, getStateID, pair.TransitionFragment,
+				pair.FromStateTag, pair.ToStateTag);
+			if (currentIndex == INDEX_NONE) continue;
+
+			if (Entry->Init) Entry->Init(pair.TransitionFragment, dataStores);
 		}
 	}
 	

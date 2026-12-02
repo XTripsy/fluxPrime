@@ -56,6 +56,10 @@ private:
 	}
 	
 public:
+	/** Read-only access for editor context resolution; the serialized properties stay protected. */
+	const UManagerConfiguration* GetManagerConfiguration() const { return ManagerConfiguration; }
+	const UFluxPrimeEntityCatalogIdentity* GetEntityCatalogIdentity() const { return EntityCatalogIdentity; }
+
 	FFluxPrimeDebugReadView CreateDebugReadView() const { return FFluxPrimeDebugReadView(DataStores); }
 	virtual TConstArrayView<FFluxPrimeDebugArchetypeMeta> GetDebugArchetypeMeta() { return {}; }
 	UFluxPrimeBaseManager();

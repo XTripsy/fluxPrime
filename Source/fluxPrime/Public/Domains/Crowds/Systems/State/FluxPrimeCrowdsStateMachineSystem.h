@@ -6,6 +6,7 @@
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Data/FluxPrimeStateData.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateMachineSystem.h"
+#include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Generics/Data/FluxPrimeMeshOrientationConfig.h"
 #include "StateLogics/FluxPrimeCrowdsAbilityState.h"
 #include "StateLogics/FluxPrimeCrowdsDeadState.h"
@@ -48,55 +49,40 @@ private:
 	void InitializedStateData(TArray<FFluxPrimeArchetypeDataStore>& dataStores, int32 indexData, int32 targetState,
 		FInstancedStruct& sourceState, const FFluxPrimeMeshOrientationConfig* meshOrientation)
 	{
-		if (sourceState.GetPtr<FFluxPrimeCrowdsWalkState>())
+		if (!sourceState.IsValid()) return;
+
+		FFluxPrimeStateInitContext Context;
+		Context.DataStores = &dataStores;
+		Context.MeshOrientation = meshOrientation;
+
+		for (const FFluxPrimeRegisteredStateType& Entry : FFluxPrimeStateMachineRegistry::Get().GetStateTypes())
 		{
-			const int32 currentIndex = RegisterStateRuntimeData<FFluxPrimeCrowdsWalkState>(sourceState, indexData, targetState);
-			if (currentIndex == INDEX_NONE) return;
-		}
-		
-		if (sourceState.GetPtr<FFluxPrimeCrowdsAbilityState>())
-		{
-			const int32 currentIndex = RegisterStateRuntimeData<FFluxPrimeCrowdsAbilityState>(sourceState, indexData, targetState);
-			if (currentIndex == INDEX_NONE) return;
-			
-			FStateExecutor& Executor = RuntimeDataStateMachine[indexData].State[currentIndex];
-			FFluxPrimeCrowdsAbilityState& state = Executor.Data->GetMutable<FFluxPrimeCrowdsAbilityState>();
-			state.Initialized(dataStores, meshOrientation);
-		}
-		
-		if (sourceState.GetPtr<FFluxPrimeCrowdsIdleState>())
-		{
-			const int32 currentIndex = RegisterStateRuntimeData<FFluxPrimeCrowdsIdleState>(sourceState, indexData, targetState);
-			if (currentIndex == INDEX_NONE) return;
-		}
-		
-		if (sourceState.GetPtr<FFluxPrimeCrowdsDeadState>())
-		{
-			const int32 currentIndex = RegisterStateRuntimeData<FFluxPrimeCrowdsDeadState>(sourceState, indexData, targetState);
-			if (currentIndex == INDEX_NONE) return;
-			
-			FStateExecutor& Executor = RuntimeDataStateMachine[indexData].State[currentIndex];
-			FFluxPrimeCrowdsDeadState& state = Executor.Data->GetMutable<FFluxPrimeCrowdsDeadState>();
-			state.Initialized(dataStores);
+			if (!Entry.GetStruct || Entry.GetStruct() != sourceState.GetScriptStruct()) continue;
+
+			const int32 currentIndex = RegisterStateRuntimeData(Entry.Execute, sourceState, indexData, targetState);
+			if (currentIndex == INDEX_NONE) continue;
+
+			if (Entry.Init) Entry.Init(sourceState, Context);
 		}
 	}
 	 
 	void InitializedTransitionData(TArray<FFluxPrimeArchetypeDataStore>& dataStores, int32 indexData, int32 targetState,
 		FInstancedStruct& sourceTransition, const FGetStateID getStateID)
 	{
-		if (sourceTransition.GetPtr<FFluxPrimeCrowdsStateTransition>())
-		{
-			const int32 currentIndex = RegisterTransitionRuntimeData<FFluxPrimeCrowdsStateTransition>(sourceTransition, indexData, targetState);
-			if (currentIndex == INDEX_NONE) return;
-			
-			FFluxPrimeCrowdsStateTransitionContext context;
-			context.getStateID = getStateID;
-			context.dataStores = &dataStores;
-			
-			FStateTransitionExecutor& Executor = RuntimeDataStateMachine[indexData].Transition[currentIndex];
-			FFluxPrimeCrowdsStateTransition& transition = Executor.Data->GetMutable<FFluxPrimeCrowdsStateTransition>();
-			transition.Initialized(context);
-		}
+		if (!sourceTransition.IsValid()) return;
+
+		const FFluxPrimeRegisteredTransitionWrapperType* Entry =
+			FFluxPrimeStateMachineRegistry::Get().FindTransitionWrapper(sourceTransition.GetScriptStruct());
+		if (!Entry || !Entry->Execute) return;
+
+		const int32 currentIndex = RegisterTransitionRuntimeData(Entry->Execute, sourceTransition, indexData, targetState);
+		if (currentIndex == INDEX_NONE) return;
+		if (!Entry->Init) return;
+
+		FFluxPrimeTransitionInitContext Context;
+		Context.DataStores = &dataStores;
+		Context.GetStateID = getStateID;
+		Entry->Init(sourceTransition, Context);
 	}
 	
 	bool RegisterStateData(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const FGetStateID getStateID,

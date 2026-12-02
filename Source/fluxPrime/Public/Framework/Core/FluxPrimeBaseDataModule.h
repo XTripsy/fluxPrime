@@ -56,6 +56,10 @@ private:
 		}
 	}
 	
+public:
+	/** Read-only access for editor validation; the serialized property stays private. */
+	const UFluxPrimeDataStoreIdentity* GetDataStoreIdentity() const { return DataStoreIdentity; }
+
 protected:
 	void InitializedData(FFluxPrimeArchetypeEntityCatalog& entityCatalog, FFluxPrimeArchetypeDataStore& dataStore, const bool hasAuthority)
 	{

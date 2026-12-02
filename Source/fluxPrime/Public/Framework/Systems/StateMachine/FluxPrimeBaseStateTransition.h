@@ -46,22 +46,17 @@ protected:
 	TArray<FFluxPrimeStateTransitionExecutor> Transition;
 		
 private:
-	template<typename T>
-	static bool ExecuteTransition(FInstancedStruct& data, const int32 indexDataID, const int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
-	{
-		T& transition = data.GetMutable<T>();
-		return transition.ExecuteTransition(indexDataID, indexEntity, dataStore);
-	}
-	
 	void ChangeState(int8& fromState, const int8& newState)
 	{
 		fromState = newState;
 	}
 	
 protected:
-	template<typename T>
-	int32 RegisterTransition(const FGetStateID getStateID, FInstancedStruct& source, FGameplayTag fromState, FGameplayTag newState)
+	/** Registers one fragment whose condition thunk comes from FFluxPrimeStateMachineRegistry. */
+	int32 RegisterTransition(const FFluxPrimeTransitionConditionExecute Condition, const FGetStateID getStateID,
+		FInstancedStruct& source, FGameplayTag fromState, FGameplayTag newState)
 	{
+		check(Condition);
 		check(getStateID);
 		
 		int32 idFromState = getStateID(fromState);
@@ -79,12 +74,53 @@ protected:
 		executor.FromState = idFromState;
 		executor.NextState = idNewState;
 		executor.Data = &source;
-		executor.ConditionExecute = &ExecuteTransition<T>;
+		executor.ConditionExecute = Condition;
 
 		return Transition.Add(MoveTemp(executor));
 	}
 	
 public:
+	/** Read-only access for editor validation; the serialized array stays protected. */
+	const TArray<FFluxPrimeTransitionFragment>& GetTransitionFragments() const { return TransitionFragments; }
+
+#if WITH_EDITOR
+	/** Authoring surface for the Workbench graph. Mutates TransitionFragments only, never the executors. */
+	FFluxPrimeTransitionFragment& AddTransitionFragment() { return TransitionFragments.AddDefaulted_GetRef(); }
+
+	bool RemoveTransitionFragment(const int32 Index)
+	{
+		if (!TransitionFragments.IsValidIndex(Index)) return false;
+		TransitionFragments.RemoveAt(Index);
+		return true;
+	}
+
+	FInstancedStruct* GetMutableTransitionFragment(const int32 Index)
+	{
+		return TransitionFragments.IsValidIndex(Index) ? &TransitionFragments[Index].TransitionFragment : nullptr;
+	}
+
+	bool SetTransitionFragmentType(const int32 Index, const UScriptStruct* Type)
+	{
+		FInstancedStruct* Fragment = GetMutableTransitionFragment(Index);
+		if (!Fragment || !Type) return false;
+		Fragment->InitializeAs(Type);
+		return true;
+	}
+#endif
+
+	/** Editor ordering support; moves one entry by one position. Returns false when either index is out of range. */
+	bool MoveTransitionFragment(const int32 Index, const int32 Offset)
+	{
+		const int32 Target = Index + Offset;
+		if (FMath::Abs(Offset) != 1 || !TransitionFragments.IsValidIndex(Index) ||
+			!TransitionFragments.IsValidIndex(Target))
+		{
+			return false;
+		}
+		TransitionFragments.Swap(Index, Target);
+		return true;
+	}
+
 	void ExecuteStateTransition(int8& currentState, int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_State_Transition_Systems);
