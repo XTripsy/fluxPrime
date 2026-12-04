@@ -8,6 +8,7 @@
 #include "Framework/Data/FluxPrimeStateData.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationNotifyCompile.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
@@ -90,10 +91,15 @@ private:
 	
 	UPROPERTY()
 	TArray<FFluxPrimeRuntimeAnimationMapping> RuntimeAnimationMapping;
-	
-	UPROPERTY()
-	TArray<FFluxPrimeRuntimeAnimationNotify> RuntimeAnimationNotify;
-	
+
+	/** Compiled notify table. Transient: rebuilt on every Initialized, never saved. */
+	UPROPERTY(Transient)
+	FFluxPrimeRuntimeAnimationNotifyTable RuntimeNotifyTable;
+
+	/** Option A observability: ticks where more than one notify triggered for one entity. */
+	UPROPERTY(Transient)
+	int64 NotifyOverlapCount = 0;
+
 	UPROPERTY()
 	TObjectPtr<UWorld> World;
 	
@@ -156,8 +162,7 @@ public:
 		}
 
 		RuntimeAnimationMapping.Init(FFluxPrimeRuntimeAnimationMapping(), countCatalog);
-		RuntimeAnimationNotify.Init(FFluxPrimeRuntimeAnimationNotify(), countCatalog);
-		
+
 		for (int i = 0; i < countCatalog; ++i)
 		{
 			UFluxPrimeAnimationData* dataAnim = resolvedAnimationData[i];
@@ -169,16 +174,21 @@ public:
 			}
 
 			FFluxPrimeRuntimeAnimationMapping& mapping = RuntimeAnimationMapping[i];
-			FFluxPrimeRuntimeAnimationNotify& notify = RuntimeAnimationNotify[i];
 
 			mapping.AnimationStart.Init(0, globalStateCount);
 			mapping.AnimationEnd.Init(0, globalStateCount);
 			mapping.AnimationForceNotify.Init(false, globalStateCount);
 			mapping.AnimationStateValid.Init(false, globalStateCount);
-			notify.RuntimeAnimationNotifyData.Init(FFluxPrimeRuntimeAnimationNotifyData(), globalStateCount);
-			
-			for (auto& pair : dataAnim->DataAnimations)
+
+			for (const FFluxPrimeAnimationDefinition& pair : dataAnim->DataAnimations)
 			{
+				if (!GetStateID.IsSet())
+				{
+					UE_LOG(LogFluxPrime, Error,
+						TEXT("Animation system cannot initialize archetype %d: no state-id resolver is bound."), i);
+					return false;
+				}
+
 				const int32 index = GetStateID(pair.StateTag);
 				if (index == INDEX_NONE || index >= globalStateCount)
 				{
@@ -196,39 +206,25 @@ public:
 						i, *pair.StateTag.ToString(), pair.AnimationStartFrame, pair.AnimationEndFrame);
 					return false;
 				}
-				
-				for (int32 l = 0; l < FluxAnimationConfig::AnimationArrayCount; ++l)
-				{
-					if (!pair.AnimationNotifies[l].AnimationNotifyTag.IsValid()) continue;
 
-					const int32 notifyID = GetNotifyID(pair.AnimationNotifies[l].AnimationNotifyTag);
-					if (notifyID == INDEX_NONE)
-					{
-						UE_LOG(LogFluxPrime, Error,
-							TEXT("Animation system cannot initialize archetype %d: notify tag '%s' is not registered."),
-							i, *pair.AnimationNotifies[l].AnimationNotifyTag.ToString());
-						return false;
-					}
-
-					const int32 notifyCount = notify.RuntimeAnimationNotifyData[index].AnimationNotifyCount;
-					if (notifyCount < 0 || notifyCount >= FluxAnimationConfig::AnimationArrayCount)
-					{
-						UE_LOG(LogFluxPrime, Error,
-							TEXT("Animation system cannot initialize archetype %d: state '%s' has more than %d notifies."),
-							i, *pair.StateTag.ToString(), FluxAnimationConfig::AnimationArrayCount);
-						return false;
-					}
-
-					notify.RuntimeAnimationNotifyData[index].AnimationNotify[notifyCount].AnimationNotifyID = notifyID;
-					notify.RuntimeAnimationNotifyData[index].AnimationNotify[notifyCount].AnimationNotifyFrame = pair.AnimationNotifies[l].AnimationNotifyFrame;
-					notify.RuntimeAnimationNotifyData[index].AnimationNotifyCount = static_cast<int8>(notifyCount + 1);
-				}
-				
 				mapping.AnimationStart[index] = pair.AnimationStartFrame;
 				mapping.AnimationEnd[index] = pair.AnimationEndFrame;
 				mapping.AnimationForceNotify[index] = pair.AnimationForceNotify;
 				mapping.AnimationStateValid[index] = true;
 			}
+		}
+
+		const FFluxPrimeAnimationNotifyCompileResult CompileResult = FluxPrimeAnimationNotifyCompile::Compile(
+			resolvedAnimationData, GetStateID, GetNotifyID, globalStateCount, RuntimeNotifyTable);
+
+		for (const FFluxPrimeAnimationNotifyCompileError& Error : CompileResult.Errors)
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Animation system cannot initialize notifies: %s"), *Error.Message);
+		}
+
+		if (!CompileResult.bSuccess)
+		{
+			return false;
 		}
 
 		return countCatalog > 0;
@@ -238,6 +234,17 @@ public:
 	{
 		return RuntimeAnimationMapping;
 	}
+
+	const FFluxPrimeRuntimeAnimationNotifyTable& GetRuntimeNotifyTable() const
+	{
+		return RuntimeNotifyTable;
+	}
+
+	/** Ticks where more than one notify triggered for a single entity (Option A diagnostics). */
+	int64 GetNotifyOverlapCount() const
+	{
+		return NotifyOverlapCount;
+	}
 	
 private:
 	bool IsValidAnimationState(int32 type, int32 state) const
@@ -246,8 +253,7 @@ private:
 			RuntimeAnimationMapping[type].AnimationStart.IsValidIndex(state) &&
 			RuntimeAnimationMapping[type].AnimationStateValid.IsValidIndex(state) &&
 			RuntimeAnimationMapping[type].AnimationStateValid[state] &&
-			RuntimeAnimationNotify.IsValidIndex(type) &&
-			RuntimeAnimationNotify[type].RuntimeAnimationNotifyData.IsValidIndex(state);
+			RuntimeNotifyTable.IsValid(type, state);
 	}
 
 	bool IsNotifyTriggered(float PrevFrame, float CurrentFrame, float NotifyFrame)
@@ -277,19 +283,36 @@ private:
 		float reminder = FMath::Fmod(realTimeFrames, (endFrame - startFrame) + 1.0f);
 		float current = startFrame + reminder;
 		
-		if (RuntimeAnimationNotify[crowdType].RuntimeAnimationNotifyData[animationState].AnimationNotifyCount > 0) PlayAnimationNotify(RuntimeAnimationNotify[crowdType], requestAnimationNotify, animationState,current, previousFrameAnimation);
+		const FFluxPrimeRuntimeNotifyRange& Range = RuntimeNotifyTable.GetRange(crowdType, animationState);
+		if (Range.Count > 0) PlayAnimationNotify(Range, requestAnimationNotify, current, previousFrameAnimation);
 		previousFrameAnimation = current;
 	}
-	
-	void PlayAnimationNotify(FFluxPrimeRuntimeAnimationNotify& notify, int32& requestAnimationNotify, uint8 indexAnimation,float currentFrame, float previousFrame)
+
+	void PlayAnimationNotify(const FFluxPrimeRuntimeNotifyRange& Range, int32& requestAnimationNotify,
+		float currentFrame, float previousFrame)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_PlayNotifyAnimation);
-		
-		for (int i = 0; i < notify.RuntimeAnimationNotifyData[indexAnimation].AnimationNotifyCount; ++i)
-		{	
-			if (!IsNotifyTriggered(previousFrame, currentFrame, notify.RuntimeAnimationNotifyData[indexAnimation].AnimationNotify[i].AnimationNotifyFrame)) continue;
 
-			requestAnimationNotify = notify.RuntimeAnimationNotifyData[indexAnimation].AnimationNotify[i].AnimationNotifyID;
+		const bool bWrapped = currentFrame < previousFrame;
+		const int32 EndIndex = Range.Start + Range.Count;
+		int32 TriggeredThisTick = 0;
+
+		for (int32 i = Range.Start; i < EndIndex; ++i)
+		{
+			const FFluxCrowdsRuntimeAnimationNotify& Notify = RuntimeNotifyTable.FlatNotifies[i];
+			const float NotifyFrame = static_cast<float>(Notify.AnimationNotifyFrame);
+
+			// The slice is sorted by frame, so a non-wrapping tick can stop early.
+			if (!bWrapped && NotifyFrame > currentFrame) break;
+			if (!IsNotifyTriggered(previousFrame, currentFrame, NotifyFrame)) continue;
+
+			requestAnimationNotify = Notify.AnimationNotifyID;
+			++TriggeredThisTick;
+		}
+
+		if (TriggeredThisTick > 1)
+		{
+			++NotifyOverlapCount;
 		}
 	}
 	

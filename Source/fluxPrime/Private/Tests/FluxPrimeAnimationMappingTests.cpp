@@ -45,7 +45,7 @@ struct FAnimationMappingFixture
 		Stores[0].AddBuffer(Tag, Type, Type->GetStructureSize(), 1);
 	}
 
-	FAnimationMappingFixture(bool MissingState)
+	FAnimationMappingFixture(bool MissingState, bool DuplicateNotify = false)
 	{
 		Stores.SetNum(1);
 		Stores[0].SetTotalEntityCount(1);
@@ -80,8 +80,15 @@ struct FAnimationMappingFixture
 		Walk.AnimationStartFrame = 0;
 		Walk.AnimationEndFrame = 10;
 		Walk.AnimationForceNotify = true;
-		Walk.AnimationNotifies[0].AnimationNotifyTag = TAG_AnimationMappingNotify;
-		Walk.AnimationNotifies[0].AnimationNotifyFrame = 5;
+		FFluxCrowdsAnimationNotify& WalkNotify = Walk.Notifies.AddDefaulted_GetRef();
+		WalkNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
+		WalkNotify.AnimationNotifyFrame = 5;
+		if (DuplicateNotify)
+		{
+			FFluxCrowdsAnimationNotify& SecondNotify = Walk.Notifies.AddDefaulted_GetRef();
+			SecondNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
+			SecondNotify.AnimationNotifyFrame = 5;
+		}
 
 		FFluxPrimeAnimationDefinition& Attack = Animation->DataAnimations[1];
 		Attack.StateTag = MissingState ? TAG_AnimationMappingMissing : TAG_AnimationMappingAttack;
@@ -127,6 +134,49 @@ bool FFluxPrimeAnimationPauseClockTest::RunTest(const FString& Parameters)
 	Fixture.World->RealTimeSeconds = 12.0f;
 	Fixture.System.ExecuteSystem(0.1f, Fixture.Stores);
 	TestEqual(TEXT("VAT clip starts in world game-time domain"), Fixture.Components[0]->PerInstanceSMCustomData[3], 2.0f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationNotifyTriggerTest, "FluxPrime.High.AnimationNotifyTrigger",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationNotifyTriggerTest::RunTest(const FString& Parameters)
+{
+	FAnimationMappingFixture Fixture(false);
+	auto* State = reinterpret_cast<FFluxPrimeWrapperInt8*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingState)));
+	auto* AnimState = reinterpret_cast<FFluxPrimeWrapperInt8*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingAnimState)));
+	auto* Start = reinterpret_cast<FFluxPrimeWrapperFloat*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingStart)));
+	auto* Request = reinterpret_cast<FFluxPrimeWrapperInt32*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingRequest)));
+
+	State[0].ValueInt8 = 2;
+	AnimState[0].ValueInt8 = 2;
+	Start[0].ValueFloat = 0.0f;
+	Request[0].ValueInt32 = INDEX_NONE;
+	Fixture.World->TimeSeconds = 5.0f / 30.0f;
+
+	Fixture.System.ExecuteSystem(0.1f, Fixture.Stores);
+	TestEqual(TEXT("Notify fires on its authored frame"), Request[0].ValueInt32, 42);
+	TestEqual(TEXT("A single notify is not an overlap"), Fixture.System.GetNotifyOverlapCount(), int64(0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationNotifyOverlapTest, "FluxPrime.High.AnimationNotifyOverlap",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationNotifyOverlapTest::RunTest(const FString& Parameters)
+{
+	FAnimationMappingFixture Fixture(false, true);
+	auto* State = reinterpret_cast<FFluxPrimeWrapperInt8*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingState)));
+	auto* AnimState = reinterpret_cast<FFluxPrimeWrapperInt8*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingAnimState)));
+	auto* Start = reinterpret_cast<FFluxPrimeWrapperFloat*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingStart)));
+
+	State[0].ValueInt8 = 2;
+	AnimState[0].ValueInt8 = 2;
+	Start[0].ValueFloat = 0.0f;
+	Fixture.World->TimeSeconds = 5.0f / 30.0f;
+
+	Fixture.System.ExecuteSystem(0.1f, Fixture.Stores);
+	TestEqual(TEXT("Two notifies on one tick are counted"), Fixture.System.GetNotifyOverlapCount(), int64(1));
 	return true;
 }
 

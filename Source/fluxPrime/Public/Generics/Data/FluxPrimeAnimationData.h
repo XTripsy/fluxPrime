@@ -35,25 +35,51 @@ struct FLUXPRIME_API FFluxCrowdsRuntimeAnimationNotify
 	int32 AnimationNotifyFrame = 0;
 };
 
-USTRUCT(BlueprintType)
-struct FLUXPRIME_API FFluxPrimeRuntimeAnimationNotifyData
+/** Half-open slice [Start, Start + Count) into FFluxPrimeRuntimeAnimationNotifyTable::FlatNotifies. */
+USTRUCT()
+struct FLUXPRIME_API FFluxPrimeRuntimeNotifyRange
 {
 	GENERATED_BODY()
-	
-	UPROPERTY(EditAnywhere)
-	FFluxCrowdsRuntimeAnimationNotify AnimationNotify[FluxAnimationConfig::AnimationArrayCount];
-	
+
 	UPROPERTY()
-	int8 AnimationNotifyCount;
+	int32 Start = 0;
+
+	UPROPERTY()
+	int32 Count = 0;
 };
 
-USTRUCT(BlueprintType)
-struct FLUXPRIME_API FFluxPrimeRuntimeAnimationNotify
+/**
+ * Compiled notify lookup: one flat table for every archetype.
+ * Built by FluxPrimeAnimationNotifyCompile::Compile and never authored by hand.
+ */
+USTRUCT()
+struct FLUXPRIME_API FFluxPrimeRuntimeAnimationNotifyTable
 {
 	GENERATED_BODY()
-	
-	UPROPERTY(EditAnywhere)
-	TArray<FFluxPrimeRuntimeAnimationNotifyData> RuntimeAnimationNotifyData;
+
+	UPROPERTY()
+	int32 GlobalStateCount = 0;
+
+	/** Indexed by Archetype * GlobalStateCount + State. */
+	UPROPERTY()
+	TArray<FFluxPrimeRuntimeNotifyRange> StateRanges;
+
+	/** Every notify for every archetype; each state slice is sorted by frame. */
+	UPROPERTY()
+	TArray<FFluxCrowdsRuntimeAnimationNotify> FlatNotifies;
+
+	FORCEINLINE bool IsValid(int32 Archetype, int32 State) const
+	{
+		return GlobalStateCount > 0
+			&& State >= 0 && State < GlobalStateCount
+			&& Archetype >= 0
+			&& StateRanges.IsValidIndex(Archetype * GlobalStateCount + State);
+	}
+
+	FORCEINLINE const FFluxPrimeRuntimeNotifyRange& GetRange(int32 Archetype, int32 State) const
+	{
+		return StateRanges[Archetype * GlobalStateCount + State];
+	}
 };
 
 USTRUCT(BlueprintType)
@@ -112,7 +138,8 @@ struct FLUXPRIME_API FFluxPrimeAnimationDefinition
 	
 	UPROPERTY(EditAnywhere)
 	bool AnimationForceNotify = false;
-	
-	UPROPERTY(EditAnywhere)
-	FFluxCrowdsAnimationNotify AnimationNotifies[FluxAnimationConfig::AnimationArrayCount];
+
+	/** Authored notify list. Unbounded; the runtime compiles it into a flat table. */
+	UPROPERTY(EditAnywhere, Category = "Notify")
+	TArray<FFluxCrowdsAnimationNotify> Notifies;
 };

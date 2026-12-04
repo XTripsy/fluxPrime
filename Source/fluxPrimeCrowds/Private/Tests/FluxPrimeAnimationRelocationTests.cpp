@@ -66,8 +66,9 @@ struct FAnimationRelocationFixture
 			Definition.AnimationStartFrame = State * 100;
 			Definition.AnimationEndFrame = State * 100 + 29;
 			Definition.AnimationForceNotify = true;
-			Definition.AnimationNotifies[0].AnimationNotifyTag = TAG_RelocationNotify;
-			Definition.AnimationNotifies[0].AnimationNotifyFrame = State * 100 + 15;
+			FFluxCrowdsAnimationNotify& Notify = Definition.Notifies.AddDefaulted_GetRef();
+			Notify.AnimationNotifyTag = TAG_RelocationNotify;
+			Notify.AnimationNotifyFrame = State * 100 + 15;
 		}
 		Identities.Add(NewObject<UFluxPrimeCrowdsIdentity>());
 		Catalog.SetNum(1);

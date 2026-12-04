@@ -866,12 +866,12 @@ namespace
 				}
 
 				TArray<int32> NotifyFrames;
-				for (int32 NotifyIndex = 0; NotifyIndex < FluxAnimationConfig::AnimationArrayCount; ++NotifyIndex)
+				for (int32 NotifyIndex = 0; NotifyIndex < Definition.Notifies.Num(); ++NotifyIndex)
 				{
-					const FFluxCrowdsAnimationNotify& Notify = Definition.AnimationNotifies[NotifyIndex];
+					const FFluxCrowdsAnimationNotify& Notify = Definition.Notifies[NotifyIndex];
 					if (!Notify.AnimationNotifyTag.IsValid()) continue;
 
-					const FString NotifyField = FString::Printf(TEXT("%s.AnimationNotifies[%d]"), *Field, NotifyIndex);
+					const FString NotifyField = FString::Printf(TEXT("%s.Notifies[%d]"), *Field, NotifyIndex);
 
 					if (!Registry.HasNotify(Notify.AnimationNotifyTag))
 					{
@@ -897,7 +897,7 @@ namespace
 
 					if (NotifyFrames.Contains(Notify.AnimationNotifyFrame))
 					{
-						Report.Add(EFluxPrimeDiagnosticSeverity::Warning, TEXT("VAT.NotifyOverlap"),
+						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.NotifyOverlap"),
 							FString::Printf(TEXT("VAT %s state '%s' has several notifies on frame %d; the runtime stores one pending notify per row."),
 								*AnimationData->GetName(), *Definition.StateTag.ToString(), Notify.AnimationNotifyFrame),
 							EFluxPrimeValidationRole::Any, AnimationData, NotifyField,
@@ -907,6 +907,15 @@ namespace
 					{
 						NotifyFrames.Add(Notify.AnimationNotifyFrame);
 					}
+				}
+
+				if (Definition.Notifies.Num() > 16)
+				{
+					Report.Add(EFluxPrimeDiagnosticSeverity::Warning, TEXT("VAT.NotifyDense"),
+						FString::Printf(TEXT("VAT %s state '%s' authors %d notifies; the runtime holds one pending notify per entity."),
+							*AnimationData->GetName(), *Definition.StateTag.ToString(), Definition.Notifies.Num()),
+						EFluxPrimeValidationRole::Any, AnimationData, Field,
+						TEXT("Keep clips sparse and space notify frames so each event can dispatch."));
 				}
 			}
 

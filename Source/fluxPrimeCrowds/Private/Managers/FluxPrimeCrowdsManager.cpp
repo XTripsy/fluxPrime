@@ -206,7 +206,7 @@ void UFluxPrimeCrowdsManager::Initialize()
 		{
 			for (auto& pairAnimation : dataAnim->DataAnimations)
 			{
-				for (auto& pairNotify : pairAnimation.AnimationNotifies)
+				for (const FFluxCrowdsAnimationNotify& pairNotify : pairAnimation.Notifies)
 				{
 					RegisterNotifyID(pairNotify.AnimationNotifyTag);
 				}

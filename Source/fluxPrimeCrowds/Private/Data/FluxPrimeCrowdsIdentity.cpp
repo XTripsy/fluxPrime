@@ -52,10 +52,10 @@ void UFluxPrimeCrowdsIdentity::GetGlobalTags(FFluxPrimeGlobalTagSnapshot& Out) c
 	for (int32 DefinitionIndex = 0; DefinitionIndex < Animation->DataAnimations.Num(); ++DefinitionIndex)
 	{
 		const FFluxPrimeAnimationDefinition& Definition = Animation->DataAnimations[DefinitionIndex];
-		for (int32 NotifyIndex = 0; NotifyIndex < UE_ARRAY_COUNT(Definition.AnimationNotifies); ++NotifyIndex)
+		for (int32 NotifyIndex = 0; NotifyIndex < Definition.Notifies.Num(); ++NotifyIndex)
 		{
-			FluxPrimeCapabilities::AddNotifyTag(Out, Definition.AnimationNotifies[NotifyIndex].AnimationNotifyTag,
-				FString::Printf(TEXT("Animation.DataAnimations[%d].AnimationNotifies[%d]"),
+			FluxPrimeCapabilities::AddNotifyTag(Out, Definition.Notifies[NotifyIndex].AnimationNotifyTag,
+				FString::Printf(TEXT("Animation.DataAnimations[%d].Notifies[%d]"),
 					DefinitionIndex, NotifyIndex));
 		}
 	}
