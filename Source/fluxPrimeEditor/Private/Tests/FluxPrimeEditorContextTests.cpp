@@ -5,7 +5,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Context/FluxPrimeConfigurationResolver.h"
-#include "Domains/Crowds/Modules/FluxPrimeCrowdsDataModule.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Settings/FluxPrimeEditorSettings.h"
@@ -70,9 +69,9 @@ bool FFluxPrimeEditorContextUnloadableTest::RunTest(const FString& Parameters)
 {
 	FFluxPrimeAuthoringProfile Profile;
 	Profile.ProfileName = TEXT("Unloadable");
-	Profile.ManagerConfiguration = TSoftObjectPtr<UFluxPrimeModuleConfiguration>(
+	Profile.ModuleConfiguration = TSoftObjectPtr<UFluxPrimeModuleConfiguration>(
 		FSoftObjectPath(TEXT("/Game/FluxPrimeEditor/__MissingManager.__MissingManager")));
-	Profile.EntityCatalog = TSoftObjectPtr<UFluxPrimeEntityCatalogConfiguration>(
+	Profile.EntityCatalogConfiguration = TSoftObjectPtr<UFluxPrimeEntityCatalogConfiguration>(
 		FSoftObjectPath(TEXT("/Game/FluxPrimeEditor/__MissingCatalog.__MissingCatalog")));
 
 	const FFluxPrimeResolvedProfile Resolved = FFluxPrimeConfigurationResolver::ResolveProfile(Profile);

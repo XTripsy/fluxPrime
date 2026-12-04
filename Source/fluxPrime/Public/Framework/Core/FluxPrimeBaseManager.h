@@ -6,6 +6,7 @@
 #include "FluxPrimeDataStore.h"
 #include "GameplayTagContainer.h"
 #include "Components/ActorComponent.h"
+#include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "StructUtils/InstancedStruct.h"
 #include "Framework/Core/FluxPrimeDebugReadView.h"
@@ -17,7 +18,7 @@ class UFluxPrimeModuleConfiguration;
 using FModuleExecute = void(*)(FInstancedStruct&, const float, TArray<FFluxPrimeArchetypeDataStore>&);
 
 USTRUCT()
-struct FModuleExecutor
+struct FLUXPRIME_API FModuleExecutor
 {
 	GENERATED_BODY()
 	
@@ -59,6 +60,17 @@ public:
 	/** Read-only access for editor context resolution; the serialized properties stay protected. */
 	const UFluxPrimeModuleConfiguration* GetManagerConfiguration() const { return ManagerConfiguration; }
 	const UFluxPrimeEntityCatalogConfiguration* GetEntityCatalogIdentity() const { return EntityCatalogIdentity; }
+
+	/** Configuration references used by manager resolution, with explicit optionality. */
+	virtual void GetConfigurationAssets(FFluxPrimeManagerConfigurationAssets& Out) const
+	{
+		Out.ManagerConfiguration = ManagerConfiguration;
+		Out.EntityCatalog = EntityCatalogIdentity;
+		Out.DebugConfiguration = nullptr;
+		Out.bManagerRequired = true;
+		Out.bCatalogRequired = true;
+		Out.bDebugOptional = true;
+	}
 
 	FFluxPrimeDebugReadView CreateDebugReadView() const { return FFluxPrimeDebugReadView(DataStores); }
 	virtual TConstArrayView<FFluxPrimeDebugArchetypeMeta> GetDebugArchetypeMeta() { return {}; }

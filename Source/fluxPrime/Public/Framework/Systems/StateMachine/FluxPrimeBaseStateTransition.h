@@ -20,7 +20,7 @@ struct FFluxPrimeStateTransitionExecutor
 };
 
 USTRUCT()
-struct FFluxPrimeTransitionFragment
+struct FLUXPRIME_API FFluxPrimeTransitionFragment
 {
 	GENERATED_BODY()
 	
@@ -35,7 +35,7 @@ struct FFluxPrimeTransitionFragment
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeBaseStateTransition
+struct FLUXPRIME_API FFluxPrimeBaseStateTransition
 {
 	GENERATED_BODY()
 

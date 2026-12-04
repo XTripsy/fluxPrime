@@ -35,6 +35,7 @@ public class fluxPrimeEditor : ModuleRules
 				"ContentBrowser",
 				"DataValidation",
 				"Json",
+				"Projects",
 			}
 			);
 	}

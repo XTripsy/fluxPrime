@@ -4,7 +4,7 @@
 #include "FluxPrimeWrapperBool.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeWrapperBool
+struct FLUXPRIME_API FFluxPrimeWrapperBool
 {
 	GENERATED_BODY()
 	

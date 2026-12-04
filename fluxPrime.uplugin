@@ -21,6 +21,11 @@
 			"LoadingPhase": "Default"
 		},
 		{
+			"Name": "fluxPrimeCrowds",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "fluxPrimeEditor",
 			"Type": "Editor",
 			"LoadingPhase": "Default"

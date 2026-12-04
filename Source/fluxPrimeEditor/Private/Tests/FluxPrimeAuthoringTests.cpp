@@ -1,15 +1,15 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Authoring/FluxPrimeAuthoringService.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "ObjectTools.h"
 #include "Editor.h"
-#include "Domains/Crowds/Modules/FluxPrimeCrowdsDataModule.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformMisc.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "PackageTools.h"
@@ -55,15 +55,21 @@ bool FFluxPrimeDraftCreateTest::RunTest(const FString& Parameters)
 		const auto Result = FFluxPrimeAuthoringService::CreateDraft(Request);
 		TestTrue(TEXT("Draft created"), Result.bSucceeded);
 		TestEqual(TEXT("Only requested assets created"), Result.CreatedAssets.Num(), bVAT ? 3 : 2);
-		UFluxPrimeCrowdsIdentity* Identity = nullptr;
+		UFluxPrimeBaseEntityConfiguration* Identity = nullptr;
 		for (UObject* Asset : Result.CreatedAssets)
 		{
-			if (auto* Candidate = Cast<UFluxPrimeCrowdsIdentity>(Asset)) Identity = Candidate;
+			if (auto* Candidate = Cast<UFluxPrimeBaseEntityConfiguration>(Asset)) Identity = Candidate;
 		}
 		if (TestNotNull(TEXT("Identity created"), Identity))
 		{
 			TestNotNull(TEXT("State assigned"), Identity->StateIdentity.Get());
-			TestEqual(TEXT("VAT choice respected"), !Identity->AnimationData.IsNull(), bVAT);
+			TArray<FFluxPrimeConfigReference> Refs;
+			Identity->GetConfigurationReferences(Refs);
+			const FFluxPrimeConfigReference* AnimRef = Refs.FindByPredicate([](const FFluxPrimeConfigReference& Ref)
+			{
+				return Ref.Slot == FName(TEXT("Animation"));
+			});
+			TestEqual(TEXT("VAT choice respected"), AnimRef && AnimRef->Asset.IsValid(), bVAT);
 			TestTrue(TEXT("Identity package dirty"), Identity->GetOutermost()->IsDirty());
 			const auto Collision = FFluxPrimeAuthoringService::CreateDraft(Request);
 			TestFalse(TEXT("Collision rejected"), Collision.bSucceeded);
@@ -86,7 +92,7 @@ bool FFluxPrimeCatalogOverflowTest::RunTest(const FString& Parameters)
 	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Package);
 	for (int32 Index = 0; Index < 128; ++Index)
 	{
-		UFluxPrimeCrowdsIdentity* Identity = NewObject<UFluxPrimeCrowdsIdentity>(Package);
+		UFluxPrimeEditorTestIdentity* Identity = NewObject<UFluxPrimeEditorTestIdentity>(Package);
 		Identity->Identity = *FString::Printf(TEXT("Archetype%d"), Index);
 		FFluxPrimeArchetypeEntityCatalog Entry;
 		Entry.EntityIdentity = Identity;
@@ -96,7 +102,7 @@ bool FFluxPrimeCatalogOverflowTest::RunTest(const FString& Parameters)
 
 	const FFluxPrimeResolvedProfile Context = FFluxPrimeConfigurationResolver::ResolveObjects(Fixture.Manager, Catalog);
 	UFluxPrimeEntityCatalogConfiguration* Candidate = DuplicateObject<UFluxPrimeEntityCatalogConfiguration>(Catalog, GetTransientPackage());
-	UFluxPrimeCrowdsIdentity* Overflow = NewObject<UFluxPrimeCrowdsIdentity>(Package);
+	UFluxPrimeEditorTestIdentity* Overflow = NewObject<UFluxPrimeEditorTestIdentity>(Package);
 	Overflow->Identity = TEXT("Overflow");
 	FFluxPrimeArchetypeEntityCatalog Entry;
 	Entry.EntityIdentity = Overflow;
@@ -136,12 +142,9 @@ bool FFluxPrimeRegistrationUndoTest::RunTest(const FString& Parameters)
 		Editor.AvailableOnLocalClient = true;
 		Fixture.DataStore->DataConfigEditors.Add(Editor);
 	};
-	if (FFluxPrimeCrowdsDataModule* Module = Fixture.Manager->ModuleFragments[0].GetMutablePtr<FFluxPrimeCrowdsDataModule>())
+	if (FFluxPrimeEditorTestDataModule* Module = Fixture.Manager->ModuleFragments[0].GetMutablePtr<FFluxPrimeEditorTestDataModule>())
 	{
-		AddConsumer(TEXT("fluxPrime.Data.Crowds.EntityLocation"), TBaseStructure<FVector>::Get(), Module->DataTagConfig.EntityDataLocationConfig);
-		AddConsumer(TEXT("fluxPrime.Data.Crowds.EntityRotation"), TBaseStructure<FRotator>::Get(), Module->DataTagConfig.EntityDataRotationConfig);
-		AddConsumer(TEXT("fluxPrime.Data.Crowds.EntityID"), FFluxPrimeWrapperInt16::StaticStruct(), Module->DataTagConfig.EntityDataIdConfig);
-		AddConsumer(TEXT("fluxPrime.Data.Crowds.EntitySize"), FFluxPrimeWrapperInt16::StaticStruct(), Module->DataTagConfig.EntityDataSizeConfig);
+		AddConsumer(TEXT("fluxPrime.Data.Crowds.EntityLocation"), TBaseStructure<FVector>::Get(), Module->TestDataConfig);
 	}
 
 	UPackage* CatalogPackage = NewObject<UPackage>(nullptr, *FString::Printf(
@@ -154,10 +157,9 @@ bool FFluxPrimeRegistrationUndoTest::RunTest(const FString& Parameters)
 	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(CatalogPackage);
 	UFluxPrimeStateConfiguration* State = NewObject<UFluxPrimeStateConfiguration>(ContentPackage);
 	UFluxPrimeAnimationData* VAT = NewObject<UFluxPrimeAnimationData>(VATPackage, TEXT("VAT"));
-	UFluxPrimeCrowdsIdentity* Identity = NewObject<UFluxPrimeCrowdsIdentity>(ContentPackage);
+	UFluxPrimeEditorTestIdentity* Identity = NewObject<UFluxPrimeEditorTestIdentity>(ContentPackage);
 	Identity->Identity = TEXT("Undoable");
 	Identity->Size = 1;
-	Identity->Health = 1;
 	Identity->StateIdentity = State;
 	Identity->Mesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube")));
 	Identity->AnimationData = TSoftObjectPtr<UFluxPrimeAnimationData>(FSoftObjectPath(VAT));
@@ -219,14 +221,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeDraftPersistenceTest,
 bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 {
 	const FString FolderName = TEXT("FluxPrimeAutomationPersistence_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
-	const FString PackagePath = TEXT("/Game/") + FolderName;
-	const FString AbsoluteDirectory = FPaths::ConvertRelativePathToFull(
-		FPaths::Combine(FPaths::ProjectContentDir(), FolderName));
+	const FString ScratchSetting = FPlatformMisc::GetEnvironmentVariable(TEXT("FLUXPRIME_SCRATCH_CONTENT"));
+	const FString ScratchRoot = FPaths::ConvertRelativePathToFull(
+		ScratchSetting.IsEmpty() ? FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("FluxPrimeScratchContent")) : ScratchSetting);
+	const FString MountRoot = TEXT("/Game/FluxPrimeScratch/");
+	const FString PackagePath = MountRoot + FolderName;
+	const FString AbsoluteDirectory = FPaths::Combine(ScratchRoot, FolderName);
+	if (!TestFalse(TEXT("Persistence fixtures must not write beneath project Content"),
+		FPaths::IsUnderDirectory(AbsoluteDirectory, FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir()))))
+	{
+		return false;
+	}
 	IFileManager::Get().MakeDirectory(*AbsoluteDirectory, true);
+	FPackageName::RegisterMountPoint(MountRoot, ScratchRoot + TEXT("/"));
 
 	TArray<UPackage*> Packages;
 	TArray<FString> PackageNames;
-	auto Cleanup = [&AbsoluteDirectory, &PackageNames]()
+	auto Cleanup = [&AbsoluteDirectory, &PackageNames, &MountRoot, &ScratchRoot]()
 	{
 		// Reload replaces the package objects, so resolve them by name instead of
 		// keeping pointers across ReloadPackages. Unload releases the mapped files.
@@ -242,6 +253,7 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 		}
 		CollectGarbage(RF_NoFlags);
 		IFileManager::Get().DeleteDirectory(*AbsoluteDirectory, false, true);
+		FPackageName::UnRegisterMountPoint(MountRoot, ScratchRoot + TEXT("/"));
 	};
 
 	FFluxPrimeDraftRequest Request;
@@ -285,10 +297,11 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Draft assets save to disk"), bSaved);
 
 	const FString IdentityPath = Identity->GetPathName();
+	const UClass* ExpectedIdentityClass = Identity->GetClass();
 	const FString StatePackageName = State->GetOutermost()->GetName();
 	const FString VATPackageName = VAT->GetOutermost()->GetName();
 	// Dirty the live object so a reload must overwrite it with the saved value.
-	if (UFluxPrimeCrowdsIdentity* Live = Cast<UFluxPrimeCrowdsIdentity>(Identity)) Live->Health = 12345;
+	Identity->Size = 12345;
 
 	Packages.Add(Identity->GetOutermost());
 	Packages.Add(State->GetOutermost());
@@ -308,14 +321,21 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 		UFluxPrimeBaseEntityConfiguration* Reloaded = FindObject<UFluxPrimeBaseEntityConfiguration>(nullptr, *IdentityPath);
 		if (TestNotNull(TEXT("Identity comes back after reload"), Reloaded))
 		{
-			UFluxPrimeCrowdsIdentity* Crowds = Cast<UFluxPrimeCrowdsIdentity>(Reloaded);
-			if (TestNotNull(TEXT("Draft keeps its Crowds class"), Crowds))
+			TestTrue(TEXT("Draft keeps its concrete identity class"), Reloaded->GetClass() == ExpectedIdentityClass);
+			TestEqual(TEXT("Saved size wins over the in-memory edit"), Reloaded->Size, 0);
+
+			TArray<FFluxPrimeConfigReference> Refs;
+			Reloaded->GetConfigurationReferences(Refs);
+			const FFluxPrimeConfigReference* AnimRef = Refs.FindByPredicate([](const FFluxPrimeConfigReference& Ref)
 			{
-				TestEqual(TEXT("Saved health wins over the in-memory edit"), Crowds->Health, 0);
-				TestFalse(TEXT("VAT link survives reload"), Crowds->AnimationData.IsNull());
+				return Ref.Slot == FName(TEXT("Animation"));
+			});
+			if (TestNotNull(TEXT("Animation reference slot survives reload"), AnimRef))
+			{
+				TestTrue(TEXT("VAT link survives reload"), AnimRef->Asset.IsValid());
 				TestEqual(TEXT("VAT link targets the saved package"),
-					Crowds->AnimationData.ToSoftObjectPath().GetLongPackageName(), VATPackageName);
-				TestNotNull(TEXT("VAT asset resolves after reload"), Crowds->AnimationData.LoadSynchronous());
+					AnimRef->Asset.GetLongPackageName(), VATPackageName);
+				TestNotNull(TEXT("VAT asset resolves after reload"), AnimRef->Asset.TryLoad());
 			}
 
 			TestNotNull(TEXT("State link survives reload"), Reloaded->StateIdentity.Get());

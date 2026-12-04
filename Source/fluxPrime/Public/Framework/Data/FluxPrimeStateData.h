@@ -11,7 +11,7 @@ using FGetStateID = TFunction<int32(FGameplayTag)>;
 constexpr int32 FluxPrimeMaxGlobalStateCount = TNumericLimits<int8>::Max() + 1;
 
 USTRUCT()
-struct FFluxPrimeStateDataEditor
+struct FLUXPRIME_API FFluxPrimeStateDataEditor
 {
 	GENERATED_BODY()
 	

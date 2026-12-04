@@ -1,14 +1,15 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "StructUtils/InstancedStruct.h"
+#include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "FluxPrimeBaseStateMachineSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FStateMachineSystemDataTagConfig
+struct FLUXPRIME_API FStateMachineSystemDataTagConfig
 {
 	GENERATED_BODY()
 
@@ -37,7 +38,7 @@ struct FStateTransitionExecutor
 };
 
 USTRUCT()
-struct FFluxPrimeRuntimeDataStateMapping
+struct FLUXPRIME_API FFluxPrimeRuntimeDataStateMapping
 {
 	GENERATED_BODY()
 	
@@ -46,7 +47,7 @@ struct FFluxPrimeRuntimeDataStateMapping
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeBaseStateMachineSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeBaseStateMachineSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	

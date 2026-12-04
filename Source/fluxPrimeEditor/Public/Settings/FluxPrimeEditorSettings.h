@@ -14,7 +14,7 @@
  * One manager/catalog pair the authoring tools and CI validate against.
  *
  * The pair mirrors what the tested level or Blueprint assigns to
- * UFluxPrimeCrowdsManager. The debug observer is optional.
+ * UFluxPrimeBaseManager. The debug observer is optional.
  */
 USTRUCT(BlueprintType)
 struct FLUXPRIMEEDITOR_API FFluxPrimeAuthoringProfile
@@ -25,17 +25,17 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeAuthoringProfile
 	FName ProfileName;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Profile")
-	TSoftObjectPtr<UFluxPrimeModuleConfiguration> ManagerConfiguration;
+	TSoftObjectPtr<UFluxPrimeModuleConfiguration> ModuleConfiguration;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Profile")
-	TSoftObjectPtr<UFluxPrimeEntityCatalogConfiguration> EntityCatalog;
+	TSoftObjectPtr<UFluxPrimeEntityCatalogConfiguration> EntityCatalogConfiguration;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Profile")
 	TSoftObjectPtr<UFluxPrimeDebugConfiguration> DebugConfiguration;
 
 	bool IsEmpty() const
 	{
-		return ManagerConfiguration.IsNull() && EntityCatalog.IsNull() && DebugConfiguration.IsNull();
+		return ModuleConfiguration.IsNull() && EntityCatalogConfiguration.IsNull() && DebugConfiguration.IsNull();
 	}
 };
 

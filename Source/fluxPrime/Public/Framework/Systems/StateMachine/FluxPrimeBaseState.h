@@ -6,7 +6,7 @@
 #include "FluxPrimeBaseState.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeBaseState
+struct FLUXPRIME_API FFluxPrimeBaseState
 {
 	GENERATED_BODY()
 	

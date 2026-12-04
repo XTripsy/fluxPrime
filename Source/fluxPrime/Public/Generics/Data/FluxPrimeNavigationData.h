@@ -27,7 +27,7 @@ namespace FluxNavigationConfig
  * never read, and carrying them made every copy of this struct 528 bytes instead of 384.
  */
 USTRUCT(BlueprintType)
-struct FFluxPrimeNavigationWaypoint
+struct FLUXPRIME_API FFluxPrimeNavigationWaypoint
 {
 	GENERATED_BODY()
 	
@@ -35,7 +35,7 @@ struct FFluxPrimeNavigationWaypoint
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeNavigationCorridor
+struct FLUXPRIME_API FFluxPrimeNavigationCorridor
 {
 	GENERATED_BODY()
 

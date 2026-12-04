@@ -5,7 +5,7 @@
 #include "FluxPrimeBaseAbility.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeBaseAbility
+struct FLUXPRIME_API FFluxPrimeBaseAbility
 {
 	GENERATED_BODY()
 	

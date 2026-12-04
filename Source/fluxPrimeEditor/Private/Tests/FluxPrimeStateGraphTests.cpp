@@ -4,27 +4,22 @@
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseState.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
-#include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsWalkState.h"
-#include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsDeadState.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDistanceTransition.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDeadTransition.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
+#include "Tests/FluxPrimeEditorTestUtils.h"
 #include "Workbench/FluxPrimeStateGraphModel.h"
 
 namespace
 {
-const FName CrowdsDomain(TEXT("Crowds"));
-
 UFluxPrimeStateConfiguration* MakeIdentity()
 {
 	UFluxPrimeStateConfiguration* Identity = NewObject<UFluxPrimeStateConfiguration>();
 	return Identity;
 }
 
-UScriptStruct* WalkType() { return FFluxPrimeCrowdsWalkState::StaticStruct(); }
-UScriptStruct* DeadStateType() { return FFluxPrimeCrowdsDeadState::StaticStruct(); }
-UScriptStruct* DistanceType() { return FFluxPrimeCrowdsDistanceTransition::StaticStruct(); }
-UScriptStruct* DeadTransitionType() { return FFluxPrimeCrowdsDeadTransition::StaticStruct(); }
+UScriptStruct* WalkType() { return FFluxPrimeEditorTestStateA::StaticStruct(); }
+UScriptStruct* DeadStateType() { return FFluxPrimeEditorTestStateB::StaticStruct(); }
+UScriptStruct* DistanceType() { return FFluxPrimeEditorTestTransitionA::StaticStruct(); }
+UScriptStruct* DeadTransitionType() { return FFluxPrimeEditorTestTransitionB::StaticStruct(); }
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphAddStateTest,
@@ -33,8 +28,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphAddStateTest,
 
 bool FFluxPrimeGraphAddStateTest::RunTest(const FString& Parameters)
 {
+	FluxPrimeEditorTest::FScopedEditorTestDomain DomainScope;
 	UFluxPrimeStateConfiguration* Identity = MakeIdentity();
-	FFluxPrimeStateGraphModel Model(Identity, CrowdsDomain);
+	FFluxPrimeStateGraphModel Model(Identity, FluxPrimeEditorTest::EditorTestDomainName);
 	FString Error;
 
 	const FGameplayTag Idle = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Idle"), false);
@@ -58,8 +54,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphAddTransitionTest,
 
 bool FFluxPrimeGraphAddTransitionTest::RunTest(const FString& Parameters)
 {
+	FluxPrimeEditorTest::FScopedEditorTestDomain DomainScope;
 	UFluxPrimeStateConfiguration* Identity = MakeIdentity();
-	FFluxPrimeStateGraphModel Model(Identity, CrowdsDomain);
+	FFluxPrimeStateGraphModel Model(Identity, FluxPrimeEditorTest::EditorTestDomainName);
 	FString Error;
 
 	const FGameplayTag Idle = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Idle"), false);
@@ -98,8 +95,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphTransitionEditsTest,
 
 bool FFluxPrimeGraphTransitionEditsTest::RunTest(const FString& Parameters)
 {
+	FluxPrimeEditorTest::FScopedEditorTestDomain DomainScope;
 	UFluxPrimeStateConfiguration* Identity = MakeIdentity();
-	FFluxPrimeStateGraphModel Model(Identity, CrowdsDomain);
+	FFluxPrimeStateGraphModel Model(Identity, FluxPrimeEditorTest::EditorTestDomainName);
 	FString Error;
 
 	const FGameplayTag Idle = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Idle"), false);
@@ -140,8 +138,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeGraphReadOnlyTest,
 
 bool FFluxPrimeGraphReadOnlyTest::RunTest(const FString& Parameters)
 {
+	FluxPrimeEditorTest::FScopedEditorTestDomain DomainScope;
 	UFluxPrimeStateConfiguration* Identity = MakeIdentity();
-	FFluxPrimeStateGraphModel Model(Identity, CrowdsDomain);
+	FFluxPrimeStateGraphModel Model(Identity, FluxPrimeEditorTest::EditorTestDomainName);
 	FString Error;
 
 	const FGameplayTag Idle = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Idle"), false);

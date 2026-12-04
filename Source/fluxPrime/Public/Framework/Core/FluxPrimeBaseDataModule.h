@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
@@ -8,7 +8,7 @@
 #include "FluxPrimeBaseDataModule.generated.h"
 
 USTRUCT()
-struct FFluxPrimeBaseDataModule : public FFluxPrimeBaseModule
+struct FLUXPRIME_API FFluxPrimeBaseDataModule : public FFluxPrimeBaseModule
 {
 	GENERATED_BODY()
 	
@@ -58,7 +58,31 @@ private:
 	
 public:
 	/** Read-only access for editor validation; the serialized property stays private. */
-	const UFluxPrimeDataStoreConfiguration* GetDataStoreIdentity() const { return DataStoreIdentity; }
+	const UFluxPrimeDataStoreConfiguration* GetDataStoreIdentity() const override { return DataStoreIdentity; }
+
+	virtual EFluxPrimeModuleRole GetModuleRole() const override { return EFluxPrimeModuleRole::Data; }
+
+	/** Enumerates the schema entries this data module consumes, with field paths. */
+	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const
+	{
+		if (!DataStoreIdentity)
+		{
+			return;
+		}
+
+		for (int32 Index = 0; Index < DataStoreIdentity->DataConfigEditors.Num(); ++Index)
+		{
+			const FFluxPrimeDataConfigEditor& Entry = DataStoreIdentity->DataConfigEditors[Index];
+			FFluxPrimeDataConsumer Consumer;
+			Consumer.Config.EntityDataTag = Entry.DataTag;
+			Consumer.Config.ExpectedStructType = Entry.StructType;
+			Consumer.Field = FString::Printf(TEXT("DataConfigEditors[%d]"), Index);
+			Consumer.Owner = FSoftObjectPath(DataStoreIdentity);
+			Consumer.bServer = true;
+			Consumer.bClient = Entry.AvailableOnLocalClient;
+			Out.Add(MoveTemp(Consumer));
+		}
+	}
 
 protected:
 	void InitializedData(FFluxPrimeArchetypeEntityCatalog& entityCatalog, FFluxPrimeArchetypeDataStore& dataStore, const bool hasAuthority)

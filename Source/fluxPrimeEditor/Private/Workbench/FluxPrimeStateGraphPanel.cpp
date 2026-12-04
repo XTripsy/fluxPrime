@@ -136,7 +136,9 @@ private:
 
 void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 {
-	Model = MakeUnique<FFluxPrimeStateGraphModel>(nullptr, FName(TEXT("Crowds")));
+	const TArray<FFluxPrimeDomainDescriptor>& Domains = FFluxPrimeStateMachineRegistry::Get().GetDomains();
+	const FName DefaultDomain = Domains.IsEmpty() ? NAME_None : Domains[0].Domain;
+	Model = MakeUnique<FFluxPrimeStateGraphModel>(nullptr, DefaultDomain);
 
 	FDetailsViewArgs DetailsArgs;
 	DetailsArgs.bAllowSearch = false;
@@ -240,7 +242,13 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 
 void SFluxPrimeStateGraphPanel::SetIdentity(UFluxPrimeStateConfiguration* InIdentity, FName InDomainName)
 {
-	Model = MakeUnique<FFluxPrimeStateGraphModel>(InIdentity, InDomainName.IsNone() ? FName(TEXT("Crowds")) : InDomainName);
+	FName EffectiveDomain = InDomainName;
+	if (EffectiveDomain.IsNone())
+	{
+		const TArray<FFluxPrimeDomainDescriptor>& Domains = FFluxPrimeStateMachineRegistry::Get().GetDomains();
+		EffectiveDomain = Domains.IsEmpty() ? NAME_None : Domains[0].Domain;
+	}
+	Model = MakeUnique<FFluxPrimeStateGraphModel>(InIdentity, EffectiveDomain);
 	SelectedState = INDEX_NONE;
 	SelectedFragment = INDEX_NONE;
 	Positions.Reset();
@@ -689,7 +697,7 @@ void SFluxPrimeStateGraphPanel::RefreshInspector()
 TSharedRef<SWidget> SFluxPrimeStateGraphPanel::MakeStateTypeMenu()
 {
 	FMenuBuilder Menu(true, nullptr);
-	const FName Domain = Model ? Model->GetDomainName() : FName(TEXT("Crowds"));
+	const FName Domain = Model ? Model->GetDomainName() : NAME_None;
 
 	int32 Count = 0;
 	for (const UScriptStruct* Type : FFluxPrimeStateMachineRegistry::Get().GetRegisteredStateStructs(Domain))
@@ -738,7 +746,7 @@ TSharedRef<SWidget> SFluxPrimeStateGraphPanel::MakeTargetStateMenu()
 TSharedRef<SWidget> SFluxPrimeStateGraphPanel::MakeConditionMenu()
 {
 	FMenuBuilder Menu(true, nullptr);
-	const FName Domain = Model ? Model->GetDomainName() : FName(TEXT("Crowds"));
+	const FName Domain = Model ? Model->GetDomainName() : NAME_None;
 
 	int32 Count = 0;
 	for (const UScriptStruct* Type : FFluxPrimeStateMachineRegistry::Get().GetRegisteredTransitionStructs(Domain))

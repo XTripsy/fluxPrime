@@ -5,7 +5,7 @@
 #include "FluxPrimeBaseTransition.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeBaseTransition
+struct FLUXPRIME_API FFluxPrimeBaseTransition
 {
 	GENERATED_BODY()
 	

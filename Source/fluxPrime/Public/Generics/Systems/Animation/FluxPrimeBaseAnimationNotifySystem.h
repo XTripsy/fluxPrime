@@ -12,7 +12,7 @@ using FNotifyExecute = void(*)(FInstancedStruct&, const int32, const int32, FFlu
 using FNotifyGetRequestID = int16(*)(const FInstancedStruct&, const int32);
 
 USTRUCT()
-struct FNotifyExecutor
+struct FLUXPRIME_API FNotifyExecutor
 {
 	GENERATED_BODY()
 	
@@ -22,7 +22,7 @@ struct FNotifyExecutor
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeBaseAnimationNotifySystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeBaseAnimationNotifySystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	

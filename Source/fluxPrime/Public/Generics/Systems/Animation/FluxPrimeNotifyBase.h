@@ -6,7 +6,7 @@
 #include "FluxPrimeNotifyBase.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeNotifyBase
+struct FLUXPRIME_API FFluxPrimeNotifyBase
 {
 	GENERATED_BODY()
 	

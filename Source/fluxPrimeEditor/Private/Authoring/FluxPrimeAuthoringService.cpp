@@ -5,9 +5,12 @@
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "Factories/DataAssetFactory.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
+#include "Framework/Capabilities/FluxPrimeCapabilities.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
+#include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "Settings/FluxPrimeEditorSettings.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "ObjectTools.h"
@@ -82,13 +85,64 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 		if (Asset) Result.CreatedAssets.Add(Asset);
 		return Asset;
 	};
+	UClass* IdentityClass = nullptr;
+	if (IdentityTemplate)
+	{
+		IdentityClass = IdentityTemplate->GetClass();
+	}
+	else if (const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>())
+	{
+		UFluxPrimeBaseEntityConfiguration* SettingsTemplate = Settings->IdentityTemplate.LoadSynchronous();
+		const FName Domain = SettingsTemplate ? SettingsTemplate->GetDomainName() : NAME_None;
+		if (!Domain.IsNone())
+		{
+			if (const FFluxPrimeDomainDescriptor* Descriptor =
+				FFluxPrimeStateMachineRegistry::Get().FindDomain(Domain))
+			{
+				if (Descriptor->GetDefaultIdentityClass)
+				{
+					IdentityClass = Descriptor->GetDefaultIdentityClass();
+				}
+			}
+		}
+	}
+	if (!IdentityClass)
+	{
+		Result.Error = TEXT("Select an identity template or configure a registered domain default.");
+		return Result;
+	}
+
 	UFluxPrimeStateConfiguration* State = Cast<UFluxPrimeStateConfiguration>(Create(0, UFluxPrimeStateConfiguration::StaticClass(), Template));
-	UClass* IdentityClass = IdentityTemplate ? IdentityTemplate->GetClass() : UFluxPrimeCrowdsIdentity::StaticClass();
 	UFluxPrimeBaseEntityConfiguration* Identity = State ? Cast<UFluxPrimeBaseEntityConfiguration>(Create(1, IdentityClass, IdentityTemplate)) : nullptr;
 	if (Identity && Request.bCreateVAT) Animation = Cast<UFluxPrimeAnimationData>(Create(2, UFluxPrimeAnimationData::StaticClass(), nullptr));
-	if (!State || !Identity || (Request.bCreateVAT && !Animation))
+
+	bool bReferenceFailed = false;
+	if (Identity && Animation)
 	{
-		Result.Error = TEXT("Draft creation failed. Operation-owned partial assets were scheduled for cleanup.");
+		TArray<FFluxPrimeConfigReference> References;
+		Identity->GetConfigurationReferences(References);
+		const bool bHasAnimationSlot = References.ContainsByPredicate(
+			[](const FFluxPrimeConfigReference& Reference)
+			{
+				return Reference.Slot == FName(TEXT("Animation"));
+			});
+		if (bHasAnimationSlot)
+		{
+			FString ReferenceError;
+			if (!Identity->SetConfigurationReference(FName(TEXT("Animation")), Animation, ReferenceError))
+			{
+				Result.Error = ReferenceError;
+				bReferenceFailed = true;
+			}
+		}
+	}
+
+	if (!State || !Identity || bReferenceFailed || (Request.bCreateVAT && !Animation))
+	{
+		if (Result.Error.IsEmpty())
+		{
+			Result.Error = TEXT("Draft creation failed. Operation-owned partial assets were scheduled for cleanup.");
+		}
 		TArray<TWeakObjectPtr<UObject>> Partial;
 		for (UObject* Asset : Result.CreatedAssets) Partial.Add(Asset);
 		ObjectTools::DeleteObjectsUnchecked(Result.CreatedAssets);
@@ -103,7 +157,6 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 	Identity->Modify();
 	Identity->Identity = FName(*Request.Name);
 	Identity->StateIdentity = State;
-	if (UFluxPrimeCrowdsIdentity* Crowds = Cast<UFluxPrimeCrowdsIdentity>(Identity)) Crowds->AnimationData = Animation;
 	for (UObject* Asset : Result.CreatedAssets) Asset->MarkPackageDirty();
 	Result.bSucceeded = true;
 	return Result;
@@ -113,9 +166,20 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::Register(const FFluxPrimeR
 	UFluxPrimeBaseEntityConfiguration* Identity, int32 PoolCapacity)
 {
 	FFluxPrimeAuthoringResult Result;
-	if (!Context.IsComplete() || Context.HasErrors() || !Identity || PoolCapacity < 1 || PoolCapacity > 32767)
+	int32 MaxPoolCapacity = 32767;
+	if (Identity)
 	{
-		Result.Error = TEXT("Resolve a complete profile, select a crowds identity, and set pool capacity between 1 and 32767.");
+		if (const FFluxPrimeDomainDescriptor* Descriptor =
+			FFluxPrimeStateMachineRegistry::Get().FindDomain(Identity->GetDomainName()))
+		{
+			MaxPoolCapacity = FMath::Max(1, Descriptor->Limits.MaxPoolCapacity);
+		}
+	}
+	if (!Context.IsComplete() || Context.HasErrors() || !Identity || PoolCapacity < 1 || PoolCapacity > MaxPoolCapacity)
+	{
+		Result.Error = FString::Printf(
+			TEXT("Resolve a complete profile, select an entity identity, and set pool capacity between 1 and %d."),
+			MaxPoolCapacity);
 		return Result;
 	}
 	if (GEditor && GEditor->PlayWorld)

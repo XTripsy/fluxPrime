@@ -4,7 +4,6 @@
 #include "Workbench/FluxPrimeWorkbenchSession.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
 #include "Tests/FluxPrimeSessionTestIdentity.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Modules/ModuleManager.h"
@@ -103,7 +102,7 @@ bool FFluxPrimeSessionDraftValidationTest::RunTest(const FString& Parameters)
 {
 	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
 	FFluxPrimeWorkbenchSession Session;
-	UFluxPrimeCrowdsIdentity* Draft = NewObject<UFluxPrimeCrowdsIdentity>(Fixture.Package);
+	UFluxPrimeEditorTestIdentity* Draft = NewObject<UFluxPrimeEditorTestIdentity>(Fixture.Package);
 	Draft->Identity = NAME_None;
 	Session.AddAsset(Draft);
 	const auto Report = Session.Validate();

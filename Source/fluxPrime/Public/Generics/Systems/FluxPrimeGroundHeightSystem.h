@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
@@ -8,7 +8,7 @@
 #include "FluxPrimeGroundHeightSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FGroundHeightSystemDataTagConfig
+struct FLUXPRIME_API FGroundHeightSystemDataTagConfig
 {
 	GENERATED_BODY()
 
@@ -30,7 +30,7 @@ struct FGroundHeightSystemDataTagConfig
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeGroundHeightSystemsContext
+struct FLUXPRIME_API FFluxPrimeGroundHeightSystemsContext
 {
 	GENERATED_BODY()
 	
@@ -87,10 +87,13 @@ inline float SelectGroundHeightTarget(const float currentZ, const float* floors,
 }
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeGroundHeightSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeGroundHeightSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	
+public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Prerequisite; }
+
 private:
 	UPROPERTY(EditAnywhere)
 	FGroundHeightSystemDataTagConfig DataTagConfig;

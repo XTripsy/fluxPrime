@@ -12,7 +12,7 @@ namespace FluxAnimationConfig
 }
 
 USTRUCT(BlueprintType)
-struct FFluxCrowdsAnimationNotify
+struct FLUXPRIME_API FFluxCrowdsAnimationNotify
 {
 	GENERATED_BODY()
 	
@@ -24,7 +24,7 @@ struct FFluxCrowdsAnimationNotify
 };
 
 USTRUCT(BlueprintType)
-struct FFluxCrowdsRuntimeAnimationNotify
+struct FLUXPRIME_API FFluxCrowdsRuntimeAnimationNotify
 {
 	GENERATED_BODY()
 	
@@ -36,7 +36,7 @@ struct FFluxCrowdsRuntimeAnimationNotify
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeRuntimeAnimationNotifyData
+struct FLUXPRIME_API FFluxPrimeRuntimeAnimationNotifyData
 {
 	GENERATED_BODY()
 	
@@ -48,7 +48,7 @@ struct FFluxPrimeRuntimeAnimationNotifyData
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeRuntimeAnimationNotify
+struct FLUXPRIME_API FFluxPrimeRuntimeAnimationNotify
 {
 	GENERATED_BODY()
 	
@@ -57,7 +57,7 @@ struct FFluxPrimeRuntimeAnimationNotify
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeRuntimeAnimationMapping
+struct FLUXPRIME_API FFluxPrimeRuntimeAnimationMapping
 {
 	GENERATED_BODY()
 	
@@ -76,7 +76,7 @@ struct FFluxPrimeRuntimeAnimationMapping
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeCrowdsAnimationMapping
+struct FLUXPRIME_API FFluxPrimeCrowdsAnimationMapping
 {
 	GENERATED_BODY()
 	
@@ -94,7 +94,7 @@ struct FFluxPrimeCrowdsAnimationMapping
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeAnimationDefinition
+struct FLUXPRIME_API FFluxPrimeAnimationDefinition
 {
 	GENERATED_BODY()
 	

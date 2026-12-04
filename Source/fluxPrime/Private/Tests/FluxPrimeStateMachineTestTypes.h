@@ -23,3 +23,12 @@ struct FFluxPrimeRegistryTestTransition : public FFluxPrimeBaseTransition
 
 	bool ExecuteTransition(int32, int32, FFluxPrimeArchetypeDataStore&) { return true; }
 };
+
+/** Second registry fixture transition for retype tests. */
+USTRUCT()
+struct FFluxPrimeRegistryTestTransitionB : public FFluxPrimeBaseTransition
+{
+	GENERATED_BODY()
+
+	bool ExecuteTransition(int32, int32, FFluxPrimeArchetypeDataStore&) { return false; }
+};

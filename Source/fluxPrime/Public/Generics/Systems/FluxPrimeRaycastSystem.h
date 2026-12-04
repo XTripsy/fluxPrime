@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
@@ -7,7 +7,7 @@
 #include "FluxPrimeRaycastSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FRaycastSystemDataTagConfig
+struct FLUXPRIME_API FRaycastSystemDataTagConfig
 {
 	GENERATED_BODY()
 
@@ -21,10 +21,13 @@ struct FRaycastSystemDataTagConfig
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeRaycastSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeRaycastSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	
+public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Prerequisite; }
+
 private:
 	UPROPERTY(EditAnywhere)
 	FRaycastSystemDataTagConfig DataTagConfig;

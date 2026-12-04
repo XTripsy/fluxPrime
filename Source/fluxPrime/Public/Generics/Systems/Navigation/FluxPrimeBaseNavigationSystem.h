@@ -66,7 +66,7 @@ inline bool IsWithinConstrainThreshold(const FVector& lastVerifiedPosition, cons
 }
 
 USTRUCT()
-struct FFluxPrimeBaseNavigationSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeBaseNavigationSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 

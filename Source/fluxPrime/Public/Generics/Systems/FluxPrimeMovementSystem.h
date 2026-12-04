@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
@@ -10,7 +10,7 @@
 #include "FluxPrimeMovementSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FMovementSystemDataTagConfig
+struct FLUXPRIME_API FMovementSystemDataTagConfig
 {
 	GENERATED_BODY()
 	
@@ -69,11 +69,13 @@ inline FVector ClampHoldAvoidanceVelocity(const FVector& avoidanceVelocity, cons
 }
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeMovementSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeMovementSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	
 public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Prerequisite; }
+
 	UPROPERTY(EditAnywhere)
 	FMovementSystemDataTagConfig DataTagConfig;
 

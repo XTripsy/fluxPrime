@@ -5,42 +5,22 @@
 #include "AnimToTextureDataAsset.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
-#include "Domains/Crowds/Modules/FluxPrimeCrowdsDataModule.h"
-#include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
-#include "Domains/Crowds/Systems/FluxPrimeCrowdsAbilitySystem.h"
-#include "Domains/Crowds/Systems/FluxPrimeCrwodsAnimationNotifySystem.h"
-#include "Domains/Crowds/Systems/FluxPrimeCrowdsSnapshotSystem.h"
-#include "Domains/Crowds/Systems/FluxPrimeCrowdsTargetSystem.h"
-#include "Domains/Crowds/Systems/Ability/FluxPrimeCrowdsMeleAbility.h"
-#include "Domains/Crowds/Systems/Ability/FluxPrimeCrowdsProjectileAbility.h"
-#include "Domains/Crowds/Systems/Notify/FluxPrimeCrowdsNotifyAbility.h"
-#include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateTransition.h"
-#include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsAbilityState.h"
-#include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsDeadState.h"
-#include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsIdleState.h"
-#include "Domains/Crowds/Systems/State/StateLogics/FluxPrimeCrowdsWalkState.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsAbilityTransition.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDeadTransition.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDistanceTransition.h"
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
+#include "Framework/Core/FluxPrimeBaseModule.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Data/FluxPrimeStateData.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
+#include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
+#include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "Generics/Systems/Animation/FluxPrimeBaseAnimationNotifySystem.h"
 #include "Generics/Systems/Animation/FluxPrimeNotifyBase.h"
-#include "Generics/Systems/FluxPrimeGroundHeightSystem.h"
-#include "Generics/Systems/FluxPrimeMovementSystem.h"
-#include "Generics/Systems/FluxPrimeRaycastSystem.h"
-#include "Generics/Systems/FluxPrimeRenderSystem.h"
-#include "Generics/Systems/FluxPrimeVisualInterpolationSystem.h"
 #include "Misc/PackageName.h"
 #include "StructUtils/InstancedStruct.h"
 #include "UObject/UnrealType.h"
@@ -50,6 +30,8 @@ namespace
 	constexpr int32 MaxCatalogEntries = 128;
 	constexpr int32 MaxPoolOrSize = 32767;
 	constexpr int32 MaxFrameIndex = 65535;
+	const FName AnimationSlotName(TEXT("Animation"));
+	const FName AbilityExecutorCapability(TEXT("AbilityExecutor"));
 
 	struct FFluxPrimeConsumerConfig
 	{
@@ -71,18 +53,94 @@ namespace
 		return FPackageName::DoesPackageExist(Path.GetLongPackageName());
 	}
 
-	bool IsSupportedState(const UScriptStruct* Struct)
+	void AppendCapabilityDiagnostics(const TArray<FFluxPrimeConfigDiagnostic>& Sources,
+		FFluxPrimeValidationReport& Report, const FString& FieldPrefix = FString())
 	{
-		return Struct == FFluxPrimeCrowdsWalkState::StaticStruct() ||
-			Struct == FFluxPrimeCrowdsAbilityState::StaticStruct() ||
-			Struct == FFluxPrimeCrowdsIdleState::StaticStruct() ||
-			Struct == FFluxPrimeCrowdsDeadState::StaticStruct();
+		for (const FFluxPrimeConfigDiagnostic& Source : Sources)
+		{
+			FFluxPrimeDiagnostic Diagnostic;
+			switch (Source.Severity)
+			{
+			case EFluxPrimeConfigSeverity::Error: Diagnostic.Severity = EFluxPrimeDiagnosticSeverity::Error; break;
+			case EFluxPrimeConfigSeverity::Warning: Diagnostic.Severity = EFluxPrimeDiagnosticSeverity::Warning; break;
+			default: Diagnostic.Severity = EFluxPrimeDiagnosticSeverity::Info; break;
+			}
+			switch (Source.Role)
+			{
+			case EFluxPrimeConfigRole::Server: Diagnostic.Role = EFluxPrimeValidationRole::Server; break;
+			case EFluxPrimeConfigRole::Client: Diagnostic.Role = EFluxPrimeValidationRole::Client; break;
+			default: Diagnostic.Role = EFluxPrimeValidationRole::Any; break;
+			}
+			Diagnostic.Code = Source.Code;
+			Diagnostic.Asset = TSoftObjectPtr<UObject>(Source.Asset);
+			if (!FieldPrefix.IsEmpty() && !Source.Field.IsEmpty() && !Source.Field.StartsWith(FieldPrefix))
+			{
+				Diagnostic.Field = FString::Printf(TEXT("%s.%s"), *FieldPrefix, *Source.Field);
+			}
+			else
+			{
+				Diagnostic.Field = Source.Field;
+			}
+			Diagnostic.Message = Source.Message;
+			Diagnostic.Correction = Source.Correction;
+			Report.Add(MoveTemp(Diagnostic));
+		}
 	}
 
-	bool IsSupportedTransition(const UScriptStruct* Struct)
+	FFluxPrimeConfigurationView MakeConfigurationView(const FFluxPrimeResolvedProfile& Context,
+		const UFluxPrimeEntityCatalogConfiguration* Catalog, const FFluxPrimeGlobalRegistry* Registry,
+		const FName Domain, const EFluxPrimeConfigRole Role = EFluxPrimeConfigRole::Any,
+		const FFluxPrimeCatalogCandidate* Candidate = nullptr)
 	{
-		return Struct == FFluxPrimeCrowdsDistanceTransition::StaticStruct() ||
-			Struct == FFluxPrimeCrowdsDeadTransition::StaticStruct();
+		FFluxPrimeConfigurationView View;
+		View.ManagerConfiguration = Context.ManagerConfiguration;
+		View.SystemsConfiguration = Context.SystemsConfiguration;
+		View.DataStoreConfiguration = Context.DataStoreIdentity;
+		View.EntityCatalog = Catalog;
+		View.DebugConfiguration = Context.DebugConfiguration;
+		View.Domain = Domain;
+		View.Role = Role;
+		if (Registry)
+		{
+			View.GlobalTags.StateTags = Registry->StateTags;
+			View.GlobalTags.NotifyTags = Registry->NotifyTags;
+			for (int32 TagIndex = 0; TagIndex < Registry->StateTags.Num(); ++TagIndex)
+			{
+				View.GlobalTags.StateTagIds.Add(Registry->StateTags[TagIndex], TagIndex);
+			}
+		}
+		View.Candidate = Candidate;
+		return View;
+	}
+
+	FName ResolveManagerDomain(const UFluxPrimeModuleConfiguration* Manager)
+	{
+		if (!Manager) return NAME_None;
+		for (const FInstancedStruct& Fragment : Manager->ModuleFragments)
+		{
+			if (const FFluxPrimeBaseModule* Module = Fragment.GetPtr<FFluxPrimeBaseModule>())
+			{
+				const FName Domain = Module->GetDomainName();
+				if (!Domain.IsNone()) return Domain;
+			}
+		}
+		return NAME_None;
+	}
+
+	bool FindAnimationReference(const UFluxPrimeBaseEntityConfiguration* Identity, FFluxPrimeConfigReference& OutRef)
+	{
+		if (!Identity) return false;
+		TArray<FFluxPrimeConfigReference> References;
+		Identity->GetConfigurationReferences(References);
+		for (const FFluxPrimeConfigReference& Ref : References)
+		{
+			if (Ref.Slot == AnimationSlotName || Ref.ExpectedClass == FSoftClassPath(UFluxPrimeAnimationData::StaticClass()))
+			{
+				OutRef = Ref;
+				return true;
+			}
+		}
+		return false;
 	}
 
 	bool IsSystemActiveForRole(const FInstancedStruct& Fragment, const EFluxPrimeValidationRole Role)
@@ -199,17 +257,20 @@ namespace
 
 		for (const FInstancedStruct& Fragment : Manager->ModuleFragments)
 		{
-			if (const FFluxPrimeCrowdsDataModule* DataModule = Fragment.GetPtr<FFluxPrimeCrowdsDataModule>())
+			const FFluxPrimeBaseModule* BaseModule = Fragment.GetPtr<FFluxPrimeBaseModule>();
+			if (!BaseModule) continue;
+
+			if (BaseModule->GetModuleRole() == EFluxPrimeModuleRole::Data)
 			{
-				CollectDataConfigsFromStruct(FFluxPrimeCrowdsDataModule::StaticStruct(), DataModule,
+				CollectDataConfigsFromStruct(Fragment.GetScriptStruct(), Fragment.GetMemory(),
 					TEXT("ModuleFragments[Data]"), true, true, Manager, Out, 0);
 				continue;
 			}
 
-			const FFluxPrimeCrowdsSystemsModule* SystemsModule = Fragment.GetPtr<FFluxPrimeCrowdsSystemsModule>();
-			if (!SystemsModule || !SystemsModule->GetSystemsConfiguration()) continue;
+			const UFluxPrimeSystemsConfiguration* SystemsConfig = BaseModule->GetSystemsConfiguration();
+			if (!SystemsConfig) continue;
 
-			const TArray<FInstancedStruct>& Systems = SystemsModule->GetSystemsConfiguration()->SystemFragments;
+			const TArray<FInstancedStruct>& Systems = SystemsConfig->SystemFragments;
 			for (int32 Index = 0; Index < Systems.Num(); ++Index)
 			{
 				const FFluxPrimeBaseSystem* Base = Systems[Index].GetPtr<FFluxPrimeBaseSystem>();
@@ -227,10 +288,11 @@ namespace
 		return FString::Printf(TEXT("ArchetypeEntityCatalog[%d]"), Index);
 	}
 
-	const UFluxPrimeAnimationData* ResolveAnimationData(const UFluxPrimeCrowdsIdentity* Identity)
+	const UFluxPrimeAnimationData* ResolveAnimationData(const UFluxPrimeBaseEntityConfiguration* Identity)
 	{
-		if (!Identity || Identity->AnimationData.IsNull()) return nullptr;
-		return Identity->AnimationData.LoadSynchronous();
+		FFluxPrimeConfigReference AnimRef;
+		if (!FindAnimationReference(Identity, AnimRef) || !AnimRef.Asset.IsValid()) return nullptr;
+		return Cast<UFluxPrimeAnimationData>(AnimRef.Asset.TryLoad());
 	}
 }
 
@@ -326,29 +388,21 @@ void FFluxPrimeGlobalRegistry::Build(const UFluxPrimeEntityCatalogConfiguration*
 		NotifyTags.Add(Tag);
 	};
 
+	FFluxPrimeGlobalTagSnapshot Tags;
 	for (const FFluxPrimeArchetypeEntityCatalog& Entry : Catalog->ArchetypeEntityCatalog)
 	{
-		const UFluxPrimeCrowdsIdentity* Identity = Cast<UFluxPrimeCrowdsIdentity>(Entry.EntityIdentity);
-		if (!Identity) continue;
-
-		if (Identity->StateIdentity)
+		if (Entry.EntityIdentity)
 		{
-			for (const FFluxPrimeStateDataEditor& StateData : Identity->StateIdentity->StateData)
-			{
-				RegisterState(StateData.IdentityState);
-			}
+			Entry.EntityIdentity->GetGlobalTags(Tags);
 		}
-
-		if (const UFluxPrimeAnimationData* AnimationData = ResolveAnimationData(Identity))
-		{
-			for (const FFluxPrimeAnimationDefinition& Definition : AnimationData->DataAnimations)
-			{
-				for (const FFluxCrowdsAnimationNotify& Notify : Definition.AnimationNotifies)
-				{
-					RegisterNotify(Notify.AnimationNotifyTag);
-				}
-			}
-		}
+	}
+	for (const FGameplayTag Tag : Tags.StateTags)
+	{
+		RegisterState(Tag);
+	}
+	for (const FGameplayTag Tag : Tags.NotifyTags)
+	{
+		RegisterNotify(Tag);
 	}
 }
 
@@ -381,6 +435,15 @@ namespace
 
 		TSet<FName> IdentityNames;
 
+		const FName ManagerDomain = ResolveManagerDomain(Context.ManagerConfiguration);
+		const FFluxPrimeDomainDescriptor* ManagerDescriptor = !ManagerDomain.IsNone()
+			? FFluxPrimeStateMachineRegistry::Get().FindDomain(ManagerDomain)
+			: nullptr;
+		UClass* RequiredIdentityClass = (ManagerDescriptor && !ManagerDescriptor->bAcceptsNeutralIdentity &&
+			ManagerDescriptor->GetDefaultIdentityClass)
+			? ManagerDescriptor->GetDefaultIdentityClass()
+			: nullptr;
+
 		for (int32 Index = 0; Index < Entries.Num(); ++Index)
 		{
 			const FFluxPrimeArchetypeEntityCatalog& Entry = Entries[Index];
@@ -395,107 +458,132 @@ namespace
 					TEXT("Set a pool capacity between 1 and 32767."));
 			}
 
-			const UFluxPrimeCrowdsIdentity* Identity = Cast<UFluxPrimeCrowdsIdentity>(Entry.EntityIdentity);
-			if (!Entry.EntityIdentity)
+			const UFluxPrimeBaseEntityConfiguration* BaseIdentity = Entry.EntityIdentity;
+			if (!BaseIdentity)
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.NullIdentity"),
 					FString::Printf(TEXT("Catalog entry %d has no identity."), Index),
 					EFluxPrimeValidationRole::Any, Catalog, Path + TEXT(".EntityIdentity"),
-					TEXT("Assign a UFluxPrimeCrowdsIdentity."));
+					TEXT("Assign an entity identity."));
 				continue;
 			}
 
-			if (!Identity && Context.ManagerConfiguration && Context.ManagerConfiguration->ModuleFragments.ContainsByPredicate(
-				[](const FInstancedStruct& Fragment) { return Fragment.GetPtr<FFluxPrimeCrowdsSystemsModule>() != nullptr; }))
+			if (RequiredIdentityClass && !BaseIdentity->IsA(RequiredIdentityClass))
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.IdentityClass"),
-					FString::Printf(TEXT("Catalog entry %d holds %s; the crowds manager requires UFluxPrimeCrowdsIdentity."),
-						Index, *Entry.EntityIdentity->GetClass()->GetName()),
+					FString::Printf(TEXT("Catalog entry %d holds %s; the %s manager requires %s."),
+						Index, *BaseIdentity->GetClass()->GetName(), *ManagerDomain.ToString(),
+						*RequiredIdentityClass->GetName()),
 					EFluxPrimeValidationRole::Any, Catalog, Path + TEXT(".EntityIdentity"),
-					TEXT("Replace the entry with a UFluxPrimeCrowdsIdentity."));
+					FString::Printf(TEXT("Replace the entry with a %s."), *RequiredIdentityClass->GetName()));
 				continue;
 			}
 
-			const UFluxPrimeBaseEntityConfiguration* BaseIdentity = Entry.EntityIdentity;
-			if (!Identity)
-			{
-				if (BaseIdentity->Identity.IsNone())
-					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.IdentityNameEmpty"),
-						TEXT("The identity name is empty."), EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("Identity"));
-				else if (IdentityNames.Contains(BaseIdentity->Identity))
-					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.IdentityNameDuplicate"),
-						TEXT("The identity name is already used in this session."), EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("Identity"));
-				IdentityNames.Add(BaseIdentity->Identity);
-				continue;
-			}
+			FFluxPrimeCatalogCandidate Candidate;
+			Candidate.Identity = BaseIdentity;
+			Candidate.Ordinal = Index;
+			Candidate.PoolCapacity = Entry.TotalEntityOnPool;
+			Candidate.SourceCatalog = FSoftObjectPath(Catalog);
+			Candidate.IdentityOwner = FSoftObjectPath(BaseIdentity);
+			Candidate.FieldPrefix = Path;
+			const FFluxPrimeConfigurationView View = MakeConfigurationView(Context, Catalog, &Registry,
+				BaseIdentity->GetDomainName(), EFluxPrimeConfigRole::Any, &Candidate);
+			TArray<FFluxPrimeConfigDiagnostic> EntityDiagnostics;
+			BaseIdentity->ValidateConfiguration(View, EFluxPrimeValidationPass::CatalogEntry, EntityDiagnostics);
+			AppendCapabilityDiagnostics(EntityDiagnostics, Report);
 
-			if (Identity->Identity.IsNone())
+			if (BaseIdentity->Identity.IsNone())
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.IdentityNameEmpty"),
 					FString::Printf(TEXT("Catalog entry %d has an empty Identity name."), Index),
-					EFluxPrimeValidationRole::Any, Identity, TEXT("Identity"),
+					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("Identity"),
 					TEXT("Set a unique Identity name."));
 			}
-			else if (IdentityNames.Contains(Identity->Identity))
+			else if (IdentityNames.Contains(BaseIdentity->Identity))
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.IdentityNameDuplicate"),
 					FString::Printf(TEXT("Catalog entry %d repeats identity name '%s'."),
-						Index, *Identity->Identity.ToString()),
-					EFluxPrimeValidationRole::Any, Identity, TEXT("Identity"),
+						Index, *BaseIdentity->Identity.ToString()),
+					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("Identity"),
 					TEXT("Give each archetype a unique Identity name."));
 			}
 			else
 			{
-				IdentityNames.Add(Identity->Identity);
+				IdentityNames.Add(BaseIdentity->Identity);
 			}
 
-			if (!Identity->StateIdentity)
+			if (!BaseIdentity->StateIdentity)
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.StateMissing"),
-					FString::Printf(TEXT("Identity '%s' has no StateIdentity."), *Identity->Identity.ToString()),
-					EFluxPrimeValidationRole::Any, Identity, TEXT("StateIdentity"),
+					FString::Printf(TEXT("Identity '%s' has no StateIdentity."), *BaseIdentity->Identity.ToString()),
+					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("StateIdentity"),
 					TEXT("Assign a state identity that declares the archetype's states."));
 			}
 
 			UObject* ResolvedMesh = nullptr;
-			if (Identity->Mesh.IsNull() || !DoesSoftReferenceResolve(Identity->Mesh.ToSoftObjectPath(), ResolvedMesh))
+			if (BaseIdentity->Mesh.IsNull() || !DoesSoftReferenceResolve(BaseIdentity->Mesh.ToSoftObjectPath(), ResolvedMesh))
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.MeshUnresolved"),
-					FString::Printf(TEXT("Identity '%s' has no resolvable mesh."), *Identity->Identity.ToString()),
-					EFluxPrimeValidationRole::Any, Identity, TEXT("Mesh"),
+					FString::Printf(TEXT("Identity '%s' has no resolvable mesh."), *BaseIdentity->Identity.ToString()),
+					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("Mesh"),
 					TEXT("Assign a static mesh that exists on disk."));
 			}
 
-			UObject* ResolvedAnimation = nullptr;
-			if (Identity->AnimationData.IsNull() ||
-				!DoesSoftReferenceResolve(Identity->AnimationData.ToSoftObjectPath(), ResolvedAnimation))
+			FFluxPrimeConfigReference AnimRef;
+			if (FindAnimationReference(BaseIdentity, AnimRef) && AnimRef.bRequiredForRegistration)
 			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.VATUnresolved"),
-					FString::Printf(TEXT("Identity '%s' has no resolvable VAT animation asset."),
-						*Identity->Identity.ToString()),
-					EFluxPrimeValidationRole::Any, Identity, TEXT("AnimationData"),
-					TEXT("Assign a UFluxPrimeAnimationData asset."));
+				UObject* ResolvedAnimation = nullptr;
+				if (!AnimRef.Asset.IsValid() || !DoesSoftReferenceResolve(AnimRef.Asset, ResolvedAnimation))
+				{
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.VATUnresolved"),
+						FString::Printf(TEXT("Identity '%s' has no resolvable VAT animation asset."),
+							*BaseIdentity->Identity.ToString()),
+						EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("AnimationData"),
+						TEXT("Assign a UFluxPrimeAnimationData asset."));
+				}
 			}
 
-			if (Identity->Size < 1 || Identity->Size > MaxPoolOrSize)
+			if (BaseIdentity->Size < 1 || BaseIdentity->Size > MaxPoolOrSize)
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.SizeRange"),
 					FString::Printf(TEXT("Identity '%s' has size %d; the int16 size buffer requires 1..%d."),
-						*Identity->Identity.ToString(), Identity->Size, MaxPoolOrSize),
-					EFluxPrimeValidationRole::Any, Identity, TEXT("Size"),
+						*BaseIdentity->Identity.ToString(), BaseIdentity->Size, MaxPoolOrSize),
+					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("Size"),
 					TEXT("Set Size between 1 and 32767."));
 			}
 
-			if (Identity->Health < 1 || Identity->Health > MaxPoolOrSize)
-			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.HealthRange"),
-					FString::Printf(TEXT("Identity '%s' has health %d; spawned entities carry health in int16 and require 1..%d."),
-						*Identity->Identity.ToString(), Identity->Health, MaxPoolOrSize),
-					EFluxPrimeValidationRole::Any, Identity, TEXT("Health"),
-					TEXT("Set Health between 1 and 32767, or keep the archetype out of the spawner."));
-			}
-
 			(void)Registry;
+		}
+	}
+
+	void ValidateDomains(const FFluxPrimeResolvedProfile& Context, const UFluxPrimeEntityCatalogConfiguration* Catalog,
+		const FFluxPrimeGlobalRegistry& Registry, FFluxPrimeValidationReport& Report)
+	{
+		TSet<FName> Domains;
+		const FName ManagerDomain = ResolveManagerDomain(Context.ManagerConfiguration);
+		if (!ManagerDomain.IsNone()) Domains.Add(ManagerDomain);
+
+		if (Catalog)
+		{
+			for (const FFluxPrimeArchetypeEntityCatalog& Entry : Catalog->ArchetypeEntityCatalog)
+			{
+				if (Entry.EntityIdentity && !Entry.EntityIdentity->GetDomainName().IsNone())
+				{
+					Domains.Add(Entry.EntityIdentity->GetDomainName());
+				}
+			}
+		}
+
+		const FFluxPrimeStateMachineRegistry& MachineRegistry = FFluxPrimeStateMachineRegistry::Get();
+		for (const FName Domain : Domains)
+		{
+			const FFluxPrimeDomainDescriptor* Descriptor = MachineRegistry.FindDomain(Domain);
+			if (!Descriptor || !Descriptor->Validate) continue;
+
+			const FFluxPrimeConfigurationView View = MakeConfigurationView(Context, Catalog, &Registry, Domain);
+			TArray<FFluxPrimeConfigDiagnostic> DomainDiagnostics;
+			Descriptor->Validate(View, EFluxPrimeValidationPass::Configuration, DomainDiagnostics);
+			AppendCapabilityDiagnostics(DomainDiagnostics, Report);
 		}
 	}
 
@@ -513,12 +601,15 @@ namespace
 				TEXT("Remove unused state tags from the catalog's state identities."));
 		}
 
+		const FFluxPrimeStateMachineRegistry& MachineRegistry = FFluxPrimeStateMachineRegistry::Get();
+
 		for (int32 Index = 0; Index < Catalog->ArchetypeEntityCatalog.Num(); ++Index)
 		{
 			const FFluxPrimeArchetypeEntityCatalog& Entry = Catalog->ArchetypeEntityCatalog[Index];
-			const UFluxPrimeCrowdsIdentity* Identity = Cast<UFluxPrimeCrowdsIdentity>(Entry.EntityIdentity);
+			const UFluxPrimeBaseEntityConfiguration* Identity = Entry.EntityIdentity;
 			if (!Identity || !Identity->StateIdentity) continue;
 
+			const FName Domain = Identity->GetDomainName();
 			const UFluxPrimeStateConfiguration* StateIdentity = Identity->StateIdentity;
 			TSet<FGameplayTag> AuthoredTags;
 			TSet<FGameplayTag> ReachableTags;
@@ -554,29 +645,42 @@ namespace
 						FString::Printf(TEXT("Archetype %d state '%s' has no state fragment."),
 							Index, *StateData.IdentityState.ToString()),
 						EFluxPrimeValidationRole::Any, StateIdentity, Field + TEXT(".State"),
-						TEXT("Assign a crowds state fragment (Walk, Ability, Idle, or Dead)."));
+						TEXT("Assign a registered state fragment."));
 				}
-				else if (!IsSupportedState(StateStruct))
+				else if (!MachineRegistry.IsStateRegistered(Domain, StateStruct))
 				{
 					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.UnsupportedState"),
-						FString::Printf(TEXT("Archetype %d state '%s' uses %s, which the crowds state machine does not register."),
-							Index, *StateData.IdentityState.ToString(), *StateStruct->GetName()),
+						FString::Printf(TEXT("Archetype %d state '%s' uses %s, which the %s state machine does not register."),
+							Index, *StateData.IdentityState.ToString(), *StateStruct->GetName(),
+							Domain.IsNone() ? TEXT("framework") : *Domain.ToString()),
 						EFluxPrimeValidationRole::Any, StateIdentity, Field + TEXT(".State"),
-						TEXT("Use FFluxPrimeCrowdsWalkState, FFluxPrimeCrowdsAbilityState, FFluxPrimeCrowdsIdleState, or FFluxPrimeCrowdsDeadState."));
+						TEXT("Use a state fragment registered for this domain."));
 				}
 
 				const UScriptStruct* TransitionStruct = StateData.Transition.GetScriptStruct();
-				if (TransitionStruct && TransitionStruct != FFluxPrimeCrowdsStateTransition::StaticStruct())
+				const FFluxPrimeRegisteredTransitionWrapperType* WrapperEntry = TransitionStruct
+					? MachineRegistry.FindTransitionWrapper(TransitionStruct)
+					: nullptr;
+				if (TransitionStruct && (!WrapperEntry || WrapperEntry->DomainName != Domain))
 				{
 					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.UnsupportedTransition"),
-						FString::Printf(TEXT("Archetype %d state '%s' uses transition type %s; only FFluxPrimeCrowdsStateTransition is registered."),
+						FString::Printf(TEXT("Archetype %d state '%s' uses transition type %s, which is not registered for this domain."),
 							Index, *StateData.IdentityState.ToString(), *TransitionStruct->GetName()),
 						EFluxPrimeValidationRole::Any, StateIdentity, Field + TEXT(".Transition"),
-						TEXT("Use FFluxPrimeCrowdsStateTransition."));
+						TEXT("Use a transition wrapper registered for this domain."));
 				}
-				else if (const FFluxPrimeCrowdsStateTransition* Transition =
-					StateData.Transition.GetPtr<FFluxPrimeCrowdsStateTransition>())
+				else if (const FFluxPrimeBaseStateTransition* Transition =
+					StateData.Transition.GetPtr<FFluxPrimeBaseStateTransition>())
 				{
+					const FString TransitionField = Field + TEXT(".Transition");
+					const bool bDomainReportedAbilityTransition = Report.Diagnostics.ContainsByPredicate(
+						[StateIdentity, &TransitionField](const FFluxPrimeDiagnostic& D)
+						{
+							return D.Code == TEXT("State.AbilityTransitionUnsupported") &&
+								D.Asset.Get() == StateIdentity &&
+								D.Field == TransitionField;
+						});
+
 					for (const FFluxPrimeTransitionFragment& Fragment : Transition->GetTransitionFragments())
 					{
 						const UScriptStruct* FragmentStruct = Fragment.TransitionFragment.GetScriptStruct();
@@ -585,26 +689,23 @@ namespace
 							Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.EmptyTransitionFragment"),
 								FString::Printf(TEXT("Archetype %d state '%s' has an empty transition fragment."),
 									Index, *StateData.IdentityState.ToString()),
-								EFluxPrimeValidationRole::Any, StateIdentity, Field + TEXT(".Transition"),
-								TEXT("Assign a distance or dead transition, or remove the entry."));
+								EFluxPrimeValidationRole::Any, StateIdentity, TransitionField,
+								TEXT("Assign a registered transition fragment, or remove the entry."));
 							continue;
 						}
 
-						if (FragmentStruct == FFluxPrimeCrowdsAbilityTransition::StaticStruct())
+						const FFluxPrimeRegisteredTransitionType* TransitionEntry =
+							MachineRegistry.FindTransition(FragmentStruct);
+						if (!TransitionEntry || TransitionEntry->DomainName != Domain)
 						{
-							Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.AbilityTransitionUnsupported"),
-								FString::Printf(TEXT("Archetype %d state '%s' uses FFluxPrimeCrowdsAbilityTransition, which Crowds does not register."),
-									Index, *StateData.IdentityState.ToString()),
-								EFluxPrimeValidationRole::Any, StateIdentity, Field + TEXT(".Transition"),
-								TEXT("Remove the ability transition or replace it with a registered transition."));
-						}
-						else if (!IsSupportedTransition(FragmentStruct))
-						{
-							Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.UnsupportedTransitionFragment"),
-								FString::Printf(TEXT("Archetype %d state '%s' uses transition fragment %s, which Crowds does not register."),
-									Index, *StateData.IdentityState.ToString(), *FragmentStruct->GetName()),
-								EFluxPrimeValidationRole::Any, StateIdentity, Field + TEXT(".Transition"),
-								TEXT("Use FFluxPrimeCrowdsDistanceTransition or FFluxPrimeCrowdsDeadTransition."));
+							if (!bDomainReportedAbilityTransition)
+							{
+								Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.UnsupportedTransitionFragment"),
+									FString::Printf(TEXT("Archetype %d state '%s' uses transition fragment %s, which is not registered for this domain."),
+										Index, *StateData.IdentityState.ToString(), *FragmentStruct->GetName()),
+									EFluxPrimeValidationRole::Any, StateIdentity, TransitionField,
+									TEXT("Use a transition fragment registered for this domain."));
+							}
 						}
 
 						if (!Fragment.FromStateTag.IsValid() || !Registry.HasState(Fragment.FromStateTag))
@@ -612,7 +713,7 @@ namespace
 							Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.TransitionFromUnregistered"),
 								FString::Printf(TEXT("Archetype %d transition source '%s' is empty or not in the global state table."),
 									Index, *Fragment.FromStateTag.ToString()),
-								EFluxPrimeValidationRole::Any, StateIdentity, Field + TEXT(".Transition"),
+								EFluxPrimeValidationRole::Any, StateIdentity, TransitionField,
 								TEXT("Author the source state in some archetype's state identity."));
 						}
 
@@ -621,7 +722,7 @@ namespace
 							Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.TransitionToUnregistered"),
 								FString::Printf(TEXT("Archetype %d transition destination '%s' is empty or not in the global state table."),
 									Index, *Fragment.ToStateTag.ToString()),
-								EFluxPrimeValidationRole::Any, StateIdentity, Field + TEXT(".Transition"),
+								EFluxPrimeValidationRole::Any, StateIdentity, TransitionField,
 								TEXT("Author the destination state in some archetype's state identity."));
 						}
 					}
@@ -638,8 +739,8 @@ namespace
 					bGrew = false;
 					for (const FFluxPrimeStateDataEditor& StateData : StateIdentity->StateData)
 					{
-						const FFluxPrimeCrowdsStateTransition* Transition =
-							StateData.Transition.GetPtr<FFluxPrimeCrowdsStateTransition>();
+						const FFluxPrimeBaseStateTransition* Transition =
+							StateData.Transition.GetPtr<FFluxPrimeBaseStateTransition>();
 						if (!Transition || !ReachableTags.Contains(StateData.IdentityState)) continue;
 
 						for (const FFluxPrimeTransitionFragment& Fragment : Transition->GetTransitionFragments())
@@ -671,8 +772,8 @@ namespace
 
 		for (int32 Index = 0; Index < Catalog->ArchetypeEntityCatalog.Num(); ++Index)
 		{
-			const UFluxPrimeCrowdsIdentity* Identity =
-				Cast<UFluxPrimeCrowdsIdentity>(Catalog->ArchetypeEntityCatalog[Index].EntityIdentity);
+			const UFluxPrimeBaseEntityConfiguration* Identity =
+				Catalog->ArchetypeEntityCatalog[Index].EntityIdentity;
 			if (!Identity) continue;
 
 			const UFluxPrimeAnimationData* AnimationData = ResolveAnimationData(Identity);
@@ -952,8 +1053,8 @@ namespace
 				bHasProducer = true;
 			}
 
-			const FFluxPrimeCrwodsAnimationNotifySystem* NotifySystem =
-				Fragment.GetPtr<FFluxPrimeCrwodsAnimationNotifySystem>();
+			const FFluxPrimeBaseAnimationNotifySystem* NotifySystem =
+				Fragment.GetPtr<FFluxPrimeBaseAnimationNotifySystem>();
 			if (!NotifySystem) continue;
 
 			for (const FInstancedStruct& NotifyFragment : NotifySystem->GetNotifyFragments())
@@ -1038,51 +1139,41 @@ namespace
 		{
 			if (!IsSystemActiveForRole(Fragment, Role)) continue;
 
-			const FFluxPrimeCrowdsAbilitySystem* AbilitySystem = Fragment.GetPtr<FFluxPrimeCrowdsAbilitySystem>();
-			if (AbilitySystem)
+			const FFluxPrimeBaseSystem* BaseSystem = Fragment.GetPtr<FFluxPrimeBaseSystem>();
+			if (!BaseSystem) continue;
+
+			FFluxPrimeSystemFacts Facts;
+			BaseSystem->GetConfigurationFacts(Facts);
+
+			if (Facts.ProvidedCapabilities.ContainsByPredicate([](const FFluxPrimeCapabilityFact& Cap)
+			{
+				return Cap.Capability == AbilityExecutorCapability;
+			}))
 			{
 				bHasAbilitySystem = true;
-				for (const FInstancedStruct& AbilityFragment : AbilitySystem->GetAbilityFragments())
-				{
-					FGameplayTag Tag;
-					if (const FFluxPrimeCrowdsMeleAbility* Mele = AbilityFragment.GetPtr<FFluxPrimeCrowdsMeleAbility>())
-					{
-						Tag = Mele->Identity;
-					}
-					else if (const FFluxPrimeCrowdsProjectileAbility* Projectile =
-						AbilityFragment.GetPtr<FFluxPrimeCrowdsProjectileAbility>())
-					{
-						Tag = Projectile->Identity;
-					}
-					else
-					{
-						continue;
-					}
-
-					if (!Tag.IsValid())
-					{
-						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Ability.EmptyFragmentIdentity"),
-							FString::Printf(TEXT("%s has an empty Identity tag."),
-								*AbilityFragment.GetScriptStruct()->GetName()),
-							Role, Context.SystemsConfiguration, TEXT("SystemFragments"),
-							TEXT("Assign the ability identity this executor handles."));
-						continue;
-					}
-
-					FragmentCounts.FindOrAdd(Tag) += 1;
-				}
 			}
 
-			const FFluxPrimeCrwodsAnimationNotifySystem* NotifySystem =
-				Fragment.GetPtr<FFluxPrimeCrwodsAnimationNotifySystem>();
-			if (!NotifySystem) continue;
-
-			for (const FInstancedStruct& NotifyFragment : NotifySystem->GetNotifyFragments())
+			if (Facts.RequiredCapabilities.ContainsByPredicate([](const FFluxPrimeCapabilityFact& Cap)
 			{
-				if (NotifyFragment.GetPtr<FFluxPrimeCrowdsNotifyAbility>())
+				return Cap.Capability == AbilityExecutorCapability;
+			}))
+			{
+				bHasNotifyAbilityHandler = true;
+			}
+
+			for (const FFluxPrimeTagFact& AbilityFact : Facts.AbilityTags)
+			{
+				if (!AbilityFact.Tag.IsValid())
 				{
-					bHasNotifyAbilityHandler = true;
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Ability.EmptyFragmentIdentity"),
+						FString::Printf(TEXT("%s has an empty Identity tag."), *AbilityFact.Owner),
+						Role, Context.SystemsConfiguration,
+						AbilityFact.Field.IsEmpty() ? TEXT("SystemFragments") : AbilityFact.Field,
+						TEXT("Assign the ability identity this executor handles."));
+					continue;
 				}
+
+				FragmentCounts.FindOrAdd(AbilityFact.Tag) += 1;
 			}
 		}
 
@@ -1098,28 +1189,36 @@ namespace
 
 		for (int32 Index = 0; Index < Context.EntityCatalog->ArchetypeEntityCatalog.Num(); ++Index)
 		{
-			const UFluxPrimeCrowdsIdentity* Identity = Cast<UFluxPrimeCrowdsIdentity>(
-				Context.EntityCatalog->ArchetypeEntityCatalog[Index].EntityIdentity);
-			if (!Identity || !Identity->AbilityIdentity.IsValid()) continue;
+			const UFluxPrimeBaseEntityConfiguration* Identity =
+				Context.EntityCatalog->ArchetypeEntityCatalog[Index].EntityIdentity;
+			if (!Identity) continue;
 
-			if (!bHasAbilitySystem)
-			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Ability.NoExecutor"),
-					FString::Printf(TEXT("Identity '%s' requests ability '%s' but no ability system runs on this role."),
-						*Identity->Identity.ToString(), *Identity->AbilityIdentity.ToString()),
-					Role, Identity, TEXT("AbilityIdentity"),
-					TEXT("Enable FFluxPrimeCrowdsAbilitySystem on this role."));
-				continue;
-			}
+			FFluxPrimeEntityFacts EntityFacts;
+			Identity->GetConfigurationFacts(EntityFacts);
 
-			const int32* Count = FragmentCounts.Find(Identity->AbilityIdentity);
-			if (!Count)
+			for (const FFluxPrimeTagFact& Requested : EntityFacts.RequestedAbilityTags)
 			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Ability.UnmatchedIdentity"),
-					FString::Printf(TEXT("Identity '%s' requests ability '%s' but no melee or projectile fragment handles it."),
-						*Identity->Identity.ToString(), *Identity->AbilityIdentity.ToString()),
-					Role, Identity, TEXT("AbilityIdentity"),
-					TEXT("Add a melee or projectile ability fragment with this identity."));
+				if (!Requested.Tag.IsValid()) continue;
+				const FString Field = Requested.Field.IsEmpty() ? TEXT("AbilityIdentity") : Requested.Field;
+
+				if (!bHasAbilitySystem)
+				{
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Ability.NoExecutor"),
+						FString::Printf(TEXT("Identity '%s' requests ability '%s' but no ability system runs on this role."),
+							*Identity->Identity.ToString(), *Requested.Tag.ToString()),
+						Role, Identity, Field,
+						TEXT("Enable an ability system on this role."));
+					continue;
+				}
+
+				if (!FragmentCounts.Find(Requested.Tag))
+				{
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Ability.UnmatchedIdentity"),
+						FString::Printf(TEXT("Identity '%s' requests ability '%s' but no ability fragment handles it."),
+							*Identity->Identity.ToString(), *Requested.Tag.ToString()),
+						Role, Identity, Field,
+						TEXT("Add an ability fragment with this identity."));
+				}
 			}
 		}
 
@@ -1128,7 +1227,7 @@ namespace
 			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Ability.NotifyWithoutSystem"),
 				TEXT("A notify handler requests abilities on this role but no ability system processes the request."),
 				Role, Context.SystemsConfiguration, TEXT("SystemFragments"),
-				TEXT("Enable FFluxPrimeCrowdsAbilitySystem on this role."));
+				TEXT("Enable an ability system on this role."));
 		}
 
 		(void)Registry;
@@ -1149,21 +1248,22 @@ namespace
 			const FInstancedStruct& Fragment = (*Systems)[Index];
 			if (!IsSystemActiveForRole(Fragment, Role)) continue;
 
-			if (Fragment.GetPtr<FFluxPrimeVisualInterpolationSystem>())
+			const FFluxPrimeBaseSystem* Base = Fragment.GetPtr<FFluxPrimeBaseSystem>();
+			if (!Base) continue;
+
+			switch (Base->GetOrderClass())
 			{
+			case EFluxPrimeOrderClass::Interpolation:
 				InterpolationIndices.Add(Index);
-			}
-			else if (Fragment.GetPtr<FFluxPrimeRenderSystem>())
-			{
+				break;
+			case EFluxPrimeOrderClass::Render:
 				RenderIndices.Add(Index);
-			}
-			else if (Fragment.GetPtr<FFluxPrimeMovementSystem>() ||
-				Fragment.GetPtr<FFluxPrimeGroundHeightSystem>() ||
-				Fragment.GetPtr<FFluxPrimeRaycastSystem>() ||
-				Fragment.GetPtr<FFluxPrimeCrowdsTargetSystem>() ||
-				Fragment.GetPtr<FFluxPrimeCrowdsSnapshotSystem>())
-			{
+				break;
+			case EFluxPrimeOrderClass::Prerequisite:
 				PrerequisiteIndices.Add(Index);
+				break;
+			default:
+				break;
 			}
 		}
 
@@ -1173,7 +1273,7 @@ namespace
 			{
 				if (Prerequisite < Interpolation) continue;
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.PrerequisiteAfterInterpolation"),
-					FString::Printf(TEXT("SystemFragments[%d] must run before FFluxPrimeVisualInterpolationSystem at index %d; ")
+					FString::Printf(TEXT("SystemFragments[%d] must run before interpolation at index %d; ")
 						TEXT("interpolation writes the simulation position buffer."),
 						Prerequisite, Interpolation),
 					Role, Context.SystemsConfiguration,
@@ -1185,7 +1285,7 @@ namespace
 			{
 				if (Render > Interpolation) continue;
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.RenderBeforeInterpolation"),
-					FString::Printf(TEXT("FFluxPrimeRenderSystem at index %d must run after FFluxPrimeVisualInterpolationSystem at index %d."),
+					FString::Printf(TEXT("Render system at index %d must run after interpolation at index %d."),
 						Render, Interpolation),
 					Role, Context.SystemsConfiguration,
 					FString::Printf(TEXT("SystemFragments[%d]"), Render),
@@ -1194,25 +1294,23 @@ namespace
 		}
 	}
 
-	void ValidateSnapshot(const FFluxPrimeResolvedProfile& Context, FFluxPrimeValidationReport& Report)
+	void ValidateSystems(const FFluxPrimeResolvedProfile& Context, const FFluxPrimeGlobalRegistry& Registry,
+		FFluxPrimeValidationReport& Report)
 	{
 		const TArray<FInstancedStruct>* Systems = GetSystemFragments(Context);
 		if (!Systems) return;
 
+		const FFluxPrimeConfigurationView View = MakeConfigurationView(Context, Context.EntityCatalog, &Registry,
+			ResolveManagerDomain(Context.ManagerConfiguration));
+
 		for (int32 Index = 0; Index < Systems->Num(); ++Index)
 		{
-			const FFluxPrimeCrowdsSnapshotSystem* Snapshot = (*Systems)[Index].GetPtr<FFluxPrimeCrowdsSnapshotSystem>();
-			if (!Snapshot) continue;
+			const FFluxPrimeBaseSystem* Base = (*Systems)[Index].GetPtr<FFluxPrimeBaseSystem>();
+			if (!Base) continue;
 
-			if (Snapshot->GetMaxBandwidthBuffer() < 1)
-			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Snapshot.ZeroBandwidth"),
-					FString::Printf(TEXT("SystemFragments[%d] has MaxBandwidthBuffer %d; the snapshot system writes a staging row before checking the batch limit."),
-						Index, Snapshot->GetMaxBandwidthBuffer()),
-					EFluxPrimeValidationRole::Any, Context.SystemsConfiguration,
-					FString::Printf(TEXT("SystemFragments[%d].MaxBandwidthBuffer"), Index),
-					TEXT("Set MaxBandwidthBuffer to at least 1."));
-			}
+			TArray<FFluxPrimeConfigDiagnostic> SystemDiagnostics;
+			Base->ValidateConfiguration(View, SystemDiagnostics);
+			AppendCapabilityDiagnostics(SystemDiagnostics, Report, FString::Printf(TEXT("SystemFragments[%d]"), Index));
 		}
 	}
 
@@ -1264,10 +1362,11 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::Validate(const FFluxPrim
 	Registry.Build(Context.EntityCatalog);
 
 	ValidateCatalog(Context, Context.EntityCatalog, Registry, Report);
+	ValidateDomains(Context, Context.EntityCatalog, Registry, Report);
 	ValidateState(Context, Context.EntityCatalog, Registry, Report);
 	ValidateVAT(Context, Context.EntityCatalog, Registry, Report);
 	ValidateDatastoreSchema(Context, Report);
-	ValidateSnapshot(Context, Report);
+	ValidateSystems(Context, Registry, Report);
 	ValidateDebug(Context, Report);
 
 	FFluxPrimeValidationReport Server = ValidateRole(Context, EFluxPrimeValidationRole::Server);
@@ -1304,7 +1403,7 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateRole(const FFlux
 	return Report;
 }
 
-FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateDraft(const UFluxPrimeCrowdsIdentity* Identity,
+FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateDraft(const UFluxPrimeBaseEntityConfiguration* Identity,
 	const TSet<FGameplayTag>& KnownStateTags)
 {
 	FFluxPrimeValidationReport Report;
@@ -1382,7 +1481,8 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateDraft(const UFlu
 			TEXT("Assign a mesh before registration."));
 	}
 
-	if (Identity->AnimationData.IsNull())
+	FFluxPrimeConfigReference AnimRef;
+	if (FindAnimationReference(Identity, AnimRef) && !AnimRef.Asset.IsValid())
 	{
 		Report.Add(EFluxPrimeDiagnosticSeverity::Warning, TEXT("Draft.VATMissing"),
 			TEXT("The draft has no VAT asset; registration requires one."),
@@ -1398,13 +1498,11 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateDraft(const UFlu
 			TEXT("Set Size between 1 and 32767."));
 	}
 
-	if (Identity->Health < 0 || Identity->Health > MaxPoolOrSize)
-	{
-		Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Draft.HealthRange"),
-			FString::Printf(TEXT("The draft health %d is outside 0..%d."), Identity->Health, MaxPoolOrSize),
-			EFluxPrimeValidationRole::Any, Identity, TEXT("Health"),
-			TEXT("Set Health between 1 and 32767."));
-	}
+	FFluxPrimeConfigurationView View;
+	View.Domain = Identity->GetDomainName();
+	TArray<FFluxPrimeConfigDiagnostic> DraftDiagnostics;
+	Identity->ValidateConfiguration(View, EFluxPrimeValidationPass::Draft, DraftDiagnostics);
+	AppendCapabilityDiagnostics(DraftDiagnostics, Report);
 
 	return Report;
 }
@@ -1450,13 +1548,24 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 			TEXT("Set a pool capacity between 1 and 32767."));
 	}
 
-	const UFluxPrimeCrowdsIdentity* Identity = Cast<UFluxPrimeCrowdsIdentity>(Entry.EntityIdentity);
-	if (!Identity)
+	const UFluxPrimeBaseEntityConfiguration* Identity = Entry.EntityIdentity;
+	const FName ManagerDomain = ResolveManagerDomain(Context.ManagerConfiguration);
+	const FFluxPrimeDomainDescriptor* ManagerDescriptor = !ManagerDomain.IsNone()
+		? FFluxPrimeStateMachineRegistry::Get().FindDomain(ManagerDomain)
+		: nullptr;
+	UClass* RequiredIdentityClass = (ManagerDescriptor && !ManagerDescriptor->bAcceptsNeutralIdentity &&
+		ManagerDescriptor->GetDefaultIdentityClass)
+		? ManagerDescriptor->GetDefaultIdentityClass()
+		: nullptr;
+
+	if (!Identity || (RequiredIdentityClass && !Identity->IsA(RequiredIdentityClass)))
 	{
 		Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.IdentityClass"),
-			TEXT("The candidate entry has no UFluxPrimeCrowdsIdentity."),
+			RequiredIdentityClass
+				? FString::Printf(TEXT("The candidate entry requires %s."), *RequiredIdentityClass->GetName())
+				: TEXT("The candidate entry has no entity identity."),
 			EFluxPrimeValidationRole::Any, Context.EntityCatalog, EntryPath(CatalogIndex) + TEXT(".EntityIdentity"),
-			TEXT("Select a crowds identity."));
+			TEXT("Select a compatible entity identity."));
 		return Report;
 	}
 
@@ -1471,8 +1580,8 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 	{
 		for (int32 Index = 0; Index < Catalog->ArchetypeEntityCatalog.Num(); ++Index)
 		{
-			const UFluxPrimeCrowdsIdentity* Existing =
-				Cast<UFluxPrimeCrowdsIdentity>(Catalog->ArchetypeEntityCatalog[Index].EntityIdentity);
+			const UFluxPrimeBaseEntityConfiguration* Existing =
+				Catalog->ArchetypeEntityCatalog[Index].EntityIdentity;
 			if (Existing && Existing->Identity == Identity->Identity)
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.IdentityNameDuplicate"),
@@ -1493,8 +1602,8 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 			TEXT("Assign a state identity."));
 	}
 
-	if (Identity->Mesh.IsNull() ||
-		Identity->Mesh.ToSoftObjectPath().ResolveObject() == nullptr && !FPackageName::DoesPackageExist(Identity->Mesh.ToSoftObjectPath().GetLongPackageName()))
+	UObject* ResolvedMesh = nullptr;
+	if (Identity->Mesh.IsNull() || !DoesSoftReferenceResolve(Identity->Mesh.ToSoftObjectPath(), ResolvedMesh))
 	{
 		Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.MeshUnresolved"),
 			TEXT("The candidate identity has no resolvable mesh."),
@@ -1502,14 +1611,17 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 			TEXT("Assign a static mesh."));
 	}
 
-	if (Identity->AnimationData.IsNull() ||
-		Identity->AnimationData.ToSoftObjectPath().ResolveObject() == nullptr &&
-		!FPackageName::DoesPackageExist(Identity->AnimationData.ToSoftObjectPath().GetLongPackageName()))
+	FFluxPrimeConfigReference AnimRef;
+	if (FindAnimationReference(Identity, AnimRef) && AnimRef.bRequiredForRegistration)
 	{
-		Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.VATUnresolved"),
-			TEXT("The candidate identity has no resolvable VAT asset."),
-			EFluxPrimeValidationRole::Any, Identity, TEXT("AnimationData"),
-			TEXT("Assign a VAT asset."));
+		UObject* ResolvedAnimation = nullptr;
+		if (!AnimRef.Asset.IsValid() || !DoesSoftReferenceResolve(AnimRef.Asset, ResolvedAnimation))
+		{
+			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.VATUnresolved"),
+				TEXT("The candidate identity has no resolvable VAT asset."),
+				EFluxPrimeValidationRole::Any, Identity, TEXT("AnimationData"),
+				TEXT("Assign a VAT asset."));
+		}
 	}
 
 	if (Identity->Size < 1 || Identity->Size > MaxPoolOrSize)
@@ -1520,13 +1632,18 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 			TEXT("Set Size between 1 and 32767."));
 	}
 
-	if (Identity->Health < 1 || Identity->Health > MaxPoolOrSize)
-	{
-		Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.HealthRange"),
-			FString::Printf(TEXT("Health %d is outside 1..%d."), Identity->Health, MaxPoolOrSize),
-			EFluxPrimeValidationRole::Any, Identity, TEXT("Health"),
-			TEXT("Set Health between 1 and 32767."));
-	}
+	FFluxPrimeCatalogCandidate Candidate;
+	Candidate.Identity = Identity;
+	Candidate.Ordinal = CatalogIndex;
+	Candidate.PoolCapacity = Entry.TotalEntityOnPool;
+	Candidate.SourceCatalog = FSoftObjectPath(Context.EntityCatalog);
+	Candidate.IdentityOwner = FSoftObjectPath(Identity);
+	Candidate.FieldPrefix = EntryPath(CatalogIndex);
+	const FFluxPrimeConfigurationView View = MakeConfigurationView(Context, Context.EntityCatalog, &Registry,
+		Identity->GetDomainName(), EFluxPrimeConfigRole::Any, &Candidate);
+	TArray<FFluxPrimeConfigDiagnostic> EntityDiagnostics;
+	Identity->ValidateConfiguration(View, EFluxPrimeValidationPass::CatalogEntry, EntityDiagnostics);
+	AppendCapabilityDiagnostics(EntityDiagnostics, Report);
 
 	if (Identity->StateIdentity)
 	{

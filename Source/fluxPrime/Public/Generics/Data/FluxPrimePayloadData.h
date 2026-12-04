@@ -6,7 +6,7 @@
 #include "FluxPrimePayloadData.generated.h"
 
 USTRUCT()
-struct FFluxPrimeCrowdsSnapshotData
+struct FLUXPRIME_API FFluxPrimeCrowdsSnapshotData
 {
 	GENERATED_BODY()
 	
@@ -27,7 +27,7 @@ struct FFluxPrimeCrowdsSnapshotData
 };
 
 USTRUCT()
-struct FFluxPrimeCrowdsSnapshotDataPayload
+struct FLUXPRIME_API FFluxPrimeCrowdsSnapshotDataPayload
 {
 	GENERATED_BODY()
 	
@@ -36,7 +36,7 @@ struct FFluxPrimeCrowdsSnapshotDataPayload
 };
 
 USTRUCT()
-struct FFluxPrimeCrowdsSnapshotActiveEntityPayload
+struct FLUXPRIME_API FFluxPrimeCrowdsSnapshotActiveEntityPayload
 {
 	GENERATED_BODY()
 	
@@ -45,7 +45,7 @@ struct FFluxPrimeCrowdsSnapshotActiveEntityPayload
 };
 
 USTRUCT()
-struct FFluxPrimeCrowdsKillDataPayload
+struct FLUXPRIME_API FFluxPrimeCrowdsKillDataPayload
 {
 	GENERATED_BODY()
 	

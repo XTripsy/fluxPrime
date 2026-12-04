@@ -9,7 +9,7 @@
 #include "FluxPrimeSpatialGridSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeSpatialGridDataConfig
+struct FLUXPRIME_API FFluxPrimeSpatialGridDataConfig
 {
     GENERATED_BODY()
 	
@@ -21,7 +21,7 @@ struct FFluxPrimeSpatialGridDataConfig
 };
 
 USTRUCT(BlueprintType)
-struct FSpatialGridSystemDataTagConfig
+struct FLUXPRIME_API FSpatialGridSystemDataTagConfig
 {
     GENERATED_BODY()
     
@@ -39,7 +39,7 @@ struct FSpatialGridSystemDataTagConfig
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeSpatialGridSystem
+struct FLUXPRIME_API FFluxPrimeSpatialGridSystem
 {
     GENERATED_BODY()
     

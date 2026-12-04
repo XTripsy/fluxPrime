@@ -1,6 +1,5 @@
 #include "Workbench/FluxPrimeStateGraphModel.h"
 
-#include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateTransition.h"
 #include "Framework/Data/FluxPrimeStateData.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"

@@ -4,7 +4,7 @@
 #include "FluxPrimeWrapperFloat.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeWrapperFloat
+struct FLUXPRIME_API FFluxPrimeWrapperFloat
 {
 	GENERATED_BODY()
 	

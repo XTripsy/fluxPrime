@@ -4,7 +4,7 @@
 #include "FluxPrimeSpatialGridData.generated.h"
 
 USTRUCT()
-struct FFluxPrimeGridMemberData
+struct FLUXPRIME_API FFluxPrimeGridMemberData
 {
 	GENERATED_BODY()
 	

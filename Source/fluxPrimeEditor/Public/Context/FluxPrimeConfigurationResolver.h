@@ -11,7 +11,7 @@ class UFluxPrimeEntityCatalogConfiguration;
 class UFluxPrimeDebugConfiguration;
 class UFluxPrimeDataStoreConfiguration;
 class UFluxPrimeSystemsConfiguration;
-class UFluxPrimeCrowdsManager;
+class UFluxPrimeBaseManager;
 struct FFluxPrimeAuthoringProfile;
 
 /**
@@ -81,7 +81,7 @@ public:
 	static FFluxPrimeResolvedProfile ResolveObjects(UFluxPrimeModuleConfiguration* Manager,
 		UFluxPrimeEntityCatalogConfiguration* Catalog, UFluxPrimeDebugConfiguration* Debug = nullptr,
 		FName ProfileName = NAME_None);
-	static FFluxPrimeResolvedProfile ResolveFromManager(const UFluxPrimeCrowdsManager& Manager,
+	static FFluxPrimeResolvedProfile ResolveFromManager(const UFluxPrimeBaseManager& Manager,
 		FName ProfileName = NAME_None);
 
 	/** Locates the data, systems, and spawner fragments and validates their order. */

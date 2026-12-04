@@ -8,7 +8,7 @@
 #include "FluxPrimeDataStoreConfiguration.generated.h"
 
 USTRUCT()
-struct FFluxPrimeDataConfigEditor 
+struct FLUXPRIME_API FFluxPrimeDataConfigEditor 
 {
 	GENERATED_BODY()
     
@@ -23,7 +23,7 @@ struct FFluxPrimeDataConfigEditor
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeDataConfig
+struct FLUXPRIME_API FFluxPrimeDataConfig
 {
 	GENERATED_BODY()
 	

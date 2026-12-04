@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
@@ -9,7 +9,7 @@
 #include "FluxPrimeHealthSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FHealthSystemDataTagConfig
+struct FLUXPRIME_API FHealthSystemDataTagConfig
 {
 	GENERATED_BODY()
 	
@@ -31,7 +31,7 @@ struct FHealthSystemDataTagConfig
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeHealthSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeHealthSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	

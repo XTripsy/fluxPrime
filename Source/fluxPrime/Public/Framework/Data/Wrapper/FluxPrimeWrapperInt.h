@@ -4,7 +4,7 @@
 #include "FluxPrimeWrapperInt.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeWrapperInt8
+struct FLUXPRIME_API FFluxPrimeWrapperInt8
 {
 	GENERATED_BODY()
 	
@@ -12,7 +12,7 @@ struct FFluxPrimeWrapperInt8
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeWrapperInt16
+struct FLUXPRIME_API FFluxPrimeWrapperInt16
 {
 	GENERATED_BODY()
 	
@@ -20,7 +20,7 @@ struct FFluxPrimeWrapperInt16
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeWrapperInt32
+struct FLUXPRIME_API FFluxPrimeWrapperInt32
 {
 	GENERATED_BODY()
 	
@@ -28,7 +28,7 @@ struct FFluxPrimeWrapperInt32
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeWrapperUint8
+struct FLUXPRIME_API FFluxPrimeWrapperUint8
 {
 	GENERATED_BODY()
 	
@@ -36,7 +36,7 @@ struct FFluxPrimeWrapperUint8
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeWrapperUint16
+struct FLUXPRIME_API FFluxPrimeWrapperUint16
 {
 	GENERATED_BODY()
 	
@@ -44,7 +44,7 @@ struct FFluxPrimeWrapperUint16
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeWrapperUint32
+struct FLUXPRIME_API FFluxPrimeWrapperUint32
 {
 	GENERATED_BODY()
 	

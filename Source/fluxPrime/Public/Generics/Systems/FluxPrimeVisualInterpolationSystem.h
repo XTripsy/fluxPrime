@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
@@ -7,7 +7,7 @@
 #include "FluxPrimeVisualInterpolationSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FVisualInterpolationSystemDataTagConfig
+struct FLUXPRIME_API FVisualInterpolationSystemDataTagConfig
 {
 	GENERATED_BODY()
 
@@ -29,11 +29,13 @@ struct FVisualInterpolationSystemDataTagConfig
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeVisualInterpolationSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeVisualInterpolationSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	
 public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Interpolation; }
+
 	UPROPERTY(EditAnywhere)
 	FVisualInterpolationSystemDataTagConfig DataTagConfig;
 

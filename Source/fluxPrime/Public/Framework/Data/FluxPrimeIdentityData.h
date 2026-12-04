@@ -6,7 +6,7 @@
 #include "FluxPrimeIdentityData.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeArchetypeEntityCatalog
+struct FLUXPRIME_API FFluxPrimeArchetypeEntityCatalog
 {
 	GENERATED_BODY()
 	
@@ -21,7 +21,7 @@ struct FFluxPrimeArchetypeEntityCatalog
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeEntityLookup
+struct FLUXPRIME_API FFluxPrimeEntityLookup
 {
 	GENERATED_BODY()
 	

@@ -8,7 +8,7 @@
 using FAbilityExecute = void(*)(FInstancedStruct&, FVector, FRotator, float);
 
 USTRUCT()
-struct FAbilityExecutor
+struct FLUXPRIME_API FAbilityExecutor
 {
 	GENERATED_BODY()
 	
@@ -17,7 +17,7 @@ struct FAbilityExecutor
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeBaseAbilitySystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeBaseAbilitySystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	

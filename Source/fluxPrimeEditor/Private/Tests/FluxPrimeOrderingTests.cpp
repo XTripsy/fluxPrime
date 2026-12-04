@@ -4,11 +4,6 @@
 
 #include "Workbench/FluxPrimeOrderingService.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
-#include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
-#include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateTransition.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsAbilityTransition.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDeadTransition.h"
 #include "Editor.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
@@ -54,7 +49,7 @@ namespace
 	}
 
 	/** Sets the protected transition array through reflection, matching the runtime layout. */
-	void SetTransitions(FFluxPrimeCrowdsStateTransition& Transition, const TArray<FInstancedStruct>& Fragments)
+	void SetTransitions(FFluxPrimeBaseStateTransition& Transition, const TArray<FInstancedStruct>& Fragments)
 	{
 		FArrayProperty* Property = FindFProperty<FArrayProperty>(
 			FFluxPrimeBaseStateTransition::StaticStruct(), TEXT("TransitionFragments"));
@@ -207,7 +202,7 @@ bool FFluxPrimeCatalogReorderTest::RunTest(const FString& Parameters)
 	FOrderingFixture Fixture;
 	for (const TCHAR* Name : {TEXT("A"), TEXT("B"), TEXT("C")})
 	{
-		UFluxPrimeCrowdsIdentity* Identity = NewObject<UFluxPrimeCrowdsIdentity>(Fixture.Base.Package);
+		UFluxPrimeEditorTestIdentity* Identity = NewObject<UFluxPrimeEditorTestIdentity>(Fixture.Base.Package);
 		Identity->Identity = FName(Name);
 		FFluxPrimeArchetypeEntityCatalog Entry;
 		Entry.EntityIdentity = Identity;
@@ -241,7 +236,7 @@ bool FFluxPrimeCatalogStaleTest::RunTest(const FString& Parameters)
 	FOrderingFixture Fixture;
 	for (const TCHAR* Name : {TEXT("A"), TEXT("B"), TEXT("C")})
 	{
-		UFluxPrimeCrowdsIdentity* Identity = NewObject<UFluxPrimeCrowdsIdentity>(Fixture.Base.Package);
+		UFluxPrimeEditorTestIdentity* Identity = NewObject<UFluxPrimeEditorTestIdentity>(Fixture.Base.Package);
 		Identity->Identity = FName(Name);
 		FFluxPrimeArchetypeEntityCatalog Entry;
 		Entry.EntityIdentity = Identity;
@@ -266,16 +261,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeTransitionMoveTest, "FluxPrime.Editor
 
 bool FFluxPrimeTransitionMoveTest::RunTest(const FString& Parameters)
 {
+	FluxPrimeEditorTest::FScopedEditorTestDomain DomainScope;
 	UFluxPrimeStateConfiguration* State = NewObject<UFluxPrimeStateConfiguration>(GetTransientPackage());
 	FFluxPrimeStateDataEditor Entry;
 	Entry.IdentityState = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Walk"));
-	Entry.Transition = FInstancedStruct::Make<FFluxPrimeCrowdsStateTransition>();
+	Entry.Transition = FInstancedStruct::Make<FFluxPrimeEditorTestTransitionWrapper>();
 	State->StateData.Add(Entry);
 
-	FFluxPrimeCrowdsStateTransition& Transition = State->StateData[0].Transition.GetMutable<FFluxPrimeCrowdsStateTransition>();
+	FFluxPrimeBaseStateTransition& Transition = State->StateData[0].Transition.GetMutable<FFluxPrimeBaseStateTransition>();
 	TArray<FInstancedStruct> Fragments;
-	Fragments.Add(FInstancedStruct::Make<FFluxPrimeCrowdsDeadTransition>());
-	Fragments.Add(FInstancedStruct::Make<FFluxPrimeCrowdsDeadTransition>());
+	Fragments.Add(FInstancedStruct::Make<FFluxPrimeEditorTestTransitionA>());
+	Fragments.Add(FInstancedStruct::Make<FFluxPrimeEditorTestTransitionA>());
 	SetTransitions(Transition, Fragments);
 	TestEqual(TEXT("Fixture has two transitions"), Transition.GetTransitionFragments().Num(), 2);
 
@@ -287,20 +283,20 @@ bool FFluxPrimeTransitionMoveTest::RunTest(const FString& Parameters)
 		FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Dead")));
 	TestFalse(TEXT("Out-of-range move is rejected"), FFluxPrimeOrderingService::MoveTransition(State, 0, 0, -1, Error));
 	TestTrue(TEXT("Transition move is undoable"), GEditor && GEditor->UndoTransaction());
-	const auto& Restored = State->StateData[0].Transition.Get<FFluxPrimeCrowdsStateTransition>().GetTransitionFragments();
+	const auto& Restored = State->StateData[0].Transition.Get<FFluxPrimeBaseStateTransition>().GetTransitionFragments();
 	TestEqual(TEXT("Undo restores first transition"), Restored[0].ToStateTag,
 		FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Dead")));
 	TestEqual(TEXT("Undo restores second transition"), Restored[1].ToStateTag,
 		FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Walk")));
 
-	FFluxPrimeCrowdsStateTransition& AbilityTransition = State->StateData[0].Transition.GetMutable<FFluxPrimeCrowdsStateTransition>();
-	TArray<FInstancedStruct> AbilityFragments;
-	AbilityFragments.Add(FInstancedStruct::Make<FFluxPrimeCrowdsDeadTransition>());
-	AbilityFragments.Add(FInstancedStruct::Make<FFluxPrimeCrowdsAbilityTransition>());
-	SetTransitions(AbilityTransition, AbilityFragments);
-	TestFalse(TEXT("Ability transition is rejected"),
+	FFluxPrimeBaseStateTransition& BlockedTransition = State->StateData[0].Transition.GetMutable<FFluxPrimeBaseStateTransition>();
+	TArray<FInstancedStruct> BlockedFragments;
+	BlockedFragments.Add(FInstancedStruct::Make<FFluxPrimeEditorTestTransitionA>());
+	BlockedFragments.Add(FInstancedStruct::Make<FFluxPrimeEditorTestBlockedTransition>());
+	SetTransitions(BlockedTransition, BlockedFragments);
+	TestFalse(TEXT("Blocked transition is rejected"),
 		FFluxPrimeOrderingService::MoveTransition(State, 0, 0, 1, Error));
-	TestFalse(TEXT("Ability rejection explains the reason"), Error.IsEmpty());
+	TestFalse(TEXT("Blocked rejection explains the reason"), Error.IsEmpty());
 	return true;
 }
 
@@ -351,7 +347,7 @@ bool FFluxPrimeCatalogRevalidateTest::RunTest(const FString& Parameters)
 	FOrderingFixture Fixture;
 	for (const TCHAR* Name : {TEXT("A"), TEXT("B"), TEXT("B")})
 	{
-		auto* Identity = NewObject<UFluxPrimeCrowdsIdentity>(Fixture.Base.Package);
+		auto* Identity = NewObject<UFluxPrimeEditorTestIdentity>(Fixture.Base.Package);
 		Identity->Identity = FName(Name);
 		FFluxPrimeArchetypeEntityCatalog Entry{};
 		Entry.EntityIdentity = Identity;

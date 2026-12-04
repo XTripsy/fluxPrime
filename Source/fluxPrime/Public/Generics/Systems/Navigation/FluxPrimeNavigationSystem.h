@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Algo/Sort.h"
@@ -13,7 +13,7 @@
 #include "FluxPrimeNavigationSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FNavigationSystemDataTagConfig
+struct FLUXPRIME_API FNavigationSystemDataTagConfig
 {
 	GENERATED_BODY()
 
@@ -87,7 +87,7 @@ struct FNavigationSystemDataTagConfig
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeNavigationSystemsContext
+struct FLUXPRIME_API FFluxPrimeNavigationSystemsContext
 {
 	GENERATED_BODY()
 	
@@ -181,7 +181,7 @@ inline int32 SelectHighestPriorityEntries(FFluxPrimeNavigationQueueEntry* entrie
 }
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeNavigationSystem : public FFluxPrimeBaseNavigationSystem
+struct FLUXPRIME_API FFluxPrimeNavigationSystem : public FFluxPrimeBaseNavigationSystem
 {
 	GENERATED_BODY()
 	

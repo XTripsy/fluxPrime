@@ -4,7 +4,7 @@
 #include "FluxPrimeAbilityData.generated.h"
 
 USTRUCT()
-struct FAbilityFragment
+struct FLUXPRIME_API FAbilityFragment
 {
 	GENERATED_BODY()
 	

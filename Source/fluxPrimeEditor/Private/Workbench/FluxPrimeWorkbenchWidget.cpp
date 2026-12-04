@@ -3,7 +3,6 @@
 #include "Details/FluxPrimeDataConfigCustomization.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
 #include "DragAndDrop/AssetDragDropOp.h"
 #include "Editor.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -474,7 +473,8 @@ namespace FluxPrimeWorkbench
 		}
 		if (Session->ActiveSelectedIdentity.IsValid())
 		{
-			GraphPanel->SetIdentity(Session->ActiveSelectedIdentity->StateIdentity.Get(), FName(TEXT("Crowds")));
+			GraphPanel->SetIdentity(Session->ActiveSelectedIdentity->StateIdentity.Get(),
+				Session->ActiveSelectedIdentity->GetDomainName());
 		}
 		return GraphPanel.ToSharedRef();
 	}
@@ -723,15 +723,27 @@ namespace FluxPrimeWorkbench
 		Details->SetObject(Identity);
 
 		UFluxPrimeAnimationData* Animation = nullptr;
-		if (const auto* Crowds = Cast<UFluxPrimeCrowdsIdentity>(Identity))
+		if (Identity)
 		{
-			Animation = Crowds->AnimationData.LoadSynchronous();
+			TArray<FFluxPrimeConfigReference> References;
+			Identity->GetConfigurationReferences(References);
+			for (const FFluxPrimeConfigReference& Ref : References)
+			{
+				if ((Ref.Slot == FName(TEXT("Animation")) ||
+					Ref.ExpectedClass == FSoftClassPath(UFluxPrimeAnimationData::StaticClass())) &&
+					Ref.Asset.IsValid())
+				{
+					Animation = Cast<UFluxPrimeAnimationData>(Ref.Asset.TryLoad());
+					break;
+				}
+			}
 		}
 		VATDetails->SetObject(Animation);
 
 		if (GraphPanel.IsValid())
 		{
-			GraphPanel->SetIdentity(Identity ? Identity->StateIdentity.Get() : nullptr, FName(TEXT("Crowds")));
+			GraphPanel->SetIdentity(Identity ? Identity->StateIdentity.Get() : nullptr,
+				Identity ? Identity->GetDomainName() : NAME_None);
 		}
 	}
 

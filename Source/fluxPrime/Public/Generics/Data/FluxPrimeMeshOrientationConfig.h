@@ -1,10 +1,10 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "FluxPrimeMeshOrientationConfig.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeMeshOrientationConfig
+struct FLUXPRIME_API FFluxPrimeMeshOrientationConfig
 {
 	GENERATED_BODY()
 

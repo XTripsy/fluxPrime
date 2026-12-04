@@ -2,8 +2,8 @@
 
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
-#include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
 #include "Framework/Core/FluxPrimeBaseDataModule.h"
+#include "Framework/Core/FluxPrimeBaseModule.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
@@ -35,9 +35,12 @@ UFluxPrimeSystemsConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveSyst
 	const UFluxPrimeSystemsConfiguration* Result = nullptr;
 	for (const FInstancedStruct& Fragment : Manager->ModuleFragments)
 	{
-		if (const auto* Module = Fragment.GetPtr<FFluxPrimeCrowdsSystemsModule>())
+		if (const auto* Module = Fragment.GetPtr<FFluxPrimeBaseModule>())
 		{
-			Result = Module->GetSystemsConfiguration();
+			if (const UFluxPrimeSystemsConfiguration* Systems = Module->GetSystemsConfiguration())
+			{
+				Result = Systems;
+			}
 		}
 	}
 	return const_cast<UFluxPrimeSystemsConfiguration*>(Result);

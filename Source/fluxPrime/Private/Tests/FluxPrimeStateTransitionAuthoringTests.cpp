@@ -2,8 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDeadTransition.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsDistanceTransition.h"
+#include "FluxPrimeStateMachineTestTypes.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeTransitionFragmentAddTest,
 	"FluxPrime.StateMachine.Authoring.AddTransitionFragment",
@@ -54,19 +53,19 @@ bool FFluxPrimeTransitionFragmentRetypeTest::RunTest(const FString& Parameters)
 	Transition.AddTransitionFragment();
 
 	TestTrue(TEXT("Retype to a registered condition succeeds"),
-		Transition.SetTransitionFragmentType(0, FFluxPrimeCrowdsDistanceTransition::StaticStruct()));
-	TestTrue(TEXT("Fragment holds the distance condition"),
+		Transition.SetTransitionFragmentType(0, FFluxPrimeRegistryTestTransition::StaticStruct()));
+	TestTrue(TEXT("Fragment holds the first condition"),
 		Transition.GetTransitionFragments()[0].TransitionFragment.GetScriptStruct() ==
-			FFluxPrimeCrowdsDistanceTransition::StaticStruct());
+			FFluxPrimeRegistryTestTransition::StaticStruct());
 
 	TestTrue(TEXT("Retype to a second condition succeeds"),
-		Transition.SetTransitionFragmentType(0, FFluxPrimeCrowdsDeadTransition::StaticStruct()));
-	TestTrue(TEXT("Fragment holds the dead condition"),
+		Transition.SetTransitionFragmentType(0, FFluxPrimeRegistryTestTransitionB::StaticStruct()));
+	TestTrue(TEXT("Fragment holds the second condition"),
 		Transition.GetTransitionFragments()[0].TransitionFragment.GetScriptStruct() ==
-			FFluxPrimeCrowdsDeadTransition::StaticStruct());
+			FFluxPrimeRegistryTestTransitionB::StaticStruct());
 
 	TestFalse(TEXT("Out-of-range retype is rejected"),
-		Transition.SetTransitionFragmentType(3, FFluxPrimeCrowdsDeadTransition::StaticStruct()));
+		Transition.SetTransitionFragmentType(3, FFluxPrimeRegistryTestTransitionB::StaticStruct()));
 	TestFalse(TEXT("Null type is rejected"), Transition.SetTransitionFragmentType(0, nullptr));
 	return true;
 }

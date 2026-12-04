@@ -25,11 +25,14 @@ public class fluxPrime : ModuleRules
 		// Keep this list limited to modules whose types appear in Public/ headers:
 		// GameplayTagContainer.h, NavigationSystem.h, NavMesh/RecastNavMesh.h,
 		// AnimToTextureDataAsset.h, StructUtils/InstancedStruct.h, Niagara headers,
-		// and FUniqueNetIdRepl (defined in Engine, implemented by CoreOnline).
+		// Engine/DataAsset.h, SoftObjectPath.h, and FUniqueNetIdRepl (defined in
+		// Engine, implemented by CoreOnline).
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"Core", 
+				"Core",
+				"CoreUObject",
+				"Engine",
 				"GameplayTags",
 				"NavigationSystem",
 				"Navmesh",
@@ -44,8 +47,6 @@ public class fluxPrime : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"CoreUObject",
-				"Engine"
 			}
 			);
 		

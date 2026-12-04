@@ -1,13 +1,14 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
+#include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "FluxPrimeBaseSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	
@@ -40,4 +41,23 @@ protected:
 	
 public:
 	virtual ~FFluxPrimeBaseSystem() = default;
+
+	/** Ordering class used by generic orchestration instead of concrete type ranks. */
+	virtual EFluxPrimeOrderClass GetOrderClass() const { return EFluxPrimeOrderClass::Neutral; }
+
+	/** Nested data consumers; no editor casts, field paths only. */
+	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const
+	{
+	}
+
+	/** Notify/ability/capability facts exposed to generic orchestration. */
+	virtual void GetConfigurationFacts(FFluxPrimeSystemFacts& Out) const
+	{
+	}
+
+	/** Domain-specific invariants such as snapshot bandwidth or notify restrictions. */
+	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
+		TArray<FFluxPrimeConfigDiagnostic>& Out) const
+	{
+	}
 };

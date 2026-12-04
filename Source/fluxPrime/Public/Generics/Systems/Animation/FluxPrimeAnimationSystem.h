@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
@@ -16,7 +16,7 @@
 #include "FluxPrimeAnimationSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FAnimationSystemDataTagConfig
+struct FLUXPRIME_API FAnimationSystemDataTagConfig
 {
 	GENERATED_BODY()
 
@@ -58,7 +58,7 @@ struct FAnimationSystemDataTagConfig
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeAnimationSystemsContext
+struct FLUXPRIME_API FFluxPrimeAnimationSystemsContext
 {
 	GENERATED_BODY()
 	
@@ -78,7 +78,7 @@ struct FFluxPrimeAnimationSystemsContext
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeAnimationSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeAnimationSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	

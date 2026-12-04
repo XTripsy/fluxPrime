@@ -3,9 +3,12 @@
 #include "CoreMinimal.h"
 #include "StructUtils/InstancedStruct.h"
 #include "fluxPrime.h"
+#include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "FluxPrimeBaseModule.generated.h"
+
+class UFluxPrimeSystemsConfiguration;
 
 using FSystemExecute = void(*)(FInstancedStruct&, const float, TArray<FFluxPrimeArchetypeDataStore>&);
 
@@ -16,12 +19,30 @@ struct FSystemExecutor
 };
 
 USTRUCT()
-struct FFluxPrimeBaseModule
+struct FLUXPRIME_API FFluxPrimeBaseModule
 {
 	GENERATED_BODY()
 	
 public:
 	virtual ~FFluxPrimeBaseModule() = default;
+
+	/** NAME_None means the module is domain-neutral. */
+	virtual FName GetDomainName() const { return NAME_None; }
+
+	/** Datastore schema for Data modules; nullptr for every other role. */
+	virtual const UFluxPrimeDataStoreConfiguration* GetDataStoreIdentity() const { return nullptr; }
+
+	/** Generic orchestration role. Concrete modules declare Data/Systems/Spawner. */
+	virtual EFluxPrimeModuleRole GetModuleRole() const { return EFluxPrimeModuleRole::Other; }
+
+	/** Systems module override; nullptr by default. */
+	virtual const UFluxPrimeSystemsConfiguration* GetSystemsConfiguration() const { return nullptr; }
+
+	/** Module invariants validated by the neutral orchestration layer. */
+	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
+		TArray<FFluxPrimeConfigDiagnostic>& Out) const
+	{
+	}
 
 	bool IsAllDataValid = true;
 

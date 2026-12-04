@@ -1,14 +1,13 @@
 #include "Workbench/FluxPrimeOrderingService.h"
 
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
-#include "Domains/Crowds/Modules/FluxPrimeCrowdsSystemsModule.h"
-#include "Domains/Crowds/Systems/State/FluxPrimeCrowdsStateTransition.h"
-#include "Domains/Crowds/Systems/State/TransitionLogics/FluxPrimeCrowdsAbilityTransition.h"
 #include "Editor.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
+#include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
+#include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Algo/StableSort.h"
 #include "HAL/FileManager.h"
 #include "Misc/PackageName.h"
@@ -151,13 +150,15 @@ FFluxPrimeOrderPreview FFluxPrimeOrderingService::PreviewSystemOrder(const FFlux
 	auto Key = [&Systems](int32 Index)
 	{
 		const FInstancedStruct& Fragment = Systems[Index];
-		if (!Fragment.GetPtr<FFluxPrimeBaseSystem>()) return 4;
-		if (Fragment.GetPtr<FFluxPrimeMovementSystem>() || Fragment.GetPtr<FFluxPrimeGroundHeightSystem>() ||
-			Fragment.GetPtr<FFluxPrimeRaycastSystem>() || Fragment.GetPtr<FFluxPrimeCrowdsTargetSystem>() ||
-			Fragment.GetPtr<FFluxPrimeCrowdsSnapshotSystem>()) return 0;
-		if (Fragment.GetPtr<FFluxPrimeVisualInterpolationSystem>()) return 2;
-		if (Fragment.GetPtr<FFluxPrimeRenderSystem>()) return 3;
-		return 1;
+		const FFluxPrimeBaseSystem* Base = Fragment.GetPtr<FFluxPrimeBaseSystem>();
+		if (!Base) return 4;
+		switch (Base->GetOrderClass())
+		{
+		case EFluxPrimeOrderClass::Prerequisite: return 0;
+		case EFluxPrimeOrderClass::Interpolation: return 2;
+		case EFluxPrimeOrderClass::Render: return 3;
+		default: return 1;
+		}
 	};
 	Algo::StableSortBy(Indices, [&Key](const int32 Index) { return Key(Index); });
 
@@ -347,10 +348,10 @@ bool FFluxPrimeOrderingService::MoveTransition(UFluxPrimeStateConfiguration* Sta
 	}
 
 	FFluxPrimeStateDataEditor& StateData = StateIdentity->StateData[StateIndex];
-	FFluxPrimeCrowdsStateTransition* Transition = StateData.Transition.GetMutablePtr<FFluxPrimeCrowdsStateTransition>();
+	FFluxPrimeBaseStateTransition* Transition = StateData.Transition.GetMutablePtr<FFluxPrimeBaseStateTransition>();
 	if (!Transition)
 	{
-		OutError = TEXT("This state entry does not use FFluxPrimeCrowdsStateTransition.");
+		OutError = TEXT("This state entry does not use a registered transition wrapper.");
 		return false;
 	}
 	const TArray<FFluxPrimeTransitionFragment>& Fragments = Transition->GetTransitionFragments();
@@ -359,11 +360,22 @@ bool FFluxPrimeOrderingService::MoveTransition(UFluxPrimeStateConfiguration* Sta
 		OutError = TEXT("There is no transition to move in that direction.");
 		return false;
 	}
-	if (Fragments[TransitionIndex].TransitionFragment.GetPtr<FFluxPrimeCrowdsAbilityTransition>() ||
-		Fragments[TransitionIndex + Offset].TransitionFragment.GetPtr<FFluxPrimeCrowdsAbilityTransition>())
+
+	// Domain policy decides whether these fragments may move at all.
+	const FFluxPrimeStateMachineRegistry& Registry = FFluxPrimeStateMachineRegistry::Get();
+	const FFluxPrimeRegisteredTransitionWrapperType* Registration =
+		Registry.FindTransitionWrapper(StateData.Transition.GetScriptStruct());
+	const FFluxPrimeDomainDescriptor* Descriptor = Registration
+		? Registry.FindDomain(Registration->DomainName)
+		: nullptr;
+	if (Descriptor && Descriptor->CanMoveTransition)
 	{
-		OutError = TEXT("FFluxPrimeCrowdsAbilityTransition is not registered by Crowds; remove it before reordering.");
-		return false;
+		FString DomainError;
+		if (!Descriptor->CanMoveTransition(*Transition, TransitionIndex, Offset, DomainError))
+		{
+			OutError = DomainError;
+			return false;
+		}
 	}
 	if (!IsWritableTarget(StateIdentity, OutError)) return false;
 

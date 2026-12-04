@@ -1,10 +1,10 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "FluxPrimeDebugData.generated.h"
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeDebugLimits
+struct FLUXPRIME_API FFluxPrimeDebugLimits
 {
 	GENERATED_BODY()
 

@@ -7,7 +7,7 @@
 #include "DataValidationModule.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
-#include "Domains/Crowds/Data/FluxPrimeCrowdsIdentity.h"
+#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "FluxPrimeEditor.h"
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
@@ -27,7 +27,7 @@ namespace
 			Asset->IsA<UFluxPrimeSystemsConfiguration>() ||
 			Asset->IsA<UFluxPrimeStateConfiguration>() ||
 			Asset->IsA<UFluxPrimeAnimationData>() ||
-			Asset->IsA<UFluxPrimeCrowdsIdentity>() ||
+			Asset->IsA<UFluxPrimeBaseEntityConfiguration>() ||
 			Asset->IsA<UFluxPrimeDebugConfiguration>());
 	}
 
@@ -46,12 +46,17 @@ namespace
 		const FSoftObjectPath AssetPath(Asset);
 		for (const FFluxPrimeArchetypeEntityCatalog& Entry : Context.EntityCatalog->ArchetypeEntityCatalog)
 		{
-			if (Asset == Entry.EntityIdentity) return true;
-
-			const UFluxPrimeCrowdsIdentity* Identity = Cast<UFluxPrimeCrowdsIdentity>(Entry.EntityIdentity);
+			const UFluxPrimeBaseEntityConfiguration* Identity = Entry.EntityIdentity;
 			if (!Identity) continue;
+			if (Asset == Identity) return true;
 			if (Asset == Identity->StateIdentity) return true;
-			if (!Identity->AnimationData.IsNull() && Identity->AnimationData.ToSoftObjectPath() == AssetPath) return true;
+
+			TArray<FFluxPrimeConfigReference> References;
+			Identity->GetConfigurationReferences(References);
+			for (const FFluxPrimeConfigReference& Ref : References)
+			{
+				if (Ref.Asset.IsValid() && Ref.Asset == AssetPath) return true;
+			}
 		}
 
 		return false;

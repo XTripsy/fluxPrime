@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
@@ -8,7 +8,7 @@
 #include "FluxPrimeRenderSystem.generated.h"
 
 USTRUCT(BlueprintType)
-struct FRenderSystemDataTagConfig
+struct FLUXPRIME_API FRenderSystemDataTagConfig
 {
 	GENERATED_BODY()
 	
@@ -30,7 +30,7 @@ struct FRenderSystemDataTagConfig
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeRenderSystemsContext
+struct FLUXPRIME_API FFluxPrimeRenderSystemsContext
 {
 	GENERATED_BODY()
 
@@ -40,9 +40,12 @@ struct FFluxPrimeRenderSystemsContext
 };
 
 USTRUCT(BlueprintType)
-struct FFluxPrimeRenderSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIME_API FFluxPrimeRenderSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
+
+public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Render; }
 
 private:
 	TArray<TArray<FTransform>> TransformsPerComponent;

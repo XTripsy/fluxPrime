@@ -9,7 +9,7 @@
 #include "FluxPrimeValidationService.generated.h"
 
 class UFluxPrimeAnimationData;
-class UFluxPrimeCrowdsIdentity;
+class UFluxPrimeBaseEntityConfiguration;
 class UFluxPrimeDataStoreConfiguration;
 class UFluxPrimeEntityCatalogConfiguration;
 class UFluxPrimeStateConfiguration;
@@ -82,7 +82,7 @@ public:
 		EFluxPrimeValidationRole Role);
 
 	/** Local checks for a draft entity before it is added to a catalog. */
-	static FFluxPrimeValidationReport ValidateDraft(const UFluxPrimeCrowdsIdentity* Identity,
+	static FFluxPrimeValidationReport ValidateDraft(const UFluxPrimeBaseEntityConfiguration* Identity,
 		const TSet<FGameplayTag>& KnownStateTags);
 
 	/** Validates a candidate catalog (existing entries plus the candidate) before mutation. */

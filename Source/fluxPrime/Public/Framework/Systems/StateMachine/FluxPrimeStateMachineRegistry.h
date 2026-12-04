@@ -1,9 +1,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Generics/Data/FluxPrimeMeshOrientationConfig.h"
 #include "StructUtils/InstancedStruct.h"
+
+struct FFluxPrimeBaseStateTransition;
 
 /**
  * Static registry of state and transition structs, split by domain name.
@@ -41,6 +44,8 @@ using FFluxPrimeTransitionWrapperInitFn = void (*)(FInstancedStruct&, const FFlu
 
 struct FFluxPrimeRegisteredStateType
 {
+	/** Registered owner module; NAME_None for legacy core-lifetime registrations. */
+	FName OwnerModule;
 	FName DomainName;
 	UScriptStruct* (*GetStruct)() = nullptr;
 	FFluxPrimeStateInitFn Init = nullptr;
@@ -50,6 +55,7 @@ struct FFluxPrimeRegisteredStateType
 /** One condition struct (BaseStruct FluxPrimeBaseTransition) inside a state's transition wrapper. */
 struct FFluxPrimeRegisteredTransitionType
 {
+	FName OwnerModule;
 	FName DomainName;
 	UScriptStruct* (*GetStruct)() = nullptr;
 	FFluxPrimeTransitionInitFn Init = nullptr;
@@ -59,10 +65,69 @@ struct FFluxPrimeRegisteredTransitionType
 /** One wrapper struct (BaseStruct FluxPrimeBaseStateTransition) that owns a state's fragments. */
 struct FFluxPrimeRegisteredTransitionWrapperType
 {
+	FName OwnerModule;
 	FName DomainName;
 	UScriptStruct* (*GetStruct)() = nullptr;
 	FFluxPrimeTransitionWrapperInitFn Init = nullptr;
 	FFluxPrimeTransitionExecuteFn Execute = nullptr;
+	/** Explicit default marker; GetDefaultTransitionWrapper returns the first marked entry. */
+	bool bDefaultWrapper = false;
+};
+
+/** Neutral numeric limits declared by a domain. */
+struct FLUXPRIME_API FFluxPrimeDomainLimits
+{
+	int32 MaxCatalogEntries = 32767;
+	int32 MaxPoolCapacity = 32767;
+	int32 MaxGlobalStates = 256;
+
+	bool bHasSizeRange = false;
+	int32 MinSize = 0;
+	int32 MaxSize = 0;
+
+	bool bHasHealthRange = false;
+	float MinHealth = 0.0f;
+	float MaxHealth = 0.0f;
+};
+
+/** Role cardinality requirement declared by a domain descriptor. */
+struct FLUXPRIME_API FFluxPrimeModuleRequirement
+{
+	EFluxPrimeModuleRole Role = EFluxPrimeModuleRole::Other;
+	int32 MinCount = 0;
+	int32 MaxCount = MAX_int32;
+	/** Missing requirement is a warning instead of an error. */
+	bool bMissingIsWarning = false;
+};
+
+/**
+ * Runtime-neutral description of one domain.
+ *
+ * The editor and generic orchestration consume this instead of hardcoding a
+ * concrete domain. Deferred type getters are resolved only after reflection is
+ * initialized. Callbacks are synchronous and may not mutate packages.
+ */
+struct FLUXPRIME_API FFluxPrimeDomainDescriptor
+{
+	FName Domain = NAME_None;
+	FName OwnerModule = NAME_None;
+
+	/** Deferred identity class getter; may return nullptr until reflection is ready. */
+	UClass* (*GetDefaultIdentityClass)() = nullptr;
+
+	FFluxPrimeDomainLimits Limits;
+
+	/** Role cardinalities; MinCount 0 means optional. */
+	TArray<FFluxPrimeModuleRequirement> RequiredModules;
+
+	/** Precedence edges: the first role must appear before the second. */
+	TArray<TPair<EFluxPrimeModuleRole, EFluxPrimeModuleRole>> Precedence;
+
+	FFluxPrimeDomainValidateFn Validate = nullptr;
+	FFluxPrimeCanMoveTransitionFn CanMoveTransition = nullptr;
+
+	bool bAcceptsNeutralModule = true;
+	bool bAcceptsNeutralIdentity = false;
 };
 
 class FLUXPRIME_API FFluxPrimeStateMachineRegistry
@@ -73,6 +138,21 @@ public:
 	void RegisterState(FFluxPrimeRegisteredStateType Entry);
 	void RegisterTransition(FFluxPrimeRegisteredTransitionType Entry);
 	void RegisterTransitionWrapper(FFluxPrimeRegisteredTransitionWrapperType Entry);
+
+	/** Registers one domain descriptor. Conflicting owners for a domain are errors. */
+	FDelegateHandle RegisterDomain(FFluxPrimeDomainDescriptor Descriptor);
+
+	/** Removes every domain/state/transition/wrapper registered by OwnerModule. */
+	void UnregisterOwner(FName OwnerModule);
+
+	const FFluxPrimeDomainDescriptor* FindDomain(FName Domain) const;
+	const TArray<FFluxPrimeDomainDescriptor>& GetDomains() const { return Domains; }
+
+	/** First wrapper marked default for the domain, or nullptr. */
+	UScriptStruct* GetDefaultTransitionWrapper(FName Domain) const;
+
+	/** Increments whenever registrations change; editors cache it to invalidate previews. */
+	uint64 GetRevision() const { return Revision; }
 
 	bool IsStateRegistered(const FName DomainName, const UScriptStruct* Type) const;
 
@@ -93,14 +173,19 @@ private:
 	TArray<FFluxPrimeRegisteredStateType> StateTypes;
 	TArray<FFluxPrimeRegisteredTransitionType> TransitionTypes;
 	TArray<FFluxPrimeRegisteredTransitionWrapperType> WrapperTypes;
+	TArray<FFluxPrimeDomainDescriptor> Domains;
+	TMap<FName, FDelegateHandle> DomainHandles;
+	uint64 Revision = 0;
 };
 
 template<typename T>
 struct TFluxPrimeStateRegistrar
 {
-	explicit TFluxPrimeStateRegistrar(const FName DomainName, const FFluxPrimeStateInitFn Init = nullptr)
+	explicit TFluxPrimeStateRegistrar(const FName DomainName, const FFluxPrimeStateInitFn Init = nullptr,
+		const FName OwnerModule = NAME_None)
 	{
 		FFluxPrimeRegisteredStateType Entry;
+		Entry.OwnerModule = OwnerModule;
 		Entry.DomainName = DomainName;
 		Entry.GetStruct = &T::StaticStruct;
 		Entry.Init = Init;
@@ -116,9 +201,11 @@ struct TFluxPrimeStateRegistrar
 template<typename T>
 struct TFluxPrimeTransitionRegistrar
 {
-	explicit TFluxPrimeTransitionRegistrar(const FName DomainName, const FFluxPrimeTransitionInitFn Init = nullptr)
+	explicit TFluxPrimeTransitionRegistrar(const FName DomainName, const FFluxPrimeTransitionInitFn Init = nullptr,
+		const FName OwnerModule = NAME_None)
 	{
 		FFluxPrimeRegisteredTransitionType Entry;
+		Entry.OwnerModule = OwnerModule;
 		Entry.DomainName = DomainName;
 		Entry.GetStruct = &T::StaticStruct;
 		Entry.Init = Init;
@@ -135,12 +222,15 @@ template<typename T>
 struct TFluxPrimeTransitionWrapperRegistrar
 {
 	explicit TFluxPrimeTransitionWrapperRegistrar(const FName DomainName,
-		const FFluxPrimeTransitionWrapperInitFn Init = nullptr)
+		const FFluxPrimeTransitionWrapperInitFn Init = nullptr, const FName OwnerModule = NAME_None,
+		const bool bDefaultWrapper = false)
 	{
 		FFluxPrimeRegisteredTransitionWrapperType Entry;
+		Entry.OwnerModule = OwnerModule;
 		Entry.DomainName = DomainName;
 		Entry.GetStruct = &T::StaticStruct;
 		Entry.Init = Init;
+		Entry.bDefaultWrapper = bDefaultWrapper;
 		Entry.Execute = [](FInstancedStruct& Data, int8& CurrentState, const int32 IndexDataID,
 			const int32 IndexEntity, FFluxPrimeArchetypeDataStore& DataStore)
 		{
@@ -172,3 +262,34 @@ struct TFluxPrimeTransitionWrapperRegistrar
 
 #define FLUXPRIME_REGISTER_TRANSITION_WRAPPER_INIT(Domain, TypeName, InitFn) \
 	static TFluxPrimeTransitionWrapperRegistrar<TypeName> GRegisterTransitionWrapper##TypeName(FName(TEXT(#Domain)), InitFn);
+
+/** Registers the domain's default transition wrapper (used when no explicit wrapper is set). */
+#define FLUXPRIME_REGISTER_TRANSITION_WRAPPER_DEFAULT(Domain, TypeName, InitFn) \
+	static TFluxPrimeTransitionWrapperRegistrar<TypeName> GRegisterTransitionWrapper##TypeName( \
+		FName(TEXT(#Domain)), InitFn, NAME_None, true);
+
+/**
+ * Owner-scoped variants. The owner module name is stored on the registration so
+ * UnregisterOwner can remove exactly that provider's entries.
+ */
+#define FLUXPRIME_REGISTER_STATE_OWNED(Owner, Domain, TypeName) \
+	static TFluxPrimeStateRegistrar<TypeName> GRegisterState##TypeName(FName(TEXT(#Domain)), nullptr, FName(TEXT(#Owner)));
+
+#define FLUXPRIME_REGISTER_STATE_INIT_OWNED(Owner, Domain, TypeName, InitFn) \
+	static TFluxPrimeStateRegistrar<TypeName> GRegisterState##TypeName(FName(TEXT(#Domain)), InitFn, FName(TEXT(#Owner)));
+
+#define FLUXPRIME_REGISTER_TRANSITION_OWNED(Owner, Domain, TypeName) \
+	static TFluxPrimeTransitionRegistrar<TypeName> GRegisterTransition##TypeName(FName(TEXT(#Domain)), nullptr, FName(TEXT(#Owner)));
+
+#define FLUXPRIME_REGISTER_TRANSITION_INIT_OWNED(Owner, Domain, TypeName, InitFn) \
+	static TFluxPrimeTransitionRegistrar<TypeName> GRegisterTransition##TypeName(FName(TEXT(#Domain)), InitFn, FName(TEXT(#Owner)));
+
+#define FLUXPRIME_REGISTER_TRANSITION_WRAPPER_OWNED(Owner, Domain, TypeName) \
+	static TFluxPrimeTransitionWrapperRegistrar<TypeName> GRegisterTransitionWrapper##TypeName(FName(TEXT(#Domain)), nullptr, FName(TEXT(#Owner)));
+
+#define FLUXPRIME_REGISTER_TRANSITION_WRAPPER_INIT_OWNED(Owner, Domain, TypeName, InitFn) \
+	static TFluxPrimeTransitionWrapperRegistrar<TypeName> GRegisterTransitionWrapper##TypeName(FName(TEXT(#Domain)), InitFn, FName(TEXT(#Owner)));
+
+#define FLUXPRIME_REGISTER_TRANSITION_WRAPPER_DEFAULT_OWNED(Owner, Domain, TypeName, InitFn) \
+	static TFluxPrimeTransitionWrapperRegistrar<TypeName> GRegisterTransitionWrapper##TypeName( \
+		FName(TEXT(#Domain)), InitFn, FName(TEXT(#Owner)), true);
