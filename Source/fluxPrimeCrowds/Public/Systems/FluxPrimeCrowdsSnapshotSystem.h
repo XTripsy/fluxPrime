@@ -3,10 +3,11 @@
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "Generics/Systems/FluxPrimeSpatialGridSystem.h"
-#include "Generics/Data/FluxPrimePayloadData.h"
+#include "Framework/Systems/FluxPrimeSnapshotSystem.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
-#include "Event/FluxPrimeCrowdsEvent.h"
+#include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
+#include "Data/FluxPrimeCrowdsPayloadData.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "FluxPrimeCrowdsSnapshotSystem.generated.h"
@@ -36,6 +37,32 @@ struct FLUXPRIMECROWDS_API FSnapshotSystemDataTagConfig
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataConditionAliveConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataRotationConfig;
+
+	/** Written on the client so interpolation has a sample timestamp. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataSnapshotSampleTimeConfig;
+
+	/** Written on the client so interpolation can lerp yaw from the authoritative facing. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataSnapshotTargetRotationConfig;
+
+	/** The previous sample's target, kept so the client eases between two real samples. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataSnapshotPrevLocationConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataSnapshotPrevRotationConfig;
+
+	/** Server-reported spacing of the newest sample; becomes the interpolation window length. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataSnapshotIntervalConfig;
+
+	/** Client time the newest sample landed, so the window is evaluated without network latency. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataSnapshotConsumedTimeConfig;
 	
 	bool IsValid() const
 	{
@@ -45,10 +72,18 @@ struct FLUXPRIMECROWDS_API FSnapshotSystemDataTagConfig
 		   && EntityDataLocationConfig.EntityDataTag.IsValid()
 		   && EntityDataCurrentWaypointLocationConfig.EntityDataTag.IsValid()
 		   && EntityDataTargetLocationConfig.EntityDataTag.IsValid()
-		   && EntityDataConditionAliveConfig.EntityDataTag.IsValid();
+		   && EntityDataConditionAliveConfig.EntityDataTag.IsValid()
+		   && EntityDataRotationConfig.EntityDataTag.IsValid()
+		   && EntityDataSnapshotSampleTimeConfig.EntityDataTag.IsValid()
+		   && EntityDataSnapshotTargetRotationConfig.EntityDataTag.IsValid()
+		   && EntityDataSnapshotPrevLocationConfig.EntityDataTag.IsValid()
+		   && EntityDataSnapshotPrevRotationConfig.EntityDataTag.IsValid()
+		   && EntityDataSnapshotIntervalConfig.EntityDataTag.IsValid()
+		   && EntityDataSnapshotConsumedTimeConfig.EntityDataTag.IsValid();
 	}
 };
 
+/** Initialization inputs. The outbound sink is domain-neutral. */
 USTRUCT()
 struct FLUXPRIMECROWDS_API FFluxPrimeSnapshotSystemContext
 {
@@ -58,27 +93,35 @@ struct FLUXPRIMECROWDS_API FFluxPrimeSnapshotSystemContext
 	TObjectPtr<UWorld> world = nullptr;
 	
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
-	FOnCrowdsManagerActionChange* onManagerActionChange = nullptr;
+	FOnFluxPrimePayload* onOutboundPayload = nullptr;
 	bool hasAuthority = false;
 };
 
+/**
+ * Crowd specialization of the core snapshot system.
+ *
+ * The base owns cadence, batching, bounds safety, sequence stamps, and staging. This type owns
+ * only what is crowd-specific: the neighbour-cell plus distance LOD relevancy score, the row wire
+ * format (including travel yaw), and the client apply that writes the authoritative waypoint.
+ *
+ * The struct name and module path are unchanged so existing SystemsConfiguration fragments load
+ * without a CoreRedirect.
+ */
 USTRUCT(BlueprintType)
-struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSnapshotSystem : public FFluxPrimeBaseSystem
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSnapshotSystem : public FFluxPrimeSnapshotSystem
 {
 	GENERATED_BODY()
 	
 public:
-	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Prerequisite; }
-
 	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
 		TArray<FFluxPrimeConfigDiagnostic>& Out) const override
 	{
-		if (MaxBandwidthBuffer < 1)
+		if (GetMaxBandwidthBuffer() < 1)
 		{
 			FluxPrimeCapabilities::AddDiagnostic(Out, EFluxPrimeConfigSeverity::Error,
 				TEXT("Snapshot.ZeroBandwidth"), TEXT("MaxBandwidthBuffer"),
-				FString::Printf(TEXT("MaxBandwidthBuffer is %d; the snapshot system writes a staging row before checking the batch limit."),
-					MaxBandwidthBuffer),
+				FString::Printf(TEXT("MaxBandwidthBuffer is %d; the snapshot system stages at least one row per batch."),
+					GetMaxBandwidthBuffer()),
 				EFluxPrimeConfigRole::Any, View.SystemsConfiguration,
 				TEXT("Set MaxBandwidthBuffer to at least 1."));
 		}
@@ -91,22 +134,33 @@ private:
 	UPROPERTY(EditAnywhere)
 	FFluxPrimeSpatialGridSystem SpatialGridSystems = FFluxPrimeSpatialGridSystem();
 	
-	UPROPERTY(EditAnywhere, meta = (ToolTip = "1s is equal 1Hz, so its mean 0.1s is equal 10Hz"))
-	float CycleFrequencyBuffer = 0.1f;
-	
-	UPROPERTY(EditAnywhere)
-	int32 MaxBandwidthBuffer = 128;
-	
-	FOnCrowdsManagerActionChange* OnManagerActionChange = nullptr;
-	TArray<int16> EntityDataIdID, EntityDataCellIdID, EntityDataStateID, EntityDataLocationID, EntityDataCurrentWaypointLocationID, EntityDataTargetLocationID, EntityDataConditionAliveID;
-	TArray<int32> EntityActiveCount;
-	
-	FFluxPrimeCrowdsSnapshotDataPayload SnapshotDataPayload;
-	
-	float CurrentTime = 0;
-	int32 NetworkTickCounter = 0;
-	bool HasAuthority = false;
-	
+	TArray<int16> EntityDataIdID, EntityDataCellIdID, EntityDataStateID, EntityDataLocationID,
+		EntityDataCurrentWaypointLocationID, EntityDataTargetLocationID, EntityDataConditionAliveID,
+		EntityDataRotationID, EntityDataSnapshotSampleTimeID, EntityDataSnapshotTargetRotationID,
+		EntityDataSnapshotPrevLocationID, EntityDataSnapshotPrevRotationID,
+		EntityDataSnapshotIntervalID, EntityDataSnapshotConsumedTimeID;
+
+	/** Cached per-archetype buffers, refreshed once per snapshot tick instead of per row. */
+	struct FArchetypeView
+	{
+		FFluxPrimeWrapperInt32* CellId = nullptr;
+		FFluxPrimeWrapperInt8* State = nullptr;
+		FFluxPrimeWrapperBool* Alive = nullptr;
+		const FVector* Location = nullptr;
+		const FVector* TargetLocation = nullptr;
+		const FRotator* Rotation = nullptr;
+	};
+
+	TArray<FArchetypeView> ArchetypeViews;
+
+	/** Reused payload instance: arrays keep capacity, so a steady-state tick does not allocate. */
+	FInstancedStruct PayloadInstance;
+
+	float CellSize = 1.0f;
+	float CellWidth = 1.0f;
+	float CellHeight = 1.0f;
+	FVector GridOrigin = FVector::ZeroVector;
+
 private:
 	/**
 	 * True when the entity cell is one of the nine cells around the agent's target cell.
@@ -130,60 +184,17 @@ private:
 
 		return false;
 	}
-	
-public:
-	/** Read-only access for editor validation; the serialized property stays private. */
-	int32 GetMaxBandwidthBuffer() const { return MaxBandwidthBuffer; }
 
-	void Initialized(FFluxPrimeSnapshotSystemContext context)
+	/** Highest row the configured buffers can hold for this archetype. */
+	int32 GetBufferRowLimit(const FFluxPrimeArchetypeDataStore& dataStore, int32 archetype) const
 	{
-		check(context.world);
-		check(context.onManagerActionChange);
-		check(context.dataStores);
-		
-		OnManagerActionChange = context.onManagerActionChange;
-		HasAuthority = context.hasAuthority;
-		IsAllDataValid = true;
-		
-		int32 countData = context.dataStores->Num();
-		EntityDataIdID.Init(0, countData);
-		EntityDataCellIdID.Init(0, countData);
-		EntityDataStateID.Init(0, countData);
-		EntityDataLocationID.Init(0, countData);
-		EntityDataCurrentWaypointLocationID.Init(0, countData);
-		EntityDataTargetLocationID.Init(0, countData);
-		EntityDataConditionAliveID.Init(0, countData);
-		
-		int16 indexDataId = 0;
-		for (auto& dataStore : *context.dataStores)
-		{
-			SpatialGridSystems.Initialized(*context.dataStores);
-			
-			TryInitializedData(dataStore, DataTagConfig.EntityDataIdConfig, EntityDataIdID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataCellIdConfig, EntityDataCellIdID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataStateConfig, EntityDataStateID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataLocationConfig, EntityDataLocationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataCurrentWaypointLocationConfig, EntityDataCurrentWaypointLocationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataTargetLocationConfig, EntityDataTargetLocationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataConditionAliveConfig, EntityDataConditionAliveID[indexDataId]);
-			indexDataId++;
-		}
-		
-		SnapshotDataPayload.SnapshotDatas.Init(FFluxPrimeCrowdsSnapshotData(), MaxBandwidthBuffer);
-		EntityActiveCount.Init(0, context.dataStores->Num());
-	}
+		if (!EntityDataCurrentWaypointLocationID.IsValidIndex(archetype) ||
+			!EntityDataStateID.IsValidIndex(archetype) ||
+			!EntityDataConditionAliveID.IsValidIndex(archetype)) return 0;
 
-private:
-	/** Highest row this snapshot may write: the configured pool capped by every buffer it writes to. */
-	int32 GetSafeRowLimit(const FFluxPrimeArchetypeDataStore& dataStore, int32 crowdType) const
-	{
-		if (!EntityDataCurrentWaypointLocationID.IsValidIndex(crowdType) ||
-			!EntityDataStateID.IsValidIndex(crowdType) ||
-			!EntityDataConditionAliveID.IsValidIndex(crowdType)) return 0;
-
-		const int32 waypointBuffer = EntityDataCurrentWaypointLocationID[crowdType];
-		const int32 stateBuffer = EntityDataStateID[crowdType];
-		const int32 aliveBuffer = EntityDataConditionAliveID[crowdType];
+		const int32 waypointBuffer = EntityDataCurrentWaypointLocationID[archetype];
+		const int32 stateBuffer = EntityDataStateID[archetype];
+		const int32 aliveBuffer = EntityDataConditionAliveID[archetype];
 
 		if (!dataStore.IsValidBufferIndex(waypointBuffer) ||
 			!dataStore.IsValidBufferIndex(stateBuffer) ||
@@ -196,233 +207,324 @@ private:
 		return limit;
 	}
 
-	bool IsValidSnapshotEntry(const TArray<FFluxPrimeArchetypeDataStore>& dataStores,
-		const FFluxPrimeCrowdsSnapshotData& pair) const
+	bool IsValidRow(const TArray<FFluxPrimeArchetypeDataStore>& dataStores,
+		const FFluxPrimeCrowdsSnapshotData& row) const
 	{
-		if (!dataStores.IsValidIndex(pair.CrowdType)) return false;
-
-		const int32 rowLimit = GetSafeRowLimit(dataStores[pair.CrowdType], pair.CrowdType);
-		return pair.CrowdIndex >= 0 && pair.CrowdIndex < rowLimit;
+		if (!dataStores.IsValidIndex(row.CrowdType)) return false;
+		const int32 limit = GetBufferRowLimit(dataStores[row.CrowdType], row.CrowdType);
+		return row.CrowdIndex >= 0 && row.CrowdIndex < limit;
 	}
 
-	bool IsValidActiveCountPayload(const TArray<FFluxPrimeArchetypeDataStore>& dataStores,
-		const TArray<int32>& counts) const
+protected:
+	virtual int32 GetRowStride() const override { return sizeof(FFluxPrimeCrowdsSnapshotData); }
+
+	virtual int32 GetSendRowLimit(const FFluxPrimeArchetypeDataStore& dataStore, int32 archetype) const override
 	{
-		if (counts.Num() > dataStores.Num()) return false;
+		// Exact active prefix. The old "+1 sentinel row" existed only to cover a spawn whose count
+		// had not arrived yet; counts now travel in the same payload as the rows.
+		return FMath::Min(dataStore.GetActiveEntityCount(), GetBufferRowLimit(dataStore, archetype));
+	}
+
+	virtual int32 GetApplyRowLimit(const FFluxPrimeArchetypeDataStore& dataStore, int32 archetype) const override
+	{
+		return GetBufferRowLimit(dataStore, archetype);
+	}
+
+	virtual void OnSnapshotInitialized(const FFluxPrimeSnapshotInitContext& Context) override
+	{
+		const int32 archetypeCount = Context.DataStores ? Context.DataStores->Num() : 0;
+
+		EntityDataIdID.Init(INDEX_NONE, archetypeCount);
+		EntityDataCellIdID.Init(INDEX_NONE, archetypeCount);
+		EntityDataStateID.Init(INDEX_NONE, archetypeCount);
+		EntityDataLocationID.Init(INDEX_NONE, archetypeCount);
+		EntityDataCurrentWaypointLocationID.Init(INDEX_NONE, archetypeCount);
+		EntityDataTargetLocationID.Init(INDEX_NONE, archetypeCount);
+		EntityDataConditionAliveID.Init(INDEX_NONE, archetypeCount);
+		EntityDataRotationID.Init(INDEX_NONE, archetypeCount);
+		EntityDataSnapshotSampleTimeID.Init(INDEX_NONE, archetypeCount);
+		EntityDataSnapshotTargetRotationID.Init(INDEX_NONE, archetypeCount);
+		EntityDataSnapshotPrevLocationID.Init(INDEX_NONE, archetypeCount);
+		EntityDataSnapshotPrevRotationID.Init(INDEX_NONE, archetypeCount);
+		EntityDataSnapshotIntervalID.Init(INDEX_NONE, archetypeCount);
+		EntityDataSnapshotConsumedTimeID.Init(INDEX_NONE, archetypeCount);
+		ArchetypeViews.SetNum(archetypeCount);
+
+		if (!Context.DataStores) return;
+
+		// Once for the whole profile. The previous code called this inside the archetype loop,
+		// which multiplied the grid member allocation by the archetype count.
+		SpatialGridSystems.Initialized(*Context.DataStores);
+		if (!SpatialGridSystems.IsDataValid()) IsAllDataValid = false;
+
+		int16 indexDataId = 0;
+		for (auto& dataStore : *Context.DataStores)
+		{
+			TryInitializedData(dataStore, DataTagConfig.EntityDataIdConfig, EntityDataIdID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataCellIdConfig, EntityDataCellIdID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataStateConfig, EntityDataStateID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataLocationConfig, EntityDataLocationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataCurrentWaypointLocationConfig, EntityDataCurrentWaypointLocationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataTargetLocationConfig, EntityDataTargetLocationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataConditionAliveConfig, EntityDataConditionAliveID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[indexDataId]);
+
+			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotSampleTimeConfig, EntityDataSnapshotSampleTimeID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotTargetRotationConfig, EntityDataSnapshotTargetRotationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotPrevLocationConfig, EntityDataSnapshotPrevLocationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotPrevRotationConfig, EntityDataSnapshotPrevRotationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotIntervalConfig, EntityDataSnapshotIntervalID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotConsumedTimeConfig, EntityDataSnapshotConsumedTimeID[indexDataId]);
+
+			indexDataId++;
+		}
+
+		PayloadInstance = FInstancedStruct::Make(FFluxPrimeCrowdsSnapshotDataPayload{});
+	}
+
+	virtual void OnSnapshotTick(TArray<FFluxPrimeArchetypeDataStore>& DataStores) override
+	{
+		SpatialGridSystems.UpdateSpatialGridSystem(DataStores);
+
+		CellSize = FMath::Max(SpatialGridSystems.GetCellSize(), KINDA_SMALL_NUMBER);
+		CellWidth = SpatialGridSystems.GetCellWidth();
+		CellHeight = SpatialGridSystems.GetCellHeight();
+		GridOrigin = SpatialGridSystems.GetOrigin();
+
+		for (int32 archetype = 0; archetype < DataStores.Num() && archetype < ArchetypeViews.Num(); ++archetype)
+		{
+			FFluxPrimeArchetypeDataStore& dataStore = DataStores[archetype];
+			FArchetypeView& view = ArchetypeViews[archetype];
+
+			view.CellId = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataCellIdID[archetype]));
+			view.State = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataStateID[archetype]));
+			view.Alive = reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore.GetRawBufferData(EntityDataConditionAliveID[archetype]));
+			view.Location = reinterpret_cast<const FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[archetype]));
+			view.TargetLocation = reinterpret_cast<const FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[archetype]));
+			view.Rotation = reinterpret_cast<const FRotator*>(dataStore.GetRawBufferData(EntityDataRotationID[archetype]));
+		}
+	}
+
+	virtual bool WantsRow(const FFluxPrimeSnapshotRowView& View) override
+	{
+		if (!ArchetypeViews.IsValidIndex(View.Archetype)) return false;
+
+		const FArchetypeView& view = ArchetypeViews[View.Archetype];
+		if (!view.Location || !view.TargetLocation || !view.CellId) return false;
+
+		const int32 tick = GetNetworkTickCounter();
+		const bool bSendOnEvenTick = (tick % 2 == 0);
+		const bool bSendOnFifthTick = (tick % 5 == 0);
+		const bool bSendOnTwentiethTick = (tick % 20 == 0);
+
+		int32 agentCellX = FMath::FloorToInt((view.TargetLocation[View.Row].X - GridOrigin.X) / CellSize);
+		int32 agentCellY = FMath::FloorToInt((view.TargetLocation[View.Row].Y - GridOrigin.Y) / CellSize);
+
+		agentCellX = FMath::Clamp(agentCellX, 0, static_cast<int32>(CellWidth) - 1);
+		agentCellY = FMath::Clamp(agentCellY, 0, static_cast<int32>(CellHeight) - 1);
+
+		const int32 entityCellID = view.CellId[View.Row].ValueInt32;
+
+		if (IsNeighborCellId(entityCellID, agentCellX, agentCellY, static_cast<int32>(CellWidth)))
+		{
+			const float distSq = FVector::DistSquared(view.Location[View.Row], view.TargetLocation[View.Row]);
+
+			if (distSq < 4000000.0f) return true;
+			if (distSq < 25000000.0f) return bSendOnEvenTick;
+			return bSendOnFifthTick;
+		}
+
+		return bSendOnTwentiethTick;
+	}
+
+	virtual void WriteRow(uint8* DstRow, const FFluxPrimeSnapshotRowView& View) override
+	{
+		if (!DstRow || !ArchetypeViews.IsValidIndex(View.Archetype)) return;
+
+		const FArchetypeView& view = ArchetypeViews[View.Archetype];
+		if (!view.State || !view.Alive || !view.Location) return;
+
+		FFluxPrimeCrowdsSnapshotData* row = reinterpret_cast<FFluxPrimeCrowdsSnapshotData*>(DstRow);
+		row->CrowdIndex = static_cast<int16>(View.Row);
+		row->CrowdType = static_cast<int8>(View.Archetype);
+		row->CrowdState = view.State[View.Row].ValueInt8;
+		row->CrowdConditionAlive = view.Alive[View.Row].ValueBool;
+		row->CrowdNewWaypointLocation = view.Location[View.Row];
+		row->CrowdYaw = view.Rotation ? view.Rotation[View.Row].Yaw : 0.0f;
+	}
+
+	virtual void FlushBatch(TConstArrayView<uint8> Rows, int32 RowCount,
+		const FFluxPrimeSnapshotEnvelope& Envelope,
+		const TArray<FFluxPrimeArchetypeDataStore>& DataStores) override
+	{
+		FFluxPrimeCrowdsSnapshotDataPayload* payload =
+			PayloadInstance.GetMutablePtr<FFluxPrimeCrowdsSnapshotDataPayload>();
+		if (!payload) return;
+
+		payload->Envelope = Envelope;
+
+		payload->SnapshotDatas.SetNumUninitialized(RowCount);
+		if (RowCount > 0)
+		{
+			FMemory::Memcpy(payload->SnapshotDatas.GetData(), Rows.GetData(),
+				static_cast<SIZE_T>(RowCount) * sizeof(FFluxPrimeCrowdsSnapshotData));
+		}
+
+		payload->SnapshotActiveEntityCountDatas.SetNumUninitialized(DataStores.Num());
+		for (int32 index = 0; index < DataStores.Num(); ++index)
+		{
+			payload->SnapshotActiveEntityCountDatas[index] = DataStores[index].GetActiveEntityCount();
+		}
+
+		if (FOnFluxPrimePayload* outbound = GetOutboundSink())
+		{
+			outbound->ExecuteIfBound(PayloadInstance);
+		}
+	}
+
+	virtual bool ReadEnvelope(const FInstancedStruct& Payload, FFluxPrimeSnapshotEnvelope& Out) const override
+	{
+		const FFluxPrimeCrowdsSnapshotDataPayload* payload =
+			Payload.GetPtr<FFluxPrimeCrowdsSnapshotDataPayload>();
+		if (!payload) return false;
+
+		Out = payload->Envelope;
+		return true;
+	}
+
+	virtual void OnSnapshotApplied(TArray<FFluxPrimeArchetypeDataStore>& DataStores,
+		const FInstancedStruct& Payload) override
+	{
+		const FFluxPrimeCrowdsSnapshotDataPayload* data =
+			Payload.GetPtr<FFluxPrimeCrowdsSnapshotDataPayload>();
+		if (!data) return;
+
+		const TArray<int32>& counts = data->SnapshotActiveEntityCountDatas;
+
+		if (counts.Num() > DataStores.Num())
+		{
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("Snapshot system rejected active-count payload of %d stores: more stores than archetypes."),
+				counts.Num());
+			return;
+		}
 
 		for (int32 index = 0; index < counts.Num(); ++index)
 		{
-			const int32 rowLimit = GetSafeRowLimit(dataStores[index], index);
-			if (counts[index] < 0 || counts[index] > rowLimit) return false;
-		}
-
-		return true;
-	}
-	
-public:
-	void SyncData(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const FInstancedStruct& payload)
-	{
-		if (dataStores.IsEmpty()) return;
-		
-		if (payload.GetScriptStruct() == FFluxPrimeCrowdsSnapshotDataPayload::StaticStruct())
-		{
-			const FFluxPrimeCrowdsSnapshotDataPayload& data = payload.Get<FFluxPrimeCrowdsSnapshotDataPayload>();
-			auto& pairData = data.SnapshotDatas;
-			
-			if (pairData.IsEmpty()) return;
-
-			int32 rejectedEntries = 0;
-			
-			for (auto& pair : pairData)
-			{
-				if (!IsValidSnapshotEntry(dataStores, pair))
-				{
-					rejectedEntries++;
-					continue;
-				}
-				
-				FVector* entityDataCurrentWaypointLocation = reinterpret_cast<FVector*>(dataStores[pair.CrowdType].GetRawBufferData(EntityDataCurrentWaypointLocationID[pair.CrowdType]));
-				FFluxPrimeWrapperInt8* entityDataState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStores[pair.CrowdType].GetRawBufferData(EntityDataStateID[pair.CrowdType]));
-				FFluxPrimeWrapperBool* entityDataConditionAlive = reinterpret_cast<FFluxPrimeWrapperBool*>(dataStores[pair.CrowdType].GetRawBufferData(EntityDataConditionAliveID[pair.CrowdType]));
-				
-				// Per-row trace: VeryVerbose so the default Verbose category gate skips the
-				// FString formatting, which dominated the row path in traces.
-				if (pair.CrowdType != 0) UE_LOG(LogFluxPrime, VeryVerbose, TEXT("DEBUG MODE :: SNAPSHOT SYSTEM :: TYPE RECEIVE %d | LOCATION RECEIVE %s"), pair.CrowdType, *entityDataCurrentWaypointLocation[pair.CrowdIndex].ToString());
-				
-				check(entityDataCurrentWaypointLocation);
-				check(entityDataState);
-				check(entityDataConditionAlive);
-			
-				entityDataCurrentWaypointLocation[pair.CrowdIndex] = pair.CrowdNewWaypointLocation;
-				entityDataState[pair.CrowdIndex].ValueInt8 = pair.CrowdState;
-				entityDataConditionAlive[pair.CrowdIndex].ValueBool = pair.CrowdConditionAlive;
-			}
-
-			if (rejectedEntries > 0)
+			const int32 limit = GetApplyRowLimit(DataStores[index], index);
+			if (counts[index] < 0 || counts[index] > limit)
 			{
 				UE_LOG(LogFluxPrime, Error,
-					TEXT("Snapshot system rejected %d of %d entries: archetype, row, or cached buffer is out of range."),
-					rejectedEntries, pairData.Num());
-			}
-		}
-		
-		if (payload.GetScriptStruct() == FFluxPrimeCrowdsSnapshotActiveEntityPayload::StaticStruct())
-		{
-			const FFluxPrimeCrowdsSnapshotActiveEntityPayload& data = payload.Get<FFluxPrimeCrowdsSnapshotActiveEntityPayload>();
-			auto& pairData = data.SnapshotActiveEntityCountDatas;
-
-			if (pairData.IsEmpty()) return;
-
-			if (!IsValidActiveCountPayload(dataStores, pairData))
-			{
-				UE_LOG(LogFluxPrime, Error,
-					TEXT("Snapshot system rejected active-count payload of %d stores: array length or a count is out of range."),
-					pairData.Num());
+					TEXT("Snapshot system rejected active-count payload: store %d count %d is outside 0..%d."),
+					index, counts[index], limit);
 				return;
 			}
-			
-			for (int i = 0; i < pairData.Num(); ++i)
+		}
+
+		// Counts and rows travel together, so applying the count first cannot expose a row the
+		// client has not received yet.
+		for (int32 index = 0; index < counts.Num(); ++index)
+		{
+			DataStores[index].SetActiveEntityCount(counts[index]);
+		}
+
+		int32 rejectedEntries = 0;
+
+		for (const FFluxPrimeCrowdsSnapshotData& row : data->SnapshotDatas)
+		{
+			if (!IsValidRow(DataStores, row))
 			{
-				if (i != 0) UE_LOG(LogFluxPrime, VeryVerbose, TEXT("DEBUG MODE :: SNAPSHOT SYSTEM :: ACTIVE RECEIVE %d"), pairData[i]);
-				dataStores[i].SetActiveEntityCount(pairData[i]);
+				++rejectedEntries;
+				continue;
+			}
+
+			FFluxPrimeArchetypeDataStore& dataStore = DataStores[row.CrowdType];
+
+			FVector* currentWaypoint = reinterpret_cast<FVector*>(
+				dataStore.GetRawBufferData(EntityDataCurrentWaypointLocationID[row.CrowdType]));
+			FFluxPrimeWrapperInt8* state = reinterpret_cast<FFluxPrimeWrapperInt8*>(
+				dataStore.GetRawBufferData(EntityDataStateID[row.CrowdType]));
+			FFluxPrimeWrapperBool* alive = reinterpret_cast<FFluxPrimeWrapperBool*>(
+				dataStore.GetRawBufferData(EntityDataConditionAliveID[row.CrowdType]));
+
+			check(currentWaypoint);
+			check(state);
+			check(alive);
+
+			// Interpolation state is sampled before the row is retargeted: the transform the client
+			// is easing toward becomes the start of the next window, and the previous envelope time
+			// gives the window its length. A profile that replicates without interpolation simply
+			// omits these buffers, so the bookkeeping is skipped rather than asserted.
+			FFluxPrimeWrapperFloat* sampleTime = TryGetFloatBuffer(dataStore, EntityDataSnapshotSampleTimeID[row.CrowdType]);
+			FFluxPrimeWrapperFloat* interval = TryGetFloatBuffer(dataStore, EntityDataSnapshotIntervalID[row.CrowdType]);
+			FFluxPrimeWrapperFloat* arrivalTime = TryGetFloatBuffer(dataStore, EntityDataSnapshotConsumedTimeID[row.CrowdType]);
+			FVector* prevLocation = TryGetVectorBuffer(dataStore, EntityDataSnapshotPrevLocationID[row.CrowdType]);
+			FRotator* prevRotation = TryGetRotatorBuffer(dataStore, EntityDataSnapshotPrevRotationID[row.CrowdType]);
+			FRotator* targetRotation = TryGetRotatorBuffer(dataStore, EntityDataSnapshotTargetRotationID[row.CrowdType]);
+
+			const bool bHasInterpolationState = sampleTime && interval && arrivalTime
+				&& prevLocation && prevRotation && targetRotation;
+
+			if (bHasInterpolationState)
+			{
+				const float previousSampleTime = sampleTime[row.CrowdIndex].ValueFloat;
+				interval[row.CrowdIndex].ValueFloat = previousSampleTime > 0.0f
+					? FMath::Max(data->Envelope.SampleTime - previousSampleTime, 0.0f)
+					: 0.0f;
+
+				prevLocation[row.CrowdIndex] = currentWaypoint[row.CrowdIndex];
+				prevRotation[row.CrowdIndex] = targetRotation[row.CrowdIndex];
+			}
+
+			currentWaypoint[row.CrowdIndex] = row.CrowdNewWaypointLocation;
+			state[row.CrowdIndex].ValueInt8 = row.CrowdState;
+			alive[row.CrowdIndex].ValueBool = row.CrowdConditionAlive;
+
+			if (bHasInterpolationState)
+			{
+				sampleTime[row.CrowdIndex].ValueFloat = data->Envelope.SampleTime;
+				targetRotation[row.CrowdIndex] = FRotator(0.0f, row.CrowdYaw, 0.0f);
+				arrivalTime[row.CrowdIndex].ValueFloat = static_cast<float>(GetSampleArrivalTime());
 			}
 		}
-		
+
+		if (rejectedEntries > 0)
+		{
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("Snapshot system rejected %d of %d entries: archetype, row, or cached buffer is out of range."),
+				rejectedEntries, data->SnapshotDatas.Num());
+		}
 	}
-	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+
+private:
+	FFluxPrimeWrapperFloat* TryGetFloatBuffer(FFluxPrimeArchetypeDataStore& dataStore, int16 bufferId) const
 	{
-		if (!HasAuthority) return;
-		
-		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Snapshot_Systems);
-		
-		if (!IsAllDataValid)
-		{
-			UE_LOG(LogFluxPrime, Verbose, TEXT("SNAPSHOT SYSTEM :: data invalid; system skipped"));
-			return;
-		}
-		
-		check(OnManagerActionChange);
-		
-		CurrentTime += deltaTime;
-    
-		if (CurrentTime < CycleFrequencyBuffer) return;
-		
-		SpatialGridSystems.UpdateSpatialGridSystem(dataStores);
-		
-		CurrentTime = 0.0f;
-		NetworkTickCounter++;
+		if (!dataStore.IsValidBufferIndex(bufferId)) return nullptr;
+		return reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(bufferId));
+	}
 
-		auto& snapshotData = SnapshotDataPayload.SnapshotDatas;
-		
-		int16 indexDataID = 0;
-		bool bSendData = false;
-		int32 indexEntityData = INDEX_NONE;
-		
-		const float cellSize = SpatialGridSystems.GetCellSize();
-		const float cellWidth = SpatialGridSystems.GetCellWidth();
-		const float cellHeight = SpatialGridSystems.GetCellHeight();
-		const int32 cellWidthInt = static_cast<int32>(cellWidth);
-		const FVector origin = SpatialGridSystems.GetOrigin();
+	FVector* TryGetVectorBuffer(FFluxPrimeArchetypeDataStore& dataStore, int16 bufferId) const
+	{
+		if (!dataStore.IsValidBufferIndex(bufferId)) return nullptr;
+		return reinterpret_cast<FVector*>(dataStore.GetRawBufferData(bufferId));
+	}
 
-		// Bandwidth decimation only depends on the tick counter, not on the entity.
-		const bool bSendOnEvenTick = (NetworkTickCounter % 2 == 0);
-		const bool bSendOnFifthTick = (NetworkTickCounter % 5 == 0);
-		const bool bSendOnTwentiethTick = (NetworkTickCounter % 20 == 0);
-		FFluxPrimeCrowdsSnapshotData* snapshotRows = snapshotData.GetData();
+	FRotator* TryGetRotatorBuffer(FFluxPrimeArchetypeDataStore& dataStore, int16 bufferId) const
+	{
+		if (!dataStore.IsValidBufferIndex(bufferId)) return nullptr;
+		return reinterpret_cast<FRotator*>(dataStore.GetRawBufferData(bufferId));
+	}
 
-		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Snapshot_EntityScan);
+public:
+	/** Crowd-typed entry point; forwards to the core base with a domain-neutral context. */
+	void Initialized(const FFluxPrimeSnapshotSystemContext& Context)
+	{
+		FFluxPrimeSnapshotInitContext base;
+		base.World = Context.world;
+		base.DataStores = Context.dataStores;
+		base.Outbound = Context.onOutboundPayload;
+		base.HasAuthority = Context.hasAuthority;
 
-		for (auto& dataStore : dataStores)
-		{
-			FFluxPrimeWrapperInt16* entityDataId = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataIdID[indexDataID]));
-			FFluxPrimeWrapperInt32* entityDataCellId = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataCellIdID[indexDataID]));
-			FFluxPrimeWrapperInt8* entityDataState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataStateID[indexDataID]));
-			FFluxPrimeWrapperBool* entityDataConditionAlive = reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore.GetRawBufferData(EntityDataConditionAliveID[indexDataID]));
-			FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
-			FVector* entityDataTargetLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]));
-			
-			check(entityDataId);
-			check(entityDataCellId);
-			check(entityDataState);
-			check(entityDataConditionAlive);
-			check(entityDataLocation);
-			check(entityDataTargetLocation);
-			
-			int32 activeEntityCount = FMath::Min(dataStore.GetActiveEntityCount()+1, dataStore.GetTotalEntityCount());
-			EntityActiveCount[indexDataID] = activeEntityCount-1;
-			
-			for (int i = 0; i < activeEntityCount; ++i)
-			{
-				int32 agentCellX = FMath::FloorToInt((entityDataTargetLocation[i].X - origin.X) / cellSize);
-				int32 agentCellY = FMath::FloorToInt((entityDataTargetLocation[i].Y - origin.Y) / cellSize);
-
-				agentCellX = FMath::Clamp(agentCellX, 0, cellWidth - 1);
-				agentCellY = FMath::Clamp(agentCellY, 0, cellHeight - 1);
-
-				bSendData = false;
-				const int32 entityCellID = entityDataCellId[i].ValueInt32;
-
-				if (IsNeighborCellId(entityCellID, agentCellX, agentCellY, cellWidthInt))
-				{
-					const float distSq = FVector::DistSquared(entityDataLocation[i], entityDataTargetLocation[i]);
-
-					if (distSq < 4000000.0f) bSendData = true;
-					else if (distSq < 25000000.0f) bSendData = bSendOnEvenTick;
-					else bSendData = bSendOnFifthTick;
-				}
-				else
-				{
-					bSendData = bSendOnTwentiethTick;
-				}
-				
-				if (!bSendData) continue;
-				
-				indexEntityData++;
-				snapshotRows[indexEntityData].CrowdIndex = i;
-				snapshotRows[indexEntityData].CrowdType = indexDataID;
-				snapshotRows[indexEntityData].CrowdState = entityDataState[i].ValueInt8;
-				snapshotRows[indexEntityData].CrowdConditionAlive = entityDataConditionAlive[i].ValueBool;
-				snapshotRows[indexEntityData].CrowdNewWaypointLocation = entityDataLocation[i];
-				
-				// Per-row trace: VeryVerbose so the default Verbose category gate skips the
-				// FString formatting, which dominated the row-send path in traces.
-				if (indexDataID != 0) UE_LOG(LogFluxPrime, VeryVerbose, TEXT("DEBUG MODE :: SNAPSHOT SYSTEM :: TYPE SEND %d | LOCATION SEND %s"), indexDataID, *entityDataLocation[i].ToString());
-				
-				if (indexEntityData >= MaxBandwidthBuffer-1)
-				{
-					TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Snapshot_BatchDispatch);
-					FFluxPrimeCrowdsSnapshotDataPayload data;
-					data.SnapshotDatas.Append(snapshotData.GetData(), indexEntityData + 1);
-					FInstancedStruct payload = FInstancedStruct::Make(data);
-		
-					OnManagerActionChange->ExecuteIfBound(payload);
-					
-					indexEntityData = INDEX_NONE;
-				}
-			}
-			
-			indexDataID++;
-		}
-		
-		if (!EntityActiveCount.IsEmpty())
-		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Snapshot_ActiveCountDispatch);
-			FFluxPrimeCrowdsSnapshotActiveEntityPayload data;
-			data.SnapshotActiveEntityCountDatas = EntityActiveCount;
-			FInstancedStruct payload = FInstancedStruct::Make(data);
-		
-			OnManagerActionChange->ExecuteIfBound(payload);
-		}
-		
-		if (indexEntityData > INDEX_NONE)
-		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Snapshot_BatchDispatch);
-			FFluxPrimeCrowdsSnapshotDataPayload data;
-			data.SnapshotDatas.Append(snapshotData.GetData(), indexEntityData + 1);
-			FInstancedStruct payload = FInstancedStruct::Make(data);
-		
-			OnManagerActionChange->ExecuteIfBound(payload);
-		}
+		FFluxPrimeSnapshotSystem::Initialized(base);
 	}
 };

@@ -25,6 +25,9 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	
+	/** Registers the managers that take part in generic payload routing. */
+	virtual void CollectManagers(TArray<UFluxPrimeBaseManager*>& Out) const override;
+	
 public:
 	UFUNCTION(BlueprintCallable, BlueprintPure)
 	inline UFluxPrimeCrowdsManager* GetCrowdsManager() const

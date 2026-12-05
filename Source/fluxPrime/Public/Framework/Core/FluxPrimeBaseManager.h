@@ -26,6 +26,11 @@ struct FLUXPRIME_API FModuleExecutor
 	FModuleExecute Execute = nullptr;
 };
 
+/** Server-side outbound payload sink. The base controller binds it to the net manager. */
+DECLARE_DELEGATE_OneParam(FOnFluxPrimeManagerPayload, const FInstancedStruct&);
+
+using FFluxPrimePayloadHandler = TFunction<void(const FInstancedStruct&)>;
+
 UCLASS(Abstract, ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class FLUXPRIME_API UFluxPrimeBaseManager : public UActorComponent
 {
@@ -61,6 +66,30 @@ public:
 	const UFluxPrimeModuleConfiguration* GetManagerConfiguration() const { return ManagerConfiguration; }
 	const UFluxPrimeEntityCatalogConfiguration* GetEntityCatalogIdentity() const { return EntityCatalogIdentity; }
 
+	/**
+	 * Server-side sink. The controller binds this to the net manager, so a manager never needs to
+	 * know which transport carries its payloads.
+	 */
+	FOnFluxPrimeManagerPayload OutboundPayload;
+
+	/** Sends a payload through the bound transport. No-op when unbound (single-player). */
+	void DispatchPayload(const FInstancedStruct& Payload) { OutboundPayload.ExecuteIfBound(Payload); }
+
+	/**
+	 * Registers the inbound handler for one payload struct type.
+	 *
+	 * Registration is the single source of truth for routing: the controller reads
+	 * GetConsumedPayloadStructs to build its type map, and OnNetPayload dispatches by type. This
+	 * replaces per-domain if-chains and keeps each manager owning only its own payloads.
+	 */
+	void RegisterPayloadHandler(const UScriptStruct* PayloadType, FFluxPrimePayloadHandler Handler);
+
+	/** Payload struct types this manager can receive. Used by the controller's routing map. */
+	virtual void GetConsumedPayloadStructs(TArray<const UScriptStruct*>& Out) const;
+
+	/** Default dispatch: invokes the handler registered for the payload type. Unknown types are ignored. */
+	virtual void OnNetPayload(const FInstancedStruct& Payload);
+
 	/** Configuration references used by manager resolution, with explicit optionality. */
 	virtual void GetConfigurationAssets(FFluxPrimeManagerConfigurationAssets& Out) const
 	{
@@ -76,6 +105,10 @@ public:
 	virtual TConstArrayView<FFluxPrimeDebugArchetypeMeta> GetDebugArchetypeMeta() { return {}; }
 	UFluxPrimeBaseManager();
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+	TMap<const UScriptStruct*, FFluxPrimePayloadHandler> PayloadHandlers;
 
 protected:
 	template<typename T>

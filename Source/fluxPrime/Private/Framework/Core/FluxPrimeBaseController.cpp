@@ -3,8 +3,11 @@
 
 #include "Framework/Core/FluxPrimeBaseController.h"
 
+#include "Engine/World.h"
+#include "Framework/Core/FluxPrimeBaseManager.h"
 #include "Framework/Core/FluxPrimeDebugComponent.h"
 #include "Framework/Net/FluxPrimeNetManager.h"
+#include "StructUtils/InstancedStruct.h"
 
 AFluxPrimeBaseController::AFluxPrimeBaseController()
 {
@@ -29,6 +32,96 @@ void AFluxPrimeBaseController::PostInitializeComponents()
 {
 	Super::PostInitializeComponents();
 	SetReplicates(IsReplicated);
+}
+
+void AFluxPrimeBaseController::BeginPlay()
+{
+	Super::BeginPlay();
+
+	// A non-replicated controller has no transport to bind, and calling a multicast RPC on it
+	// would warn. Managers keep working locally; DispatchPayload simply stays unbound.
+	if (!IsReplicated || !NetManager) return;
+
+	if (HasAuthority())
+	{
+		TArray<UFluxPrimeBaseManager*> Managers;
+		CollectManagers(Managers);
+
+		for (UFluxPrimeBaseManager* Manager : Managers)
+		{
+			if (!Manager) continue;
+			Manager->OutboundPayload.BindUObject(NetManager, &UFluxPrimeNetManager::OnActionChange);
+		}
+	}
+	else
+	{
+		NetManager->OnNetManagerActionChange.BindUObject(this, &AFluxPrimeBaseController::RouteInboundPayload);
+	}
+}
+
+void AFluxPrimeBaseController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (NetManager)
+	{
+		NetManager->OnNetManagerActionChange.Unbind();
+	}
+
+	TArray<UFluxPrimeBaseManager*> Managers;
+	CollectManagers(Managers);
+	for (UFluxPrimeBaseManager* Manager : Managers)
+	{
+		if (Manager) Manager->OutboundPayload.Unbind();
+	}
+
+	PayloadRoutes.Reset();
+	bPayloadRoutesBuilt = false;
+
+	Super::EndPlay(EndPlayReason);
+}
+
+void AFluxPrimeBaseController::EnsurePayloadRoutes()
+{
+	if (bPayloadRoutesBuilt) return;
+	bPayloadRoutesBuilt = true;
+	PayloadRoutes.Reset();
+
+	TArray<UFluxPrimeBaseManager*> Managers;
+	CollectManagers(Managers);
+
+	for (UFluxPrimeBaseManager* Manager : Managers)
+	{
+		if (!Manager) continue;
+
+		TArray<const UScriptStruct*> Types;
+		Manager->GetConsumedPayloadStructs(Types);
+
+		for (const UScriptStruct* Type : Types)
+		{
+			if (!Type) continue;
+			PayloadRoutes.FindOrAdd(Type).Add(Manager);
+		}
+	}
+}
+
+void AFluxPrimeBaseController::RouteInboundPayload(const FInstancedStruct& Payload)
+{
+	if (!Payload.IsValid()) return;
+
+	// Built lazily because managers register their handlers during PreLoading, which runs after
+	// this controller's BeginPlay.
+	EnsurePayloadRoutes();
+
+	const TArray<TWeakObjectPtr<UFluxPrimeBaseManager>>* Managers =
+		PayloadRoutes.Find(Payload.GetScriptStruct());
+	if (!Managers) return;
+
+	for (const TWeakObjectPtr<UFluxPrimeBaseManager>& Manager : *Managers)
+	{
+		if (UFluxPrimeBaseManager* Resolved = Manager.Get())
+		{
+			Resolved->OnNetPayload(Payload);
+		}
+	}
 }
 
 TObjectPtr<UFluxPrimeNetManager> AFluxPrimeBaseController::GetNetManager()

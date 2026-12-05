@@ -11,14 +11,14 @@ UFluxPrimeNetManager::UFluxPrimeNetManager()
 
 void UFluxPrimeNetManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	OnCrowdsNetManagerActionChange.Unbind();
+	OnNetManagerActionChange.Unbind();
 	
 	Super::EndPlay(EndPlayReason);
 }
 
 void UFluxPrimeNetManager::MulticastActionChange_Implementation(const FInstancedStruct& payload)
 {
-	OnCrowdsNetManagerActionChange.ExecuteIfBound(payload);
+	OnNetManagerActionChange.ExecuteIfBound(payload);
 }
 
 void UFluxPrimeNetManager::OnActionChange(const FInstancedStruct& payload)

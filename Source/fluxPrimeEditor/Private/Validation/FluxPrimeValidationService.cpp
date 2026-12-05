@@ -189,6 +189,7 @@ namespace
 					Consumer.bServer = bServer;
 					Consumer.bClient = bClient;
 					Consumer.Owner = Owner;
+
 					Out.Add(Consumer);
 					continue;
 				}
@@ -230,6 +231,7 @@ namespace
 					Consumer.bServer = bServer;
 					Consumer.bClient = bClient;
 					Consumer.Owner = Owner;
+
 					Out.Add(Consumer);
 					continue;
 				}
@@ -1250,6 +1252,7 @@ namespace
 
 		TArray<int32> InterpolationIndices;
 		TArray<int32> PrerequisiteIndices;
+		TArray<int32> SnapshotIndices;
 		TArray<int32> RenderIndices;
 
 		for (int32 Index = 0; Index < Systems->Num(); ++Index)
@@ -1264,6 +1267,9 @@ namespace
 			{
 			case EFluxPrimeOrderClass::Interpolation:
 				InterpolationIndices.Add(Index);
+				break;
+			case EFluxPrimeOrderClass::Snapshot:
+				SnapshotIndices.Add(Index);
 				break;
 			case EFluxPrimeOrderClass::Render:
 				RenderIndices.Add(Index);
@@ -1299,6 +1305,18 @@ namespace
 					Role, Context.SystemsConfiguration,
 					FString::Printf(TEXT("SystemFragments[%d]"), Render),
 					TEXT("Move the render system after the interpolation system."));
+			}
+
+			for (const int32 Snapshot : SnapshotIndices)
+			{
+				if (Snapshot < Interpolation) continue;
+				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.SnapshotAfterInterpolation"),
+					FString::Printf(TEXT("Snapshot system at index %d must run before interpolation at index %d; ")
+						TEXT("interpolation consumes the sample the snapshot publishes."),
+						Snapshot, Interpolation),
+					Role, Context.SystemsConfiguration,
+					FString::Printf(TEXT("SystemFragments[%d]"), Snapshot),
+					TEXT("Move the snapshot system before the interpolation system."));
 			}
 		}
 	}

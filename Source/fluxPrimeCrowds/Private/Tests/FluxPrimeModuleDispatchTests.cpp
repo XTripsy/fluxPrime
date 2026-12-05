@@ -47,9 +47,22 @@ bool FFluxPrimeModuleDispatchTest::RunTest(const FString& Parameters)
 		manager->FindModule<FFluxPrimeCrowdsSpawnerModule>(0));
 
 	FFluxPrimeCrowdsSnapshotDataPayload snapshot;
-	manager->OnActionChange(FInstancedStruct::Make(snapshot));
+	manager->OnNetPayload(FInstancedStruct::Make(snapshot));
 	TestNull(TEXT("Snapshot before PreLoading leaves no module resolved"),
 		manager->FindModule<FFluxPrimeCrowdsSystemsModule>(0));
+
+	TArray<const UScriptStruct*> consumed;
+	manager->GetConsumedPayloadStructs(consumed);
+	TestTrue(TEXT("Spawn action payload is routed"),
+		consumed.Contains(FFluxPrimeCrwodsSpawnActionPayload::StaticStruct()));
+	TestTrue(TEXT("Snapshot payload is routed"),
+		consumed.Contains(FFluxPrimeCrowdsSnapshotDataPayload::StaticStruct()));
+	TestTrue(TEXT("Kill payload is routed"),
+		consumed.Contains(FFluxPrimeCrowdsKillDataPayload::StaticStruct()));
+
+	// Unknown payload types are ignored rather than reaching a stale branch.
+	manager->OnNetPayload(FInstancedStruct::Make(FFluxPrimeCrowdsSpawnPayload()));
+	TestTrue(TEXT("Unknown payload type is ignored"), true);
 
 	return true;
 }

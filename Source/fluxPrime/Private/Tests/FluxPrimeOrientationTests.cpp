@@ -5,7 +5,6 @@
 #include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "Generics/Systems/Navigation/FluxPrimeNavigationSystem.h"
 #include "Generics/Systems/FluxPrimeMovementSystem.h"
-#include "Generics/Systems/FluxPrimeVisualInterpolationSystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeOrientationTest, "FluxPrime.Medium.SharedOrientation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -19,14 +18,11 @@ bool FFluxPrimeOrientationTest::RunTest(const FString& Parameters)
 	void* Value = Property->ContainerPtrToValuePtr<void>(Config);
 	TestEqual(TEXT("Legacy yaw default"), Yaw->GetPropertyValue_InContainer(Value), -85.0f);
 	FFluxPrimeMovementSystem Movement;
-	FFluxPrimeVisualInterpolationSystem Interpolation;
 	Movement.MeshOrientation = &Config->MeshOrientation;
-	Interpolation.MeshOrientation = &Config->MeshOrientation;
 	for (float Offset : {-85.0f, 0.0f, 90.0f})
 	{
 		Config->MeshOrientation.ForwardYawOffsetDegrees = Offset;
 		TestEqual(TEXT("Movement orientation"), Movement.MeshOrientation->ToMeshYaw(20.0f), 20.0f + Offset);
-		TestEqual(TEXT("Interpolation agrees"), Interpolation.MeshOrientation->ToMeshYaw(20.0f), 20.0f + Offset);
 		TestEqual(TEXT("Inverse orientation agrees"), Config->MeshOrientation.ToTravelYaw(20.0f + Offset), 20.0f);
 	}
 	auto CheckDefault = [this](UScriptStruct* Type, const void* Object, const TCHAR* Name, float Expected)

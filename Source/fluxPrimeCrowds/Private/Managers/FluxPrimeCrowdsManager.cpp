@@ -21,6 +21,20 @@ UFluxPrimeCrowdsManager::UFluxPrimeCrowdsManager()
 {
 	PrimaryComponentTick.bCanEverTick = true;
 	SetIsReplicatedByDefault(false);
+
+	RegisterNetworkHandlers();
+}
+
+void UFluxPrimeCrowdsManager::RegisterNetworkHandlers()
+{
+	RegisterPayloadHandler(FFluxPrimeCrwodsSpawnActionPayload::StaticStruct(),
+		[this](const FInstancedStruct& Payload) { HandleSpawnAction(Payload); });
+
+	RegisterPayloadHandler(FFluxPrimeCrowdsSnapshotDataPayload::StaticStruct(),
+		[this](const FInstancedStruct& Payload) { HandleSnapshotPayload(Payload); });
+
+	RegisterPayloadHandler(FFluxPrimeCrowdsKillDataPayload::StaticStruct(),
+		[this](const FInstancedStruct& Payload) { HandleKillAction(Payload); });
 }
 
 bool UFluxPrimeCrowdsManager::ValidateAndResolveConfiguration()
@@ -266,7 +280,7 @@ void UFluxPrimeCrowdsManager::InitializedModules()
 			context.hasAuthority = GetOwner()->HasAuthority();
 			context.globalStateCount = GetStateCount();
 			
-			context.onCrowdsManagerActionChange = &OnCrowdsManagerActionChange;
+			context.onOutboundPayload = &OutboundPayload;
 			context.crowdsTarget = &CrowdsTarget;
 			context.getStateID = [this](FGameplayTag Identity)
 			{
@@ -435,7 +449,6 @@ void UFluxPrimeCrowdsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	
 	CrowdsMeshSoftRef.Empty();
 	CrowdsAnimationSoftRef.Empty();
-	OnCrowdsManagerActionChange.Unbind();
 
 	for (auto& data : DataStores)
 	{
@@ -485,7 +498,7 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		data.Rotation = pair->Rotation;
 		data.NewState = pair->NewState;
 	
-		OnCrowdsManagerActionChange.ExecuteIfBound(FInstancedStruct::Make(data));
+		DispatchPayload(FInstancedStruct::Make(data));
 	}
 	
 	if (payload.GetScriptStruct() == FFluxPrimeCrowdsShootRayPayload::StaticStruct())
@@ -520,7 +533,7 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 			data.PlayerId = pair->UniqueId;
 			data.PlayerKillCount = valueKill;
             
-			OnCrowdsManagerActionChange.ExecuteIfBound(FInstancedStruct::Make(data));
+			DispatchPayload(FInstancedStruct::Make(data));
 		}
 	}
 	
@@ -538,51 +551,48 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 	}
 }
 
-void UFluxPrimeCrowdsManager::OnActionChange(const FInstancedStruct& payload)
+void UFluxPrimeCrowdsManager::HandleSpawnAction(const FInstancedStruct& payload)
 {
-	if (payload.GetScriptStruct() == FFluxPrimeCrwodsSpawnActionPayload::StaticStruct())
+	FFluxPrimeCrowdsSpawnerModule* spawnerModule = FindModule<FFluxPrimeCrowdsSpawnerModule>(CrowdsSpawnerModuleIndex);
+	if (!spawnerModule) return;
+
+	const FFluxPrimeCrwodsSpawnActionPayload& data = payload.Get<FFluxPrimeCrwodsSpawnActionPayload>();
+
+	FFluxPrimeCrowdsSpawnerComponentContext context;
+	context.crowdsTypes = &CrowdsTypes;
+	context.dataStores = &DataStores;
+	context.identity = data.Identity;
+	context.rotation = data.Rotation;
+	context.newState = data.NewState;
+	context.getStateID = [this](FGameplayTag Identity)
 	{
-		FFluxPrimeCrowdsSpawnerModule* spawnerModule = FindModule<FFluxPrimeCrowdsSpawnerModule>(CrowdsSpawnerModuleIndex);
-		if (!spawnerModule) return;
-
-		const FFluxPrimeCrwodsSpawnActionPayload& data = payload.Get<FFluxPrimeCrwodsSpawnActionPayload>();
-
-		FFluxPrimeCrowdsSpawnerComponentContext context;
-		context.crowdsTypes = &CrowdsTypes;
-		context.dataStores = &DataStores;
-		context.identity = data.Identity;
-		context.rotation = data.Rotation;
-		context.newState = data.NewState;
-		context.getStateID = [this](FGameplayTag Identity)
-		{
-			return GetStateID(Identity);
-		};
-		
-		for (auto& pairLocation : data.Locations)
-		{
-			context.location = pairLocation;
-			spawnerModule->SpawnNetCrowd(context);
-		}
-	}
+		return GetStateID(Identity);
+	};
 	
-	if (payload.GetScriptStruct() == FFluxPrimeCrowdsSnapshotDataPayload::StaticStruct() ||
-		payload.GetScriptStruct() == FFluxPrimeCrowdsSnapshotActiveEntityPayload::StaticStruct())
+	for (auto& pairLocation : data.Locations)
 	{
-		FFluxPrimeCrowdsSystemsModule* systemsModule = FindModule<FFluxPrimeCrowdsSystemsModule>(CrowdsSystemModuleIndex);
-		if (!systemsModule) return;
+		context.location = pairLocation;
+		spawnerModule->SpawnNetCrowd(context);
+	}
+}
 
-		auto* snapshotSystem = systemsModule->GetSystem<FFluxPrimeCrowdsSnapshotSystem>();
-		if (!snapshotSystem) return;
-		
-		snapshotSystem->SyncData(DataStores, payload);
-	}
+void UFluxPrimeCrowdsManager::HandleSnapshotPayload(const FInstancedStruct& payload)
+{
+	FFluxPrimeCrowdsSystemsModule* systemsModule = FindModule<FFluxPrimeCrowdsSystemsModule>(CrowdsSystemModuleIndex);
+	if (!systemsModule) return;
+
+	auto* snapshotSystem = systemsModule->GetSystem<FFluxPrimeCrowdsSnapshotSystem>();
+	if (!snapshotSystem) return;
 	
-	if (payload.GetScriptStruct() == FFluxPrimeCrowdsKillDataPayload::StaticStruct())
-	{
-		const FFluxPrimeCrowdsKillDataPayload& data = payload.Get<FFluxPrimeCrowdsKillDataPayload>();
-		
-		PlayerKillsData.Add(data.PlayerId, data.PlayerKillCount);
-	}
+	// Sequence filtering, bounds checks, and the apply itself all live in the snapshot system.
+	snapshotSystem->ApplyPayload(DataStores, payload);
+}
+
+void UFluxPrimeCrowdsManager::HandleKillAction(const FInstancedStruct& payload)
+{
+	const FFluxPrimeCrowdsKillDataPayload& data = payload.Get<FFluxPrimeCrowdsKillDataPayload>();
+	
+	PlayerKillsData.Add(data.PlayerId, data.PlayerKillCount);
 }
 
 #if !UE_BUILD_SHIPPING

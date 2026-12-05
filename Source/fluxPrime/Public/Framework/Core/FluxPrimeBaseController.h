@@ -5,8 +5,10 @@
 #include "CoreMinimal.h"
 #include "FluxPrimeBaseController.generated.h"
 
+class UFluxPrimeBaseManager;
 class UFluxPrimeDebugComponent;
 class UFluxPrimeNetManager;
+struct FInstancedStruct;
 
 UCLASS(Abstract, NotBlueprintable, HideCategories=(Rendering, Replication, Collision, Input, 
 			Actor, LOD, Cooking, Transform, Physics, Networking, LevelInstance, HLOD, WorldPartition, DataLayers))
@@ -31,6 +33,21 @@ public:
 protected:
 	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void PostInitializeComponents() override;
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	/** Managers owned by this controller that take part in payload routing. Override and append. */
+	virtual void CollectManagers(TArray<UFluxPrimeBaseManager*>& Out) const {}
+
+private:
+	/** Inbound entry point bound to the net manager's multicast delegate. */
+	void RouteInboundPayload(const FInstancedStruct& Payload);
+
+	/** Builds the payload-type routing map on first use, after managers have registered handlers. */
+	void EnsurePayloadRoutes();
+
+	TMap<const UScriptStruct*, TArray<TWeakObjectPtr<UFluxPrimeBaseManager>>> PayloadRoutes;
+	bool bPayloadRoutesBuilt = false;
 		
 public:
 	TObjectPtr<UFluxPrimeNetManager> GetNetManager();

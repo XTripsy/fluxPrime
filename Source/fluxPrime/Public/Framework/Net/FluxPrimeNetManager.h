@@ -16,7 +16,7 @@ class FLUXPRIME_API UFluxPrimeNetManager : public UActorComponent
 	GENERATED_BODY()
 	
 public:
-	FOnNetManagerActionChange OnCrowdsNetManagerActionChange;
+	FOnNetManagerActionChange OnNetManagerActionChange;
 	
 public:
 	UFluxPrimeNetManager();

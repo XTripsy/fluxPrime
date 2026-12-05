@@ -5,7 +5,6 @@
 
 #include "Framework/Core/FluxPrimeDebugComponent.h"
 #include "Managers/FluxPrimeCrowdsManager.h"
-#include "Framework/Net/FluxPrimeNetManager.h"
 
 AFluxPrimeCrowdsController::AFluxPrimeCrowdsController()
 {
@@ -19,15 +18,13 @@ void AFluxPrimeCrowdsController::BeginPlay()
 {
 	Super::BeginPlay();
 	
-	if (HasAuthority())
-	{
-		CrowdsManager->OnCrowdsManagerActionChange.BindUObject(NetManager, &UFluxPrimeNetManager::OnActionChange);
-	}
-	else
-	{
-		NetManager->OnCrowdsNetManagerActionChange.BindUObject(CrowdsManager, &UFluxPrimeCrowdsManager::OnActionChange);
-	}
-	
+	// Transport binding is generic: the base controller binds the net manager to every manager in
+	// CollectManagers and routes inbound payloads by struct type.
 	CrowdsManager->PreLoading();
 	EntityDebug->BindManager(CrowdsManager);
+}
+
+void AFluxPrimeCrowdsController::CollectManagers(TArray<UFluxPrimeBaseManager*>& Out) const
+{
+	if (CrowdsManager) Out.Add(CrowdsManager);
 }

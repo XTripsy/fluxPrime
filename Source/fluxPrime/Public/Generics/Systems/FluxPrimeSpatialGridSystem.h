@@ -72,6 +72,10 @@ private:
     TArray<int32> TouchedCells;
     bool IsAllDataValid = true;
     
+public:
+    /** Public read-only check for owners that compose a grid. */
+    bool IsDataValid() const { return IsAllDataValid; }
+    
 private:
     void TryInitializedData(FFluxPrimeArchetypeDataStore& dataStore, FFluxPrimeSpatialGridDataConfig dataConfig, int16& dataID)
     {
@@ -94,6 +98,9 @@ public:
     void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
     {
         TotalCells = CellWidth * CellHeight;
+        // Reset the running member total: Initialized can be called again, and a stale total
+        // multiplies the GridMembers allocation on every call.
+        TotalEntity = 0;
         
         int32 countData = dataStores.Num();
         EntityDataLocationID.Init(0, countData);

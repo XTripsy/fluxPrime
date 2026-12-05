@@ -20,8 +20,6 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "Crowds | Crowds Manager | Targets", meta = (AllowPrivateAccess = true))
 	TArray<FFluxPrimeTargetCatalog> CrowdsTarget;
 	
-	FOnCrowdsManagerActionChange OnCrowdsManagerActionChange;
-	
 private:
 	UPROPERTY()
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>> CrowdsComponents;
@@ -102,8 +100,16 @@ protected:
 	
 public:
 	void RequestAction(const FInstancedStruct& payload);
-	void OnActionChange(const FInstancedStruct& payload);
-	
+
+private:
+	/** Registers the inbound payload types this manager owns with the base routing table. */
+	void RegisterNetworkHandlers();
+
+	void HandleSpawnAction(const FInstancedStruct& payload);
+	void HandleSnapshotPayload(const FInstancedStruct& payload);
+	void HandleKillAction(const FInstancedStruct& payload);
+
+public:
 	inline const TMap<FUniqueNetIdRepl, int32>& GetPlayerKillsData() const { return PlayerKillsData; }
 	inline const TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>>& GetResolvedCrowdIdentities() const { return ResolvedCrowdIdentities; }
 

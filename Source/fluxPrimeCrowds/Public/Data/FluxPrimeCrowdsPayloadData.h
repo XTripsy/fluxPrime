@@ -4,9 +4,76 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "Framework/Systems/FluxPrimeSnapshotSystem.h"
 #include "FluxPrimeCrowdsPayloadData.generated.h"
 
 class UFluxPrimeCrowdsIdentity;
+
+/**
+ * One replicated crowd row.
+ *
+ * Lives in the crowds module because it is the crowd domain's wire format, not core's. The core
+ * snapshot base treats rows as opaque bytes and never includes this header.
+ */
+USTRUCT()
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSnapshotData
+{
+	GENERATED_BODY()
+	
+	UPROPERTY()
+	int16 CrowdIndex = INDEX_NONE;
+	
+	UPROPERTY()
+	int8 CrowdType = INDEX_NONE;
+	
+	UPROPERTY()
+	int8 CrowdState = INDEX_NONE;
+	
+	UPROPERTY()
+	bool CrowdConditionAlive = false;
+	
+	UPROPERTY()
+	FVector_NetQuantize10 CrowdNewWaypointLocation = FVector::ZeroVector;
+
+	/** Travel yaw in degrees. Crowd movement is planar, so pitch and roll are never replicated. */
+	UPROPERTY()
+	float CrowdYaw = 0.0f;
+};
+
+/**
+ * One authoritative snapshot.
+ *
+ * Rows and the exact active counts travel together. Sending them atomically removes the old
+ * "one row beyond the active count" sentinel, so the client never renders one entity less than the
+ * server and never needs a row that has not been spawned yet.
+ */
+USTRUCT()
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSnapshotDataPayload
+{
+	GENERATED_BODY()
+	
+	UPROPERTY()
+	FFluxPrimeSnapshotEnvelope Envelope;
+
+	UPROPERTY()
+	TArray<FFluxPrimeCrowdsSnapshotData> SnapshotDatas;
+
+	/** Exact active prefix per archetype, captured at the same instant as the rows. */
+	UPROPERTY()
+	TArray<int32> SnapshotActiveEntityCountDatas;
+};
+
+USTRUCT()
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsKillDataPayload
+{
+	GENERATED_BODY()
+	
+	UPROPERTY()
+	FUniqueNetIdRepl PlayerId;
+	
+	UPROPERTY()
+	int32 PlayerKillCount = INDEX_NONE;
+};
 
 USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSpawnPayload

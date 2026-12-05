@@ -40,7 +40,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSystemsModuleContext
 	/** One validated animation asset per archetype, in the same order. */
 	TArray<TObjectPtr<UFluxPrimeAnimationData>>* resolvedAnimationData = nullptr;
 	
-	FOnCrowdsManagerActionChange* onCrowdsManagerActionChange = nullptr;
+	FOnFluxPrimePayload* onOutboundPayload = nullptr;
 	TArray<FFluxPrimeTargetCatalog>* crowdsTarget = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
 	
@@ -207,11 +207,10 @@ public:
 		for (int i = 0; i < SystemFragments.Num(); ++i)
 		{
 			FInstancedStruct& fragment = SystemFragments[i];
-			// All three consumers share the same asset-owned orientation for this module's lifetime.
+			// Server-side consumers share the asset-owned orientation for this module's lifetime.
+			// Interpolation does not: it uses the travel yaw replicated with each row.
 			if (auto* Movement = fragment.GetMutablePtr<FFluxPrimeMovementSystem>())
 				Movement->MeshOrientation = &SystemsConfiguration->MeshOrientation;
-			if (auto* Interpolation = fragment.GetMutablePtr<FFluxPrimeVisualInterpolationSystem>())
-				Interpolation->MeshOrientation = &SystemsConfiguration->MeshOrientation;
 			if (auto* Ability = fragment.GetMutablePtr<FFluxPrimeCrowdsAbilitySystem>())
 				Ability->MeshOrientation = &SystemsConfiguration->MeshOrientation;
 			
@@ -423,7 +422,7 @@ public:
 				
 				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
 				FFluxPrimeVisualInterpolationSystem& system = Executor.Data->GetMutable<FFluxPrimeVisualInterpolationSystem>();
-				system.Initialized(*context.dataStores);
+				system.Initialized(*context.dataStores, context.world);
 			}
 			
 			if (auto* pairSystem = fragment.GetPtr<FFluxPrimeCrowdsSnapshotSystem>())
@@ -436,7 +435,7 @@ public:
 				tempContext.dataStores = context.dataStores;
 				tempContext.world = context.world;
 				tempContext.hasAuthority = context.hasAuthority;
-				tempContext.onManagerActionChange = context.onCrowdsManagerActionChange;
+				tempContext.onOutboundPayload = context.onOutboundPayload;
 				
 				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
 				FFluxPrimeCrowdsSnapshotSystem& system = Executor.Data->GetMutable<FFluxPrimeCrowdsSnapshotSystem>();

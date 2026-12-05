@@ -3,7 +3,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "NativeGameplayTags.h"
 #include "Generics/Systems/FluxPrimeMovementSystem.h"
-#include "Generics/Systems/FluxPrimeVisualInterpolationSystem.h"
 #include "Systems/State/StateLogics/FluxPrimeCrowdsAbilityState.h"
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ReaimAcceleration, "FluxPrime.Tests.Reaim.Acceleration");
@@ -246,7 +245,6 @@ bool FFluxPrimeReaimHoldPipelineTest::RunTest(const FString& Parameters)
 	Store.AddBuffer(TAG_ReaimVelocity, TBaseStructure<FVector>::Get(), sizeof(FVector), 1);
 	Store.AddBuffer(TAG_ReaimSpeed, FFluxPrimeWrapperFloat::StaticStruct(), sizeof(FFluxPrimeWrapperFloat), 1);
 	FFluxPrimeMovementSystem Movement;
-	FFluxPrimeVisualInterpolationSystem Interpolation;
 	auto Config = [](FFluxPrimeDataConfig& Data, FGameplayTag Tag, UScriptStruct* Type)
 	{
 		Data.EntityDataTag = Tag;
@@ -258,22 +256,18 @@ bool FFluxPrimeReaimHoldPipelineTest::RunTest(const FString& Parameters)
 	Config(Movement.DataTagConfig.EntityDataAccelerationConfig, TAG_ReaimAcceleration, TBaseStructure<FVector>::Get());
 	Config(Movement.DataTagConfig.EntityDataVelocityConfig, TAG_ReaimVelocity, TBaseStructure<FVector>::Get());
 	Config(Movement.DataTagConfig.EntityDataMaxSpeedConfig, TAG_ReaimSpeed, FFluxPrimeWrapperFloat::StaticStruct());
-	Config(Interpolation.DataTagConfig.EntityDataLocationConfig, TAG_ReaimLocation, TBaseStructure<FVector>::Get());
-	Config(Interpolation.DataTagConfig.EntityDataRotationConfig, TAG_ReaimRotation, TBaseStructure<FRotator>::Get());
-	Config(Interpolation.DataTagConfig.EntityDataCurrentWaypointLocationConfig, TAG_ReaimWaypoint, TBaseStructure<FVector>::Get());
 	Movement.MeshOrientation = &Fixture.Orientation;
-	Interpolation.MeshOrientation = &Fixture.Orientation;
 	Movement.Initialized(Fixture.Stores);
-	Interpolation.Initialized(Fixture.Stores);
 	Fixture.SetRow(0, ReaimTestLocation, 0.0f, FVector(100, 1000, 0));
 	Fixture.Buffer<FVector>(TAG_ReaimAcceleration)[0] = FVector(0, 500, 0);
 	Fixture.Buffer<FVector>(TAG_ReaimVelocity)[0] = FVector(200, 0, 0);
 	Fixture.Buffer<FFluxPrimeWrapperFloat>(TAG_ReaimSpeed)[0].ValueFloat = 200;
 	Fixture.Run(0, 0.1f);
+	// Movement owns the transform wherever it runs; visual interpolation is client-only and never
+	// shares a frame with it, so this pipeline is exercised by movement alone.
 	Movement.ExecuteSystem(0.1f, Fixture.Stores);
-	Interpolation.ExecuteSystem(0.1f, Fixture.Stores);
-	TestTrue(TEXT("Interpolation preserves attack facing after separation"), FMath::IsNearlyEqual(Fixture.Yaw(0), 18.0f, 0.01f));
-	TestTrue(TEXT("Interpolation preserves the bounded hold push"), Fixture.Buffer<FVector>(TAG_ReaimLocation)[0].Equals(FVector(100, 10, 0)));
+	TestTrue(TEXT("Movement preserves attack facing after separation"), FMath::IsNearlyEqual(Fixture.Yaw(0), 18.0f, 0.01f));
+	TestTrue(TEXT("Movement preserves the bounded hold push"), Fixture.Buffer<FVector>(TAG_ReaimLocation)[0].Equals(FVector(100, 10, 0)));
 	TestTrue(TEXT("Hold has no stale waypoint after separation"), Fixture.Buffer<FVector>(TAG_ReaimWaypoint)[0].Equals(Fixture.Buffer<FVector>(TAG_ReaimLocation)[0]));
 	return true;
 }

@@ -57,7 +57,10 @@ enum class EFluxPrimeModuleRole : uint8
 
 enum class EFluxPrimeOrderClass : uint8
 {
+	/** Reads authoritative state and must run before replication captures it. */
 	Prerequisite,
+	/** Captures replicated state; must run before interpolation and after simulation. */
+	Snapshot,
 	Neutral,
 	Interpolation,
 	Render
