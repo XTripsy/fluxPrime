@@ -3,7 +3,7 @@
 
 #include "FluxPrimeCrowdsController.h"
 
-#include "Debug/FluxPrimeCrowdsDebugComponent.h"
+#include "Framework/Core/FluxPrimeDebugComponent.h"
 #include "Managers/FluxPrimeCrowdsManager.h"
 #include "Framework/Net/FluxPrimeNetManager.h"
 

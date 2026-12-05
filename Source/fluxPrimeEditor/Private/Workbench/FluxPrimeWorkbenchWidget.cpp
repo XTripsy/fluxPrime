@@ -500,7 +500,7 @@ namespace FluxPrimeWorkbench
 			.AutoWrapText(true)
 			.Text(FText::FromString(TEXT("Workspace configs: drop Manager, DataStore, Systems, Debug or Catalog assets here.")))
 		];
-		AddConfigSlot(Configs, TEXT("Manager"), Session->ManagerConfig.Get(), [this] { Session->ManagerConfig.Reset(); });
+		AddConfigSlot(Configs, TEXT("Module"), Session->ModuleConfig.Get(), [this] { Session->ModuleConfig.Reset(); });
 		AddConfigSlot(Configs, TEXT("DataStore"), Session->ResolveEffectiveDataStore(), [this] { Session->DataStoreOverride.Reset(); });
 		AddConfigSlot(Configs, TEXT("Systems"), Session->ResolveEffectiveSystemsConfig(), [this] { Session->SystemsConfigOverride.Reset(); });
 		AddConfigSlot(Configs, TEXT("Debug"), Session->DebugConfig.Get(), [this] { Session->DebugConfig.Reset(); });
@@ -931,7 +931,7 @@ namespace FluxPrimeWorkbench
 		{
 			return Asset && (Asset == Object || Asset->GetOutermost() == Package);
 		};
-		if (Same(Session->ManagerConfig.Get()) || Same(Session->DataStoreOverride.Get()) ||
+		if (Same(Session->ModuleConfig.Get()) || Same(Session->DataStoreOverride.Get()) ||
 			Same(Session->SystemsConfigOverride.Get()) || Same(Session->DebugConfig.Get()) ||
 			Same(Session->TargetCatalog.Get()))
 		{

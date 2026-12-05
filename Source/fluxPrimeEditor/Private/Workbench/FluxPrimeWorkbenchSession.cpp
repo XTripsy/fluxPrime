@@ -14,7 +14,7 @@
 UFluxPrimeDataStoreConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveDataStore() const
 {
 	if (DataStoreOverride.IsValid()) return DataStoreOverride.Get();
-	const UFluxPrimeModuleConfiguration* Manager = ManagerConfig.Get();
+	const UFluxPrimeModuleConfiguration* Manager = ModuleConfig.Get();
 	if (!Manager) return nullptr;
 	const UFluxPrimeDataStoreConfiguration* Result = nullptr;
 	for (const FInstancedStruct& Fragment : Manager->ModuleFragments)
@@ -30,7 +30,7 @@ UFluxPrimeDataStoreConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveDa
 UFluxPrimeSystemsConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveSystemsConfig() const
 {
 	if (SystemsConfigOverride.IsValid()) return SystemsConfigOverride.Get();
-	const UFluxPrimeModuleConfiguration* Manager = ManagerConfig.Get();
+	const UFluxPrimeModuleConfiguration* Manager = ModuleConfig.Get();
 	if (!Manager) return nullptr;
 	const UFluxPrimeSystemsConfiguration* Result = nullptr;
 	for (const FInstancedStruct& Fragment : Manager->ModuleFragments)
@@ -49,7 +49,7 @@ UFluxPrimeSystemsConfiguration* FFluxPrimeWorkbenchSession::ResolveEffectiveSyst
 FFluxPrimeResolvedProfile FFluxPrimeWorkbenchSession::ResolveContext() const
 {
 	FFluxPrimeResolvedProfile Context;
-	Context.ManagerConfiguration = ManagerConfig.Get();
+	Context.ManagerConfiguration = ModuleConfig.Get();
 	Context.EntityCatalog = TargetCatalog.Get();
 	Context.DataStoreIdentity = ResolveEffectiveDataStore();
 	Context.SystemsConfiguration = ResolveEffectiveSystemsConfig();
@@ -84,7 +84,7 @@ FFluxPrimeValidationReport FFluxPrimeWorkbenchSession::Validate() const
 bool FFluxPrimeWorkbenchSession::AddAsset(UObject* Asset)
 {
 	if (!Asset) return false;
-	if (auto* Manager = Cast<UFluxPrimeModuleConfiguration>(Asset)) ManagerConfig = Manager;
+	if (auto* Manager = Cast<UFluxPrimeModuleConfiguration>(Asset)) ModuleConfig = Manager;
 	else if (auto* Data = Cast<UFluxPrimeDataStoreConfiguration>(Asset)) DataStoreOverride = Data;
 	else if (auto* Systems = Cast<UFluxPrimeSystemsConfiguration>(Asset)) SystemsConfigOverride = Systems;
 	else if (auto* Debug = Cast<UFluxPrimeDebugConfiguration>(Asset)) DebugConfig = Debug;
@@ -112,6 +112,6 @@ bool FFluxPrimeWorkbenchSession::AddAsset(UObject* Asset)
 void FFluxPrimeWorkbenchSession::PopulateFromManagerConfig(UFluxPrimeModuleConfiguration* InManagerConfig)
 {
 	if (InManagerConfig) { AddAsset(InManagerConfig); return; }
-	ManagerConfig.Reset();
+	ModuleConfig.Reset();
 	OnSessionChanged.Broadcast();
 }

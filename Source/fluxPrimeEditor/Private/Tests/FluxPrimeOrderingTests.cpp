@@ -41,13 +41,6 @@ namespace
 		}
 	};
 
-	TArray<int32> IndicesOf(const TArray<FInstancedStruct>& Fragments)
-	{
-		TArray<int32> Result;
-		for (int32 Index = 0; Index < Fragments.Num(); ++Index) Result.Add(Index);
-		return Result;
-	}
-
 	/** Sets the protected transition array through reflection, matching the runtime layout. */
 	void SetTransitions(FFluxPrimeBaseStateTransition& Transition, const TArray<FInstancedStruct>& Fragments)
 	{

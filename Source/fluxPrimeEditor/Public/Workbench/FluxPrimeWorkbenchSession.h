@@ -14,7 +14,7 @@ class UFluxPrimeBaseEntityConfiguration;
 
 struct FLUXPRIMEEDITOR_API FFluxPrimeWorkbenchSession : public TSharedFromThis<FFluxPrimeWorkbenchSession>
 {
-	TWeakObjectPtr<UFluxPrimeModuleConfiguration> ManagerConfig;
+	TWeakObjectPtr<UFluxPrimeModuleConfiguration> ModuleConfig;
 	TWeakObjectPtr<UFluxPrimeDataStoreConfiguration> DataStoreOverride;
 	TWeakObjectPtr<UFluxPrimeSystemsConfiguration> SystemsConfigOverride;
 	TWeakObjectPtr<UFluxPrimeDebugConfiguration> DebugConfig;

@@ -8,6 +8,8 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "FluxPrimeBaseStateTransition.generated.h"
 
+struct FFluxPrimeArchetypeDataStore;
+
 using FFluxPrimeTransitionConditionExecute = bool (*)(FInstancedStruct&, const int32, const int32, FFluxPrimeArchetypeDataStore&);
 
 struct FFluxPrimeStateTransitionExecutor

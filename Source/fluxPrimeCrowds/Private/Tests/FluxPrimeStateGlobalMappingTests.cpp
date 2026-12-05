@@ -3,6 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Data/FluxPrimeCrowdsIdentity.h"
 #include "Systems/State/FluxPrimeCrowdsStateMachineSystem.h"
+#include "Systems/State/StateLogics/FluxPrimeCrowdsIdleState.h"
+#include "Systems/State/StateLogics/FluxPrimeCrowdsWalkState.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Data/FluxPrimeStateData.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"

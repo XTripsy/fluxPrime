@@ -1,16 +1,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "StateLogics/FluxPrimeCrowdsWalkState.h"
-#include "FluxPrimeCrowdsStateTransition.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Data/FluxPrimeStateData.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateMachineSystem.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Generics/Data/FluxPrimeMeshOrientationConfig.h"
-#include "StateLogics/FluxPrimeCrowdsAbilityState.h"
-#include "StateLogics/FluxPrimeCrowdsDeadState.h"
-#include "StateLogics/FluxPrimeCrowdsIdleState.h"
 #include "FluxPrimeCrowdsStateMachineSystem.generated.h"
 
 USTRUCT()

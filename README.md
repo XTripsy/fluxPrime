@@ -1,148 +1,68 @@
 # fluxPrime
 
-> High-performance, ECS-inspired crowd simulation framework for Unreal Engine 5 built with Data-Oriented Design (DOD), tag-addressed Structure-of-Arrays (SoA), Vertex Animation Textures (VAT), and Instanced Static Mesh Components (ISMC).
+**Version:** `0.3.1` (Experimental)
 
-**Current Version:** `0.2.1` (Experimental)  
-**Target Engine:** Unreal Engine 5.6  
+**Engine:** Unreal Engine 5.6
 
----
+fluxPrime is a C++ crowd simulation plugin using tag-addressed Structure-of-Arrays (SoA), pooled entities, Vertex Animation Textures (VAT), and instanced static meshes. Agents occupy rows in per-archetype buffers rather than owning an Actor each. Data assets compose module, system, state, ability, and notify fragments.
 
-## Overview
+## Modules
 
-**fluxPrime** is an experimental Unreal Engine plugin designed to simulate, network, and render large-scale crowds efficiently without the lifecycle, ticking, or memory overhead of per-agent `AActor` or `UObject` instances.
+| Module | Type | Responsibility |
+| --- | --- | --- |
+| `fluxPrime` | Runtime | Framework storage, configuration classes, dispatch, networking transport, capability contracts, debug infrastructure, and generic simulation/render systems |
+| `fluxPrimeCrowds` | Runtime | Crowd controller and managers, spawning, targeting, state/ability/notify logic, snapshots, compaction, and Niagara projectile integration |
+| `fluxPrimeEditor` | Editor | Authoring, Workbench, configuration resolution, validation, and asset audit tools |
 
-Instead of treating each crowd agent as an individual Actor, **fluxPrime** represents agents as lightweight rows inside contiguous, archetype-pooled **Structure-of-Arrays (SoA)** memory buffers. Gameplay designers compose data schemas, state machines, and simulation pipelines using `UPrimaryDataAsset` and `FInstancedStruct` presets in the Editor, while the C++ runtime executes cache-friendly, struct-based systems over active entity ranges.
+Source lives in `Source/<module>/Public` and `Source/<module>/Private`. Consumers of crowd APIs must depend on `fluxPrimeCrowds`, not just `fluxPrime`. Core and editor tooling use framework contracts rather than a build dependency on the crowds module.
 
-Suitable for large-scale scenarios such as:
-- Zombie hordes & survival waves
-- Ambient NPC crowds
-- RTS & large-scale tactical units
-- Swarm & boid simulations
+## Configuration
 
----
+Runtime configuration classes live in `Source/fluxPrime/Public/Framework/Configurations/`:
 
-## Core Goals
+- `UFluxPrimeModuleConfiguration`: ordered `ModuleFragments`.
+- `UFluxPrimeSystemsConfiguration`: ordered `SystemFragments` and mesh orientation.
+- `UFluxPrimeEntityCatalogConfiguration`: archetype entries and pool capacities.
+- `UFluxPrimeDataStoreConfiguration`: gameplay tags, struct types, and client availability for buffers.
+- `UFluxPrimeStateConfiguration`: state and transition authoring.
+- `UFluxPrimeBaseEntityConfiguration`: shared entity fields and domain capabilities.
+- `UFluxPrimeDebugConfiguration`: debug systems and budgets.
 
-- **Cache-Friendly Runtime:** Contiguous SoA memory buffers per archetype with swap-based data compaction (`O(1)` removal without heap fragmentation).
-- **Designer-Friendly Authoring:** Modular `FInstancedStruct` system/state fragments stored in `UPrimaryDataAsset` presets—add, remove, or swap systems per configuration without touching C++.
-- **Server-Authoritative Multiplayer:** Asymmetric ("Dumb Client") initialization with quantized, spatial-filtered, batched snapshot replication.
-- **Physics-Free Crowd Queries:** Grid-accelerated mathematical raycasting, Boids avoidance, and 2.5D baked terrain height lookups instead of heavy per-agent Chaos Physics bodies.
-- **Scalable Rendering:** Zero skeletal mesh evaluation via Unreal's `AnimToTexture` (VAT) paired with batched `InstancedStaticMeshComponent` (ISMC) transform updates.
+`UFluxPrimeCrowdsIdentity`, in `Source/fluxPrimeCrowds/Public/Data/FluxPrimeCrowdsIdentity.h`, extends the base entity configuration with animation and crowd gameplay properties. `UFluxPrimeAnimationData` lives in `Source/fluxPrime/Public/Generics/Data/FluxPrimeAnimationIdentity.h` and derives from the AnimToTexture data asset.
 
----
+Some serialized properties retain older names: the manager's `ManagerConfiguration` points to `UFluxPrimeModuleConfiguration`, and `EntityCatalogIdentity` points to `UFluxPrimeEntityCatalogConfiguration`. Do not infer class names from those property names.
 
-## Architecture
+## Runtime
 
-**fluxPrime** separates authoring assets (`UPrimaryDataAsset`), world orchestration (`AActor` / `UActorComponent` / `UWorldSubsystem`), and pure C++ `USTRUCT` simulation systems:
+The world subsystem forwards typed `FInstancedStruct` requests to the crowd manager. The manager validates catalog identities, loads mesh/animation assets, creates one ISMC per archetype, and initializes authored modules. The data module allocates typed tag buffers; the systems module copies system fragments and registers authority-appropriate executors.
 
-```text
-Authoring Layer (UPrimaryDataAsset + FInstancedStruct)
- ├── UFluxPrimeEntityCatalogIdentity   (Archetype mesh, stats, pool capacity)
- ├── UFluxPrimeDataStoreIdentity       (SoA GameplayTag -> Component type schema)
- ├── UFluxPrimeStateIdentity           (FSM states & transition fragments)
- ├── UManagerConfiguration             (Runtime module fragments)
- └── USystemsConfiguration             (Runtime system fragments & mesh orientation)
-        │
-        ▼
-Orchestration & Networking Layer
- ├── AFluxPrimeCrowdsController        (Level host actor & authority delegate wiring)
- ├── UFluxPrimeCrowdsManager           (Owns archetype DataStores, module/system ticks)
- ├── UFluxPrimeNetManager              (Server-to-client Unreliable Multicast snapshots)
- ├── UFluxPrimeCrowdsTargetManager     (Player-owned component for Server Reliable RPCs)
- └── UFluxPrimeCrowdsWorldSubsystem    (External gameplay facade via FInstancedStruct payloads)
-        │
-        ▼
-Simulation & Rendering Pipeline (USTRUCT Systems over SoA Buffers)
- ├── Core / Generic Systems
- │    ├── FFluxPrimeSpatialGridSystem         (Prefix-sum dense spatial partitioning)
- │    ├── FFluxPrimeNavigationSystem          (Recast/Detour pathfinding & corridors)
- │    ├── FFluxPrimeBoidsSystem               (Spatial-grid neighbor separation)
- │    ├── FFluxPrimeMovementSystem            (Kinematic steering & velocity integration)
- │    ├── FFluxPrimeGroundHeightSystem        (2.5D multi-layer baked terrain height)
- │    ├── FFluxPrimeRaycastSystem             (Grid-accelerated segment-to-point hit query)
- │    ├── FFluxPrimeHealthSystem              (Contiguous damage accumulation & health)
- │    ├── FFluxPrimeAnimationSystem           (VAT frame playback & notify dispatching)
- │    ├── FFluxPrimeVisualInterpolationSystem (Client-side VInterpTo / FInterpTo smoothing)
- │    └── FFluxPrimeRenderSystem              (Batched ISMC transform updates)
- └── Crowds Domain Systems
-      ├── FFluxPrimeCrowdsStateMachineSystem  (Integer-indexed FSM & transition evaluation)
-      ├── FFluxPrimeCrowdsTargetSystem        (Priority, load balancing & target stickiness)
-      ├── FFluxPrimeCrowdsAbilitySystem       (Melee sweep & Niagara projectile abilities)
-      ├── FFluxPrimeCrowdsSnapshotSystem      (10 Hz quantized batched network snapshots)
-      ├── FFluxPrimeCrowdsKillEventSystem     (Player kill tracking via FUniqueNetIdRepl)
-      └── FFluxPrimeCrowdsCompactSystem       (Swap-based pool recycling)
-```
+Systems execute in authored order over active rows. Generic systems provide navigation, movement, boids separation, spatial queries, ground alignment, health, VAT playback, interpolation, and rendering. Crowd systems provide state transitions, targeting, abilities, notify handling, recycling, and batched snapshots. Server/client flags select different pipelines; clients receive snapshots rather than duplicating authoritative gameplay.
 
----
+The plugin includes editor validation and runtime data checks, but configuration order and compatible tag/struct mappings still matter. See [architecture](Docs/ARCHITECTURE.md) and [data flow](Docs/DATA_FLOW.md) for ownership and initialization details.
 
-## Key Features
+## Content ownership and migration
 
-### Tag-Addressed SoA & Object Pooling
-- Each archetype allocates a fixed-capacity `FFluxPrimeArchetypeDataStore` with manual raw buffers mapped by `FGameplayTag` during initialization (`O(1)` column pointer access inside hot loops).
-- Dead or despawned agents are recycled via `SwapManualBuffer`, swapping the tail active entity into the vacated slot to keep active entities packed in `[0, ActiveEntityCount)`.
+The plugin is code-only (`CanContainContent: false`). The former 32 plugin sample assets, including the example map and Manny/Quinn VAT samples, have been removed; they were not the production zombie implementation.
 
-### Server-Authoritative ("Dumb Client") Networking
-- **Asymmetric Initialization:** Server and client instances allocate only the SoA buffers and register only the systems required for their respective network authority.
-- **Batched Snapshots:** `FFluxPrimeCrowdsSnapshotSystem` replicates entity states at a configurable rate (default `10 Hz`) using `FVector_NetQuantize10` compression, spatial grid relevancy filtering, and packet batching (`128` entities per batch).
-- **Client Visual Interpolation:** Clients smoothly interpolate position and yaw toward replicated waypoints without running local AI, Boids, or Detour navigation.
+In the Carnifall host, production content is under `D:/UnrealProject/Carnifall/Content/Systems/fluxPrime` (`/Game/Systems/fluxPrime`):
 
-### Spatial Grid & Physics-Free Combat
-- **Prefix-Sum Spatial Grid:** Rebuilds dense spatial cells every frame (`GridCounts`, `GridOffsets`, `GridMembers`) to accelerate Boids separation, network relevancy, and hit detection.
-- **Mathematical Raycast:** `FFluxPrimeRaycastSystem` evaluates segment-to-point intersections directly against spatial grid cells, eliminating the need for Chaos Physics collision on thousands of ISMC instances.
-- **Abilities & Niagara Integration:** Supports Melee sphere-sweep abilities and Niagara particle projectiles (including an opt-in batched Niagara Data Channel pipeline with per-particle damage export).
+- `ModuleConfiguration`, `SystemsConfiguration`, `DataStoreConfiguration`, `EntityCatalogConfiguration`, and `DebugConfiguration`
+- `Crowd_Ranged`, `Crowd_Swarmer`, `CrowdState_Ranged`, and `CrowdState_Swarmer`
+- `BP_FluxPrimeController`, `DC_Dead`, `DC_ProjectileRaged`, and `Test/`
 
-### 2.5D Multi-Layer Baked Ground Height
-- `FFluxPrimeGroundHeightSystem` pre-bakes multi-floor terrain heights into a contiguous 2.5D grid on initialization, allowing `O(1)` runtime vertical ground alignment across uneven terrain and multi-story structures.
+These are host-owned assets, not bundled plugin content. Read the actual assets for configured tags, capacities, fragments, and dependencies; filenames alone do not establish those values.
 
-### VAT Animation & Animation Notifies
-- Integrates with Unreal Engine's **AnimToTexture** plugin to drive skeletal animations via Vertex Animation Textures on ISMC instances.
-- Supports global state mapping (up to 128 states) and frame-accurate `AnimationNotify` fragments (`Ability`, `Dead`, `SpawnVFX`).
+Core redirects are maintained in the plugin's [Config/DefaultfluxPrime.ini](Config/DefaultfluxPrime.ini), including historical names and module-split redirects. Do not treat the host config directory as their canonical location.
 
----
+## Development and documentation
 
-## Data & Execution Flow
+Dependencies include AnimToTexture, Niagara, StructUtils, navigation modules, GameplayTags, and CoreOnline. DataValidation is enabled for editor targets. Module-specific dependencies are declared in each `Source/<module>/<module>.Build.cs`.
 
-```text
-External Gameplay (Weapons, Player Pawns, Spawners)
-       │  (FInstancedStruct Payloads / Server RPCs)
-       ▼
-UFluxPrimeCrowdsWorldSubsystem ──► UFluxPrimeCrowdsManager
-                                          │
-                 ┌────────────────────────┴────────────────────────┐
-                 ▼                                                 ▼
-          [Server Authority]                                [Dumb Client]
-  AI Target ─► Detour Nav ─► Boids & Movement          Receive Snapshot Batches
-       │                                                           │
-  2.5D Ground ─► FSM ─► Ability & Health               Visual Interpolation (Lerp)
-       │                                                           │
-  Compaction ─► Batched Snapshot (10 Hz)               VAT Animation ─► ISMC Render
-```
+- [AGENTS.md](AGENTS.md): workspace ownership and UE 5.6 build/test commands.
+- [Docs/ARCHITECTURE.md](Docs/ARCHITECTURE.md): current module and configuration map.
+- [Docs/DATA_FLOW.md](Docs/DATA_FLOW.md): runtime sequencing and data ownership.
+- [Docs/MODULAR_DEBUG_GUIDE.md](Docs/MODULAR_DEBUG_GUIDE.md): debug usage.
+- `Docs/DECISIONS/`, `Docs/perf/`, and current asset acceptance checklists retain their supporting evidence.
+- `Docs/archive/` contains historical reviews, superseded designs, and implementation plans with their original relative subpaths. They are not current architecture specifications.
 
----
-
-## Technical Stack & Module Dependencies
-
-- **Engine:** Unreal Engine 5.6 (C++)
-- **Core Modules:** `Core`, `CoreUObject`, `Engine`, `GameplayTags`, `StructUtils` (`FInstancedStruct`)
-- **Navigation:** `NavigationSystem`, `Navmesh` (Recast / Detour)
-- **Rendering & VFX:** `AnimToTexture` (VAT), `InstancedStaticMeshComponent` (ISMC), `Niagara`
-- **Networking:** `CoreOnline` (`FUniqueNetIdRepl`), Unreal Replication / RPCs
-
----
-
-## Current Status & Roadmap
-
-**fluxPrime** (`v0.2.1`) is currently an **Experimental** runtime plugin. Core simulation loops execute serially and deterministically on the Game Thread.
-
-### Planned Improvements
-- **Multithreading:** Parallel execution (`ParallelFor` / Unreal Task Graph) across independent archetype simulation loops.
-- **Rendering Culling & LOD:** CPU-side frustum/distance culling and dynamic ISMC mesh LOD management.
-- **FSM Batch Execution:** Grouping entities by state ID to minimize per-entity virtual/function-pointer branching overhead.
-- **Navigation Enhancements:** Multi-corner waypoint buffering and shared spatial cell corridors for dense crowds.
-- **Audio Notifies & Editor Tooling:** Full audio playback support for `SpawnSFX` notifies and automated asset validation utilities.
-
----
-
-## Vision
-
-**fluxPrime** aims to provide a transparent, lightweight, and extensible C++ crowd framework for Unreal Engine—bridging the performance of Data-Oriented Design with the accessibility of Unreal's DataAsset and `FInstancedStruct` workflows.
+`Docs/` is local and gitignored in this workspace. No performance target or gameplay acceptance result is implied by this overview.
