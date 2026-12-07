@@ -13,8 +13,8 @@
 * **Tag-Addressed SoA Storage (`FFluxPrimeArchetypeDataStore`):** Separates entity attributes into contiguous typed raw buffers keyed by `FGameplayTag`, keeping active entities packed in `[0, ActiveEntityCount)` for cache-friendly iteration and fast swap-back compaction.
 * **Zero-Actor Agent Overhead:** Simulates thousands of pooled agents without `AActor` or `UCharacterMovementComponent` ticks, driving visuals through batched `UInstancedStaticMeshComponent` transforms and VAT frame playback.
 * **Composable Fragment Architecture:** Authors modules, simulation systems, state machines, transitions, abilities, and animation notifies as polymorphic `FInstancedStruct` fragments inside `UPrimaryDataAsset` configurations.
-* **Authority-Aware Multiplayer Pipeline:** Separates server and client execution pipelines—servers run authoritative gameplay, navigation, and combat, while clients receive quantized snapshots for visual interpolation.
-* **Integrated Editor Workbench (`fluxPrimeEditor`):** Provides a session-based docking workbench (`Tools → fluxPrime → Workbench`), visual state machine graph, scoped schema-tag binding, system auto-sorting, and cross-asset Data Validation.
+* **Authority-Aware Multiplayer Pipeline:** Separates server and client execution pipelines—servers run authoritative gameplay, navigation, combat, and the core Non-Virtual Interface (NVI) `FFluxPrimeSnapshotSystem` (`FFluxPrimeCrowdsSnapshotSystem`), while clients receive sequence-gated snapshots and run client-only `FFluxPrimeVisualInterpolationSystem`.
+* **Integrated Editor Workbench (`fluxPrimeEditor`):** Provides an embedded Slate docking workbench (`SFluxPrimeDockSpace` under **Window → FluxPrime → FluxPrime Entity & Behavior Workbench**), visual state machine graph, scoped schema-tag binding, system auto-sorting, and cross-asset Data Validation decoupled from `fluxPrimeCrowds` via `Framework/Capabilities/`.
 
 ---
 
@@ -60,7 +60,7 @@ The plugin enforces strict unidirectional dependencies across three modules (`fl
 Because `fluxPrime` is code-only (`CanContainContent: false`), all configuration assets, VAT textures/materials, and controller Blueprints live in your project's `Content/` folder.
 
 1. **Bake VAT Assets:** Prepare your `UStaticMesh` and bake animations using Unreal's `AnimToTexture` pipeline into a `UFluxPrimeAnimationData` asset (configuring clip frame ranges and notify entries).
-2. **Author Core Configurations:** Right-click in the Content Browser under **fluxPrime** (or open **Tools → fluxPrime → Workbench**) to create:
+2. **Author Core Configurations:** Right-click in the Content Browser under **fluxPrime** (or open **Window → FluxPrime → FluxPrime Entity & Behavior Workbench**) to create:
    * `UFluxPrimeDataStoreConfiguration`: Bind `FGameplayTag` keys to `UScriptStruct` buffer types and mark which buffers replicate to clients.
    * `UFluxPrimeStateConfiguration`: Define state nodes (`Idle`, `Walk`, `Ability`, `Dead`) and ordered transitions.
    * `UFluxPrimeCrowdsIdentity`: Link your mesh, `UFluxPrimeAnimationData`, state asset, pool size, and combat/movement stats.
@@ -77,8 +77,8 @@ Because `fluxPrime` is code-only (`CanContainContent: false`), all configuration
 1. **Initialization:** `UFluxPrimeCrowdsWorldSubsystem` forwards typed `FInstancedStruct` requests to `UFluxPrimeCrowdsManager`, which validates catalog entries, creates one ISMC per archetype, and initializes authored `ModuleFragments`.
 2. **Buffer Allocation:** The data module allocates typed tag buffers per archetype; the systems module copies system fragments and binds authority-appropriate executors.
 3. **Ordered Tick:** Systems execute sequentially over active rows `[0, ActiveEntityCount)`:
-   * **Generic Systems (`fluxPrime`):** Recast/Detour navigation, kinematic movement, boids separation, spatial grid queries, ground height alignment, health, VAT playback, visual interpolation, and ISMC rendering.
-   * **Crowd Systems (`fluxPrimeCrowds`):** State transitions, target acquisition, melee/projectile abilities, animation notifies, pool compaction, and batched network snapshots.
+   * **Generic Systems (`fluxPrime`):** Recast/Detour navigation, kinematic movement, boids separation, spatial grid queries, ground height alignment, health, VAT playback, client-only replicated visual interpolation (`FFluxPrimeVisualInterpolationSystem`), NVI snapshot framing (`FFluxPrimeSnapshotSystem`), and ISMC rendering.
+   * **Crowd Systems (`fluxPrimeCrowds`):** Macro-registered state transitions, target acquisition, melee/projectile abilities, animation notifies, pool compaction, and batched crowd snapshots (`FFluxPrimeCrowdsSnapshotSystem`).
 
 ### Legacy Serialization Compatibility
 * Historical class, struct, and property renames are maintained in `Config/DefaultfluxPrime.ini` under `[CoreRedirects]`.
@@ -103,21 +103,24 @@ struct FMyCustomDebugSystem : public FFluxPrimeBaseDebugSystem
 {
     GENERATED_BODY()
 
-    virtual bool Initialized(const FFluxPrimeDebugInitContext& Context) override;
-    virtual void ExecuteDebug(const FFluxPrimeDebugFrameContext& Context) const override;
+    void Initialized(const FFluxPrimeDebugInitContext& Context);
+    void ExecuteDebug(const FFluxPrimeDebugExecuteContext& Context, FFluxPrimeDebugFrame& Frame) const;
 };
 
 // MyCustomDebugSystem.cpp
+#include "MyCustomDebugSystem.h"
+#include "Framework/Systems/Debug/FluxPrimeDebugSystemRegistry.h"
+
 FLUXPRIME_REGISTER_DEBUG_SYSTEM(FMyCustomDebugSystem);
 ```
 
-* Use `FLUXPRIME_REGISTER_STATE(Domain, StructType)` and `FLUXPRIME_REGISTER_TRANSITION(Domain, StructType)` when adding custom state machine fragments.
+* Use `FLUXPRIME_REGISTER_STATE(Domain, StructType)` / `FLUXPRIME_REGISTER_STATE_INIT(...)` and `FLUXPRIME_REGISTER_TRANSITION(Domain, StructType)` / `FLUXPRIME_REGISTER_TRANSITION_INIT(...)` (or their `*_OWNED` variants) when adding custom state machine fragments.
 
 ---
 
 ## Debugging & Console Commands
 
-Attach a `UFluxPrimeDebugComponent` (or `UFluxPrimeCrowdsDebugComponent`) to your controller and assign a `UFluxPrimeDebugConfiguration` Data Asset. Debug observers are read-only and stripped in Shipping builds (`#if !UE_BUILD_SHIPPING`).
+Assign a `UFluxPrimeDebugConfiguration` Data Asset to your controller's `EntityDebug` component (`UFluxPrimeDebugComponent`, or `UFluxPrimeCrowdsDebugComponent`). Debug observers are read-only and stripped in Shipping builds (`#if !UE_BUILD_SHIPPING`).
 
 | Console Command | Description |
 | --- | --- |
