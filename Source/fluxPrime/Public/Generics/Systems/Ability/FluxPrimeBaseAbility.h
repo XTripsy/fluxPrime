@@ -13,6 +13,10 @@ struct FLUXPRIME_API FFluxPrimeBaseAbility
 public:
 	virtual ~FFluxPrimeBaseAbility() = default;
 
+	virtual void Execute(FVector location, FRotator rotation, float damage)
+	{
+	}
+
 	/** Nested data consumers declared by this ability fragment. */
 	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const
 	{

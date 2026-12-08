@@ -14,6 +14,10 @@ struct FLUXPRIME_API FFluxPrimeNotifyBase
 public:
 	virtual ~FFluxPrimeNotifyBase() = default;
 
+	virtual void ExecuteNotify(const uint16 indexDataID, const uint16 indexMember, FFluxPrimeArchetypeDataStore& dataStore)
+	{
+	}
+
 	/** Read-only access for editor validation; the serialized property stays protected. */
 	FGameplayTag GetNotifyTag() const { return NotifyTag; }
 
