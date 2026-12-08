@@ -57,12 +57,33 @@ enum class EFluxPrimeModuleRole : uint8
 
 enum class EFluxPrimeOrderClass : uint8
 {
-	/** Reads authoritative state and must run before replication captures it. */
+	/** Early target acquisition or sensing that runs before pathfinding and state evaluation. */
+	PreSimulation,
+	/** Pathfinding, navmesh projection, and cell-id refresh. */
+	Navigation,
+	/** Spatial neighbor separation; writes avoidance acceleration before kinematic integration. */
+	Boids,
+	/** Authoritative health/damage resolution before state transitions inspect alive/health buffers. */
+	Health,
+	/** State execution and transition evaluation before kinematic movement integration. */
+	StateMachine,
+	/** Core kinematic simulation and alignment that must run before replication captures state. */
 	Prerequisite,
-	/** Captures replicated state; must run before interpolation and after simulation. */
+	/** Animation playback and notify triggering. */
+	Animation,
+	/** Dispatches triggered animation notify handlers. */
+	Notify,
+	/** Executes ability requests emitted by states or notifies. */
+	Ability,
+	/** Reclaims dead/pooled rows and relocates presentation data before snapshot capture and rendering. */
+	Compact,
+	/** Captures replicated state; must run before interpolation and after authoritative simulation. */
 	Snapshot,
+	/** Unconstrained systems with no relative ordering dependency. */
 	Neutral,
+	/** Client-side transform interpolation from replicated snapshot samples. */
 	Interpolation,
+	/** Final presentation transform batch update. */
 	Render
 };
 
@@ -231,4 +252,13 @@ namespace FluxPrimeCapabilities
 	/** Appends a notify tag unless already seen; records duplicates. */
 	FLUXPRIME_API void AddNotifyTag(FFluxPrimeGlobalTagSnapshot& Snapshot, FGameplayTag Tag,
 		const FString& Field);
+
+	/** Canonical sort rank for system ordering tiers across simulation, replication, interpolation, and render. */
+	FLUXPRIME_API int32 GetOrderClassSortKey(EFluxPrimeOrderClass OrderClass);
+
+	/** True when the tier mutates or compacts authoritative state that must precede snapshot capture. */
+	FLUXPRIME_API bool MustRunBeforeSnapshot(EFluxPrimeOrderClass OrderClass);
+
+	/** True when the tier must execute before client-side visual interpolation writes presentation transforms. */
+	FLUXPRIME_API bool MustRunBeforeInterpolation(EFluxPrimeOrderClass OrderClass);
 }

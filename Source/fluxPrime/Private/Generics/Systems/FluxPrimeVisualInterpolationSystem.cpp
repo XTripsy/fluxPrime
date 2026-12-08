@@ -32,8 +32,10 @@ void FFluxPrimeVisualInterpolationSystem::Initialized(TArray<FFluxPrimeArchetype
 	IsAllDataValid = true;
 	World = InWorld;
 	LocalClock = 0.0;
+	CompactionGeneration = 0;
 
 	const int32 count = dataStores.Num();
+	ObservedStoreCompactionGenerations.SetNumUninitialized(count);
 	EntityDataLocationID.Init(INDEX_NONE, count);
 	EntityDataRotationID.Init(INDEX_NONE, count);
 	EntityDataCurrentWaypointLocationID.Init(INDEX_NONE, count);
@@ -47,6 +49,7 @@ void FFluxPrimeVisualInterpolationSystem::Initialized(TArray<FFluxPrimeArchetype
 	int32 indexDataId = 0;
 	for (auto& dataStore : dataStores)
 	{
+		ObservedStoreCompactionGenerations[indexDataId] = dataStore.GetCompactionGeneration();
 		TryInitializedData(dataStore, DataTagConfig.EntityDataLocationConfig, EntityDataLocationID[indexDataId]);
 		TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[indexDataId]);
 		TryInitializedData(dataStore, DataTagConfig.EntityDataCurrentWaypointLocationConfig, EntityDataCurrentWaypointLocationID[indexDataId]);
@@ -57,6 +60,99 @@ void FFluxPrimeVisualInterpolationSystem::Initialized(TArray<FFluxPrimeArchetype
 		TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotIntervalConfig, EntityDataSnapshotIntervalID[indexDataId]);
 		TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotConsumedTimeConfig, EntityDataSnapshotConsumedTimeID[indexDataId]);
 		indexDataId++;
+	}
+}
+
+void FFluxPrimeVisualInterpolationSystem::NotifyCompaction(TArray<FFluxPrimeArchetypeDataStore>& DataStores)
+{
+	++CompactionGeneration;
+	ResetInterpolation(DataStores);
+}
+
+void FFluxPrimeVisualInterpolationSystem::ResetInterpolation(TArray<FFluxPrimeArchetypeDataStore>& DataStores)
+{
+	if (!IsAllDataValid) return;
+
+	if (ObservedStoreCompactionGenerations.Num() != DataStores.Num())
+	{
+		ObservedStoreCompactionGenerations.SetNumZeroed(DataStores.Num());
+	}
+
+	for (int32 Archetype = 0; Archetype < DataStores.Num(); ++Archetype)
+	{
+		ResetArchetypeInterpolation(DataStores[Archetype], Archetype);
+		ObservedStoreCompactionGenerations[Archetype] = DataStores[Archetype].GetCompactionGeneration();
+	}
+}
+
+void FFluxPrimeVisualInterpolationSystem::ResetArchetypeInterpolation(
+	FFluxPrimeArchetypeDataStore& DataStore, const int32 ArchetypeIndex)
+{
+	if (!IsAllDataValid || !EntityDataLocationID.IsValidIndex(ArchetypeIndex)) return;
+
+	const int32 TotalCount = DataStore.GetTotalEntityCount();
+	for (int32 Row = 0; Row < TotalCount; ++Row)
+	{
+		ResetRowInterpolation(DataStore, ArchetypeIndex, Row);
+	}
+}
+
+void FFluxPrimeVisualInterpolationSystem::ResetRowInterpolation(
+	FFluxPrimeArchetypeDataStore& DataStore, const int32 ArchetypeIndex, const int32 RowIndex)
+{
+	if (!IsAllDataValid || !EntityDataLocationID.IsValidIndex(ArchetypeIndex)) return;
+	if (RowIndex < 0 || RowIndex >= DataStore.GetTotalEntityCount()) return;
+
+	FVector* Location = reinterpret_cast<FVector*>(DataStore.GetRawBufferData(EntityDataLocationID[ArchetypeIndex]));
+	FRotator* Rotation = reinterpret_cast<FRotator*>(DataStore.GetRawBufferData(EntityDataRotationID[ArchetypeIndex]));
+	FVector* Waypoint = reinterpret_cast<FVector*>(DataStore.GetRawBufferData(EntityDataCurrentWaypointLocationID[ArchetypeIndex]));
+	FVector* PrevLocation = reinterpret_cast<FVector*>(DataStore.GetRawBufferData(EntityDataSnapshotPrevLocationID[ArchetypeIndex]));
+	FRotator* PrevRotation = reinterpret_cast<FRotator*>(DataStore.GetRawBufferData(EntityDataSnapshotPrevRotationID[ArchetypeIndex]));
+	FRotator* TargetRotation = reinterpret_cast<FRotator*>(DataStore.GetRawBufferData(EntityDataSnapshotTargetRotationID[ArchetypeIndex]));
+	FFluxPrimeWrapperFloat* SampleTime = reinterpret_cast<FFluxPrimeWrapperFloat*>(DataStore.GetRawBufferData(EntityDataSnapshotSampleTimeID[ArchetypeIndex]));
+	FFluxPrimeWrapperFloat* Interval = reinterpret_cast<FFluxPrimeWrapperFloat*>(DataStore.GetRawBufferData(EntityDataSnapshotIntervalID[ArchetypeIndex]));
+	FFluxPrimeWrapperFloat* ArrivalTime = reinterpret_cast<FFluxPrimeWrapperFloat*>(DataStore.GetRawBufferData(EntityDataSnapshotConsumedTimeID[ArchetypeIndex]));
+
+	if (!Location || !Rotation || !Waypoint || !PrevLocation || !PrevRotation ||
+		!TargetRotation || !SampleTime || !Interval || !ArrivalTime)
+	{
+		return;
+	}
+
+	SampleTime[RowIndex].ValueFloat = 0.0f;
+	Interval[RowIndex].ValueFloat = 0.0f;
+	ArrivalTime[RowIndex].ValueFloat = 0.0f;
+	PrevLocation[RowIndex] = Waypoint[RowIndex];
+	PrevRotation[RowIndex] = TargetRotation[RowIndex];
+	Location[RowIndex] = Waypoint[RowIndex];
+	Rotation[RowIndex] = TargetRotation[RowIndex];
+}
+
+void FFluxPrimeVisualInterpolationSystem::OnRowSwapped(FFluxPrimeArchetypeDataStore& DataStore,
+	const int32 ArchetypeIndex, const int32 RowA, const int32 RowB)
+{
+	if (!IsAllDataValid) return;
+
+	ResetRowInterpolation(DataStore, ArchetypeIndex, RowA);
+	if (RowB != RowA)
+	{
+		ResetRowInterpolation(DataStore, ArchetypeIndex, RowB);
+	}
+
+	if (ObservedStoreCompactionGenerations.IsValidIndex(ArchetypeIndex))
+	{
+		ObservedStoreCompactionGenerations[ArchetypeIndex] = DataStore.GetCompactionGeneration();
+	}
+}
+
+void FFluxPrimeVisualInterpolationSystem::ScrubInactivePoolTail(
+	FFluxPrimeArchetypeDataStore& DataStore, const int32 ArchetypeIndex)
+{
+	const int32 ActiveCount = FMath::Max(DataStore.GetActiveEntityCount(), 0);
+	const int32 TotalCount = DataStore.GetTotalEntityCount();
+	for (int32 Row = ActiveCount; Row < TotalCount; ++Row)
+	{
+		ResetRowInterpolation(DataStore, ArchetypeIndex, Row);
 	}
 }
 
@@ -77,8 +173,20 @@ void FFluxPrimeVisualInterpolationSystem::ExecuteSystem(float deltaTime,
 	LocalClock += deltaTime;
 
 	int16 indexDataID = 0;
+	if (ObservedStoreCompactionGenerations.Num() != dataStores.Num())
+	{
+		ObservedStoreCompactionGenerations.SetNumZeroed(dataStores.Num());
+	}
+
 	for (auto& dataStore : dataStores)
 	{
+		if (ObservedStoreCompactionGenerations[indexDataID] != dataStore.GetCompactionGeneration())
+		{
+			ObservedStoreCompactionGenerations[indexDataID] = dataStore.GetCompactionGeneration();
+			++CompactionGeneration;
+			ScrubInactivePoolTail(dataStore, indexDataID);
+		}
+
 		FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
 		FRotator* entityDataRotation = reinterpret_cast<FRotator*>(dataStore.GetRawBufferData(EntityDataRotationID[indexDataID]));
 		FVector* entityDataCurrentWaypointLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataCurrentWaypointLocationID[indexDataID]));

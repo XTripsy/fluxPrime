@@ -6,29 +6,6 @@
 
 struct FFluxPrimeArchetypeDataStore
 {
-private:
-	int32 ActiveEntityCount = 0;
-	int32 TotalEntityCount = 0;
-	TArray<UScriptStruct*> RawStructTypeDatas;
-	TArray<uint8*> RawDataBuffers;
-	TArray<int32> RawElementSizes;
-	TArray<int32> RawElementCounts;
-	TArray<FGameplayTag> DataID;
-
-	void MoveFrom(FFluxPrimeArchetypeDataStore& other) noexcept
-	{
-		DataID = MoveTemp(other.DataID);
-		RawStructTypeDatas = MoveTemp(other.RawStructTypeDatas);
-		RawDataBuffers = MoveTemp(other.RawDataBuffers);
-		RawElementSizes = MoveTemp(other.RawElementSizes);
-		RawElementCounts = MoveTemp(other.RawElementCounts);
-		ActiveEntityCount = other.ActiveEntityCount;
-		TotalEntityCount = other.TotalEntityCount;
-
-		other.ActiveEntityCount = 0;
-		other.TotalEntityCount = 0;
-	}
-	
 public:
 	FFluxPrimeArchetypeDataStore() = default;
 	~FFluxPrimeArchetypeDataStore()
@@ -86,6 +63,7 @@ public:
 		DataID.Empty();
 		ActiveEntityCount = 0;
 		TotalEntityCount = 0;
+		CompactionGeneration = 0;
 	}
 	
 	/**
@@ -128,24 +106,32 @@ public:
 	
 	void SwapManualBuffer(int32 indexA, int32 indexB)
 	{
+		if (indexA == indexB || indexA < 0 || indexB < 0) return;
+
 		for (int32 i = 0; i < RawDataBuffers.Num(); ++i)
 		{
 			uint8* buffer = RawDataBuffers[i];
-			int32 elementSize = RawElementSizes[i]; 
-        
-			if (!buffer || elementSize <= 0) continue;
+			int32 elementSize = RawElementSizes[i];
+			int32 elementCount = RawElementCounts[i];
+
+			if (!buffer || elementSize <= 0 || indexA >= elementCount || indexB >= elementCount) continue;
 
 			void* ptrA = buffer + (indexA * elementSize);
 			void* ptrB = buffer + (indexB * elementSize);
 
 			FMemory::Memswap(ptrA, ptrB, elementSize);
 		}
+
+		++CompactionGeneration;
 	}
 	
 	int32 GetActiveEntityCount() const { return ActiveEntityCount; }
 	void SetActiveEntityCount(int32 count) { ActiveEntityCount = count; }
 	int32 GetTotalEntityCount() const { return TotalEntityCount; }
 	void SetTotalEntityCount(int32 count) { TotalEntityCount = count; }
+	uint32 GetCompactionGeneration() const { return CompactionGeneration; }
+	uint32 NotifyCompaction() { return ++CompactionGeneration; }
+
 	int32 GetDataID(const FGameplayTag tag) const
 	{
 		int32 index = 0;
@@ -193,6 +179,31 @@ public:
 	{
 		return RawDataBuffers.IsValidIndex(dataID) ? RawDataBuffers[dataID] : nullptr;
 	}
-	
+
+private:
+	void MoveFrom(FFluxPrimeArchetypeDataStore& other) noexcept
+	{
+		DataID = MoveTemp(other.DataID);
+		RawStructTypeDatas = MoveTemp(other.RawStructTypeDatas);
+		RawDataBuffers = MoveTemp(other.RawDataBuffers);
+		RawElementSizes = MoveTemp(other.RawElementSizes);
+		RawElementCounts = MoveTemp(other.RawElementCounts);
+		ActiveEntityCount = other.ActiveEntityCount;
+		TotalEntityCount = other.TotalEntityCount;
+		CompactionGeneration = other.CompactionGeneration;
+
+		other.ActiveEntityCount = 0;
+		other.TotalEntityCount = 0;
+		other.CompactionGeneration = 0;
+	}
+
 	// Rows address the current active prefix, not stable entity handles.
+	int32 ActiveEntityCount = 0;
+	int32 TotalEntityCount = 0;
+	uint32 CompactionGeneration = 0;
+	TArray<UScriptStruct*> RawStructTypeDatas;
+	TArray<uint8*> RawDataBuffers;
+	TArray<int32> RawElementSizes;
+	TArray<int32> RawElementCounts;
+	TArray<FGameplayTag> DataID;
 };

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
 #include "FluxPrimeBaseController.generated.h"
 
 class UFluxPrimeBaseManager;
@@ -16,19 +17,10 @@ class FLUXPRIME_API AFluxPrimeBaseController : public AActor
 {
 	GENERATED_BODY()
 		
-private:
-	UPROPERTY(EditAnywhere, Category = "Controller | Net", meta = (AllowPrivateAccess = true))
-	bool IsReplicated;
-		
-protected:
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Net", meta = (AllowPrivateAccess = true))
-	TObjectPtr<UFluxPrimeNetManager> NetManager;
-	
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Debug", meta = (AllowPrivateAccess = true))
-	TObjectPtr<UFluxPrimeDebugComponent> EntityDebug;
-	
 public:
 	AFluxPrimeBaseController();
+
+	TObjectPtr<UFluxPrimeNetManager> GetNetManager();
 		
 protected:
 	virtual void OnConstruction(const FTransform& Transform) override;
@@ -39,6 +31,12 @@ protected:
 	/** Managers owned by this controller that take part in payload routing. Override and append. */
 	virtual void CollectManagers(TArray<UFluxPrimeBaseManager*>& Out) const {}
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Net", meta = (AllowPrivateAccess = true))
+	TObjectPtr<UFluxPrimeNetManager> NetManager;
+	
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Debug", meta = (AllowPrivateAccess = true))
+	TObjectPtr<UFluxPrimeDebugComponent> EntityDebug;
+
 private:
 	/** Inbound entry point bound to the net manager's multicast delegate. */
 	void RouteInboundPayload(const FInstancedStruct& Payload);
@@ -47,8 +45,9 @@ private:
 	void EnsurePayloadRoutes();
 
 	TMap<const UScriptStruct*, TArray<TWeakObjectPtr<UFluxPrimeBaseManager>>> PayloadRoutes;
+
+	UPROPERTY(EditAnywhere, Category = "Controller | Net", meta = (AllowPrivateAccess = true))
+	bool IsReplicated = false;
+
 	bool bPayloadRoutesBuilt = false;
-		
-public:
-	TObjectPtr<UFluxPrimeNetManager> GetNetManager();
 };

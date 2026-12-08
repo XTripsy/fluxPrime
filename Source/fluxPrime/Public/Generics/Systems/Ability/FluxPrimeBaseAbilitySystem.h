@@ -21,14 +21,9 @@ struct FLUXPRIME_API FFluxPrimeBaseAbilitySystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	
-protected:
-	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeBaseAbility", ExcludeBaseStruct, AllowPrivateAccess = true))
-	TArray<FInstancedStruct> AbilityFragments;
-	
-	UPROPERTY()
-	TArray<FAbilityExecutor> AbilityExecutors;
-	
 public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Ability; }
+
 	/** Read-only access for editor validation; the serialized array stays protected. */
 	const TArray<FInstancedStruct>& GetAbilityFragments() const { return AbilityFragments; }
 
@@ -63,5 +58,10 @@ protected:
 	{
 		
 	}
+
+	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeBaseAbility", ExcludeBaseStruct, AllowPrivateAccess = true))
+	TArray<FInstancedStruct> AbilityFragments;
 	
+	UPROPERTY()
+	TArray<FAbilityExecutor> AbilityExecutors;
 };

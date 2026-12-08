@@ -43,64 +43,18 @@ struct FLUXPRIME_API FFluxPrimeSpatialGridSystem
 {
     GENERATED_BODY()
     
-private:
-    UPROPERTY(EditAnywhere)
-    FSpatialGridSystemDataTagConfig DataTagConfig;
-
-    TArray<int16> EntityDataLocationID, EntityDataCellIdID;
-    int32 TotalEntity = 0;
-    
-    UPROPERTY(EditAnywhere)
-    float CellSize = 100.0f;
-
-    UPROPERTY(EditAnywhere)
-    FVector Origin = FVector(-10000.0f, -10000.0f, 0.0f); 
-
-    UPROPERTY(EditAnywhere)
-    int32 CellWidth = 200;
-	
-    UPROPERTY(EditAnywhere)
-    int32 CellHeight = 200;
-    
-    int32 TotalCells = 100;
-    TArray<int32> GridOffsets;
-    TArray<int32> GridCounts;
-    TArray<FFluxPrimeGridMemberData> GridMembers;
-    /** Per-update insert cursor. Reused so rebuilding the grid does not allocate a copy per call. */
-    TArray<int32> GridInsertCursors;
-    /** Cells touched by the rebuild in progress, ascending after the prefix pass. */
-    TArray<int32> TouchedCells;
-    bool IsAllDataValid = true;
-    
 public:
     /** Public read-only check for owners that compose a grid. */
     bool IsDataValid() const { return IsAllDataValid; }
-    
-private:
-    void TryInitializedData(FFluxPrimeArchetypeDataStore& dataStore, FFluxPrimeSpatialGridDataConfig dataConfig, int16& dataID)
-    {
-        dataID = INDEX_NONE;
-        FGameplayTag dataTag = dataConfig.EntityDataTag;
-        UScriptStruct* dataType = dataConfig.ExpectedStructType;
-		
-        if (!IsAllDataValid) return;
-        if (dataStore.TryResolveTag(dataTag, dataType, dataID)) return;
 
-        IsAllDataValid = false;
-        UE_LOG(LogFluxPrime, Error,
-            TEXT("Data tag '%s' (expected struct '%s') was not found in this archetype's data store. ")
-            TEXT("The owning system will not run. Add the tag and its struct to UFluxPrimeDataStoreIdentity."),
-            *dataTag.ToString(),
-            dataType ? *dataType->GetName() : TEXT("null"));
-    }
-    
-public:
     void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
     {
-        TotalCells = CellWidth * CellHeight;
+        IsAllDataValid = true;
+        TotalCells = FMath::Max(0, CellWidth * CellHeight);
         // Reset the running member total: Initialized can be called again, and a stale total
         // multiplies the GridMembers allocation on every call.
         TotalEntity = 0;
+        TouchedCells.Reset();
         
         int32 countData = dataStores.Num();
         EntityDataLocationID.Init(0, countData);
@@ -231,6 +185,11 @@ public:
     
     int32 GetSpatialGridSystemsCellID(FVector location) const
     {
+        if (CellSize <= KINDA_SMALL_NUMBER || CellWidth <= 0 || CellHeight <= 0)
+        {
+            return 0;
+        }
+
         int32 CellX = FMath::FloorToInt((location.X - Origin.X) / CellSize);
         int32 CellY = FMath::FloorToInt((location.Y - Origin.Y) / CellSize);
 
@@ -288,4 +247,50 @@ public:
     {
         return GridMembers;
     }
+
+private:
+    void TryInitializedData(FFluxPrimeArchetypeDataStore& dataStore, FFluxPrimeSpatialGridDataConfig dataConfig, int16& dataID)
+    {
+        dataID = INDEX_NONE;
+        FGameplayTag dataTag = dataConfig.EntityDataTag;
+        UScriptStruct* dataType = dataConfig.ExpectedStructType;
+		
+        if (!IsAllDataValid) return;
+        if (dataStore.TryResolveTag(dataTag, dataType, dataID)) return;
+
+        IsAllDataValid = false;
+        UE_LOG(LogFluxPrime, Error,
+            TEXT("Data tag '%s' (expected struct '%s') was not found in this archetype's data store. ")
+            TEXT("The owning system will not run. Add the tag and its struct to UFluxPrimeDataStoreIdentity."),
+            *dataTag.ToString(),
+            dataType ? *dataType->GetName() : TEXT("null"));
+    }
+
+    UPROPERTY(EditAnywhere)
+    FSpatialGridSystemDataTagConfig DataTagConfig;
+
+    TArray<int16> EntityDataLocationID, EntityDataCellIdID;
+    int32 TotalEntity = 0;
+    
+    UPROPERTY(EditAnywhere)
+    float CellSize = 100.0f;
+
+    UPROPERTY(EditAnywhere)
+    FVector Origin = FVector(-10000.0f, -10000.0f, 0.0f); 
+
+    UPROPERTY(EditAnywhere)
+    int32 CellWidth = 200;
+	
+    UPROPERTY(EditAnywhere)
+    int32 CellHeight = 200;
+    
+    int32 TotalCells = 100;
+    TArray<int32> GridOffsets;
+    TArray<int32> GridCounts;
+    TArray<FFluxPrimeGridMemberData> GridMembers;
+    /** Per-update insert cursor. Reused so rebuilding the grid does not allocate a copy per call. */
+    TArray<int32> GridInsertCursors;
+    /** Cells touched by the rebuild in progress, ascending after the prefix pass. */
+    TArray<int32> TouchedCells;
+    bool IsAllDataValid = true;
 };

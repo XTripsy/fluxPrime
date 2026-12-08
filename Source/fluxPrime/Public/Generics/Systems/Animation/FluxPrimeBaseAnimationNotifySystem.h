@@ -5,6 +5,7 @@
 #include "StructUtils/InstancedStruct.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
+#include "Generics/Systems/Animation/FluxPrimeNotifyBase.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "FluxPrimeBaseAnimationNotifySystem.generated.h"
 
@@ -26,31 +27,50 @@ struct FLUXPRIME_API FFluxPrimeBaseAnimationNotifySystem : public FFluxPrimeBase
 {
 	GENERATED_BODY()
 	
-protected:
-	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeNotifyBaseSystem", ExcludeBaseStruct, AllowPrivateAccess = true))
-	TArray<FInstancedStruct> NotifyFragments;
-	
-	UPROPERTY()
-	TArray<FNotifyExecutor> NotifyExecutors;
-	
-private:
-	template<typename T>
-	static void ExecuteNotify(FInstancedStruct& data, const int32 indexDataID, const int32 index, FFluxPrimeArchetypeDataStore& dataStore)
-	{
-		T& notify = data.GetMutable<T>();
+public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Notify; }
 
-		notify.ExecuteNotify(indexDataID, index, dataStore);
+	/** Read-only access for editor validation; the serialized array stays protected. */
+	const TArray<FInstancedStruct>& GetNotifyFragments() const { return NotifyFragments; }
+
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Notify_Systems);
+
+		if (!IsAllDataValid)
+		{
+			UE_LOG(LogFluxPrime, Verbose, TEXT("ANIMATION NOTIFY SYSTEM :: data invalid; system skipped"));
+			return;
+		}
+
+		if (NotifyExecutors.IsEmpty()) return;
+
+		int32 indexDataID = 0;
+		for (auto& dataStore : dataStores)
+		{
+			const int32 activeEntityCount = dataStore.GetActiveEntityCount();
+			const FFluxPrimeWrapperInt32* sharedRequestNotify = ResolveSharedRequestNotify(dataStore, indexDataID);
+
+			for (int32 indexEntity = 0; indexEntity < activeEntityCount; ++indexEntity)
+			{
+				if (sharedRequestNotify && sharedRequestNotify[indexEntity].ValueInt32 == INDEX_NONE) continue;
+
+				for (auto& pair : NotifyExecutors)
+				{
+					if (!pair.Data || !pair.Execute) continue;
+					if (const FFluxPrimeNotifyBase* baseNotify = pair.Data->GetPtr<FFluxPrimeNotifyBase>())
+					{
+						if (!baseNotify->IsDataValid() || baseNotify->GetNotifyID() == INDEX_NONE) continue;
+					}
+
+					pair.Execute(*pair.Data, indexDataID, indexEntity, dataStore);
+				}
+			}
+			
+			indexDataID++;
+		}
 	}
 
-	template<typename T>
-	static int16 GetRequestNotifyID(const FInstancedStruct& data, const int32 indexDataID)
-	{
-		const T& notify = data.Get<T>();
-		// An unresolved notify ID can match INDEX_NONE in the legacy executor.
-		if (!notify.CanSkipEmptyRequest() || !notify.EntityDataRequestNotifyID.IsValidIndex(indexDataID)) return INDEX_NONE;
-		return notify.EntityDataRequestNotifyID[indexDataID];
-	}
-	
 protected:
 	template<typename T>
 	int32 RegisterAbility(FInstancedStruct& source)
@@ -78,7 +98,7 @@ protected:
 			if (!pair.Data || !pair.GetRequestDataID) return nullptr;
 
 			const int16 requestID = pair.GetRequestDataID(*pair.Data, indexDataID);
-			if (requestID == INDEX_NONE) return nullptr;
+			if (requestID == INDEX_NONE || !dataStore.IsValidBufferIndex(requestID)) return nullptr;
 
 			if (sharedRequestID == INDEX_NONE)
 			{
@@ -92,32 +112,28 @@ protected:
 
 		return reinterpret_cast<const FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(sharedRequestID));
 	}
+
+	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeNotifyBaseSystem", ExcludeBaseStruct, AllowPrivateAccess = true))
+	TArray<FInstancedStruct> NotifyFragments;
 	
-public:
-	/** Read-only access for editor validation; the serialized array stays protected. */
-	const TArray<FInstancedStruct>& GetNotifyFragments() const { return NotifyFragments; }
-
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	UPROPERTY()
+	TArray<FNotifyExecutor> NotifyExecutors;
+	
+private:
+	template<typename T>
+	static void ExecuteNotify(FInstancedStruct& data, const int32 indexDataID, const int32 index, FFluxPrimeArchetypeDataStore& dataStore)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Notify_Systems);
+		T& notify = data.GetMutable<T>();
+		if (!notify.CanSkipEmptyRequest()) return;
 
-		int16 indexDataID = 0;
-		for (auto& dataStore : dataStores)
-		{
-			const int32 activeEntityCount = dataStore.GetActiveEntityCount();
-			const FFluxPrimeWrapperInt32* sharedRequestNotify = ResolveSharedRequestNotify(dataStore, indexDataID);
+		notify.ExecuteNotify(indexDataID, index, dataStore);
+	}
 
-			for (int indexEntity = 0; indexEntity < activeEntityCount; ++indexEntity)
-			{
-				if (sharedRequestNotify && sharedRequestNotify[indexEntity].ValueInt32 == INDEX_NONE) continue;
-
-				for (auto& pair : NotifyExecutors)
-				{
-					pair.Execute(*pair.Data, indexDataID, indexEntity, dataStore);
-				}
-			}
-			
-			indexDataID++;
-		}
+	template<typename T>
+	static int16 GetRequestNotifyID(const FInstancedStruct& data, const int32 indexDataID)
+	{
+		const T& notify = data.Get<T>();
+		if (!notify.CanSkipEmptyRequest() || !notify.EntityDataRequestNotifyID.IsValidIndex(indexDataID)) return INDEX_NONE;
+		return notify.EntityDataRequestNotifyID[indexDataID];
 	}
 };

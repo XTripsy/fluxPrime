@@ -36,14 +36,12 @@ struct FLUXPRIME_API FFluxPrimeHealthSystem : public FFluxPrimeBaseSystem
 	GENERATED_BODY()
 	
 public:
-	UPROPERTY(EditAnywhere)
-	FHealthSystemDataTagConfig DataTagConfig;
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Health; }
 
-	TArray<int16> EntityDataConditionAliveID, EntityDataHealthID, EntityDataDamageTakenID;
-
-public:
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
+		IsAllDataValid = true;
+
 		int32 countData = dataStores.Num();
 		EntityDataConditionAliveID.Init(0, countData);
 		EntityDataHealthID.Init(0, countData);
@@ -70,7 +68,7 @@ public:
 		reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataDamageTakenID[indexDataID]))[indexData].ValueInt16 += damageTaken;
 	}
 	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Health_Systems);
 		
@@ -101,4 +99,9 @@ public:
 			indexDataID++;
 		}
 	}
+
+	UPROPERTY(EditAnywhere)
+	FHealthSystemDataTagConfig DataTagConfig;
+
+	TArray<int16> EntityDataConditionAliveID, EntityDataHealthID, EntityDataDamageTakenID;
 };

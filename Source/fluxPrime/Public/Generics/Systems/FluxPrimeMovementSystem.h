@@ -76,37 +76,10 @@ struct FLUXPRIME_API FFluxPrimeMovementSystem : public FFluxPrimeBaseSystem
 public:
 	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Prerequisite; }
 
-	UPROPERTY(EditAnywhere)
-	FMovementSystemDataTagConfig DataTagConfig;
-
-	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
-	float SteeringResponsiveness = 8.0f;
-	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0.001", Units = "Degrees"))
-	float SlowdownAngleDegrees = 120.0f;
-	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0", ClampMax = "1"))
-	float MinMoveFactor = 0.25f;
-	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
-	float VelocityOverspeedFactor = 1.2f;
-	/**
-	 * Upper bound on avoidance relative to the desired steering velocity. Separation can be
-	 * authored higher than max speed, so this keeps the waypoint direction authoritative.
-	 */
-	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
-	float AvoidanceWeight = 0.5f;
-	/**
-	 * Cap on boids separation while the agent has no path to follow, as a fraction of max speed.
-	 * Used by ability state and any other agent that is standing still.
-	 */
-	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
-	float HoldAvoidanceWeight = 0.5f;
-
-	const FFluxPrimeMeshOrientationConfig* MeshOrientation = &FFluxPrimeMeshOrientationConfig::Default();
-
-	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataAccelerationID, EntityDataVelocityID, EntityDataCurrentWaypointID, EntityDataMaxSpeedID;
-	
-public:
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
+		IsAllDataValid = true;
+
 		int32 countData = dataStores.Num();
 		EntityDataLocationID.Init(0, countData);
 		EntityDataRotationID.Init(0, countData);
@@ -128,7 +101,7 @@ public:
 		}
 	}
 	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Movement_Systems);
 		
@@ -203,4 +176,32 @@ public:
 			indexDataID++;
 		}
 	}
+
+	UPROPERTY(EditAnywhere)
+	FMovementSystemDataTagConfig DataTagConfig;
+
+	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
+	float SteeringResponsiveness = 8.0f;
+	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0.001", Units = "Degrees"))
+	float SlowdownAngleDegrees = 120.0f;
+	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0", ClampMax = "1"))
+	float MinMoveFactor = 0.25f;
+	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
+	float VelocityOverspeedFactor = 1.2f;
+	/**
+	 * Upper bound on avoidance relative to the desired steering velocity. Separation can be
+	 * authored higher than max speed, so this keeps the waypoint direction authoritative.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
+	float AvoidanceWeight = 0.5f;
+	/**
+	 * Cap on boids separation while the agent has no path to follow, as a fraction of max speed.
+	 * Used by ability state and any other agent that is standing still.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
+	float HoldAvoidanceWeight = 0.5f;
+
+	const FFluxPrimeMeshOrientationConfig* MeshOrientation = &FFluxPrimeMeshOrientationConfig::Default();
+
+	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataAccelerationID, EntityDataVelocityID, EntityDataCurrentWaypointID, EntityDataMaxSpeedID;
 };

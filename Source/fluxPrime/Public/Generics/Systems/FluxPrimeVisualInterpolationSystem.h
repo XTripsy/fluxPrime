@@ -93,6 +93,33 @@ public:
 	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
 		TArray<FFluxPrimeConfigDiagnostic>& Out) const override;
 
+	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores, UWorld* InWorld = nullptr);
+	
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override;
+
+	/** Time base shared with the snapshot apply: the client world clock, or a local fallback. */
+	double Now() const;
+
+	/**
+	 * Marks a client-side compaction/row-swap generation boundary and resets row interpolation
+	 * windows so relocated rows snap to their authoritative targets instead of lerping across the map.
+	 */
+	void NotifyCompaction(TArray<FFluxPrimeArchetypeDataStore>& DataStores);
+
+	/** Resets interpolation windows across every archetype store. */
+	void ResetInterpolation(TArray<FFluxPrimeArchetypeDataStore>& DataStores);
+
+	/** Resets interpolation windows for all slots of a single archetype store. */
+	void ResetArchetypeInterpolation(FFluxPrimeArchetypeDataStore& DataStore, int32 ArchetypeIndex);
+
+	/** Resets one row's interpolation window so it snaps to its current authoritative target. */
+	void ResetRowInterpolation(FFluxPrimeArchetypeDataStore& DataStore, int32 ArchetypeIndex, int32 RowIndex);
+
+	/** Resets swapped/recycled row windows after a compaction swap. */
+	void OnRowSwapped(FFluxPrimeArchetypeDataStore& DataStore, int32 ArchetypeIndex, int32 RowA, int32 RowB);
+
+	int32 GetCompactionGeneration() const { return CompactionGeneration; }
+
 	/**
 	 * Largest sample gap still treated as continuous.
 	 *
@@ -112,23 +139,20 @@ public:
 	TArray<int16> EntityDataSnapshotPrevLocationID, EntityDataSnapshotPrevRotationID;
 	TArray<int16> EntityDataSnapshotIntervalID, EntityDataSnapshotConsumedTimeID;
 
-	/** Time base shared with the snapshot apply: the client world clock, or a local fallback. */
-	double Now() const;
-
 private:
+	static float YawLerp(const float FromYaw, const float ToYaw, const float Alpha)
+	{
+		return FromYaw + FRotator::NormalizeAxis(ToYaw - FromYaw) * Alpha;
+	}
+
+	void ScrubInactivePoolTail(FFluxPrimeArchetypeDataStore& DataStore, int32 ArchetypeIndex);
+
 	/** Set when a world is supplied. Without one, headless tests drive LocalClock directly. */
 	UWorld* World = nullptr;
 
 	/** Fallback clock, advanced by the frame delta. Unused once a world is supplied. */
 	double LocalClock = 0.0;
 
-	static float YawLerp(const float FromYaw, const float ToYaw, const float Alpha)
-	{
-		return FromYaw + FRotator::NormalizeAxis(ToYaw - FromYaw) * Alpha;
-	}
-	
-public:
-	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores, UWorld* InWorld = nullptr);
-	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores);
+	TArray<uint32> ObservedStoreCompactionGenerations;
+	int32 CompactionGeneration = 0;
 };

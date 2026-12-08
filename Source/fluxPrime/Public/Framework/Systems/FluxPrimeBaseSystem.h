@@ -13,6 +13,32 @@ struct FLUXPRIME_API FFluxPrimeBaseSystem
 	GENERATED_BODY()
 	
 public:
+	virtual ~FFluxPrimeBaseSystem() = default;
+
+	/** Tick entry point overridden by concrete runtime systems. */
+	virtual void ExecuteSystem(float DeltaTime, TArray<FFluxPrimeArchetypeDataStore>& DataStores)
+	{
+	}
+
+	/** Ordering class used by generic orchestration instead of concrete type ranks. */
+	virtual EFluxPrimeOrderClass GetOrderClass() const { return EFluxPrimeOrderClass::Neutral; }
+
+	/** Nested data consumers; no editor casts, field paths only. */
+	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const
+	{
+	}
+
+	/** Notify/ability/capability facts exposed to generic orchestration. */
+	virtual void GetConfigurationFacts(FFluxPrimeSystemFacts& Out) const
+	{
+	}
+
+	/** Domain-specific invariants such as snapshot bandwidth or notify restrictions. */
+	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
+		TArray<FFluxPrimeConfigDiagnostic>& Out) const
+	{
+	}
+
 	UPROPERTY(EditAnywhere, meta = (ToolTip = "Is system can run on local server", AllowPrivateAccess = true))
 	bool AvailableOnLocalServer = true;
 	
@@ -37,27 +63,5 @@ protected:
 			TEXT("The owning system will not run. Add the tag and its struct to UFluxPrimeDataStoreIdentity."),
 			*dataTag.ToString(),
 			dataType ? *dataType->GetName() : TEXT("null"));
-	}
-	
-public:
-	virtual ~FFluxPrimeBaseSystem() = default;
-
-	/** Ordering class used by generic orchestration instead of concrete type ranks. */
-	virtual EFluxPrimeOrderClass GetOrderClass() const { return EFluxPrimeOrderClass::Neutral; }
-
-	/** Nested data consumers; no editor casts, field paths only. */
-	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const
-	{
-	}
-
-	/** Notify/ability/capability facts exposed to generic orchestration. */
-	virtual void GetConfigurationFacts(FFluxPrimeSystemFacts& Out) const
-	{
-	}
-
-	/** Domain-specific invariants such as snapshot bandwidth or notify restrictions. */
-	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
-		TArray<FFluxPrimeConfigDiagnostic>& Out) const
-	{
 	}
 };

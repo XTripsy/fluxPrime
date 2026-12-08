@@ -13,6 +13,7 @@ AFluxPrimeBaseController::AFluxPrimeBaseController()
 {
 	PrimaryActorTick.bCanEverTick = false;
 	bReplicates = true;
+	bAlwaysRelevant = true;
 	SetMinNetUpdateFrequency(20);
 		
 	USceneComponent* sceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("RootComponent"));

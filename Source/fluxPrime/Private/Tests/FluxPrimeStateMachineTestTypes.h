@@ -12,7 +12,7 @@ struct FFluxPrimeRegistryTestState : public FFluxPrimeBaseState
 {
 	GENERATED_BODY()
 
-	void ExecuteState(float, int32, int32, FFluxPrimeArchetypeDataStore&) {}
+	virtual void ExecuteState(float, int32, int32, FFluxPrimeArchetypeDataStore&) override {}
 };
 
 /** Registry fixture: a transition condition outside the Crowds domain. */

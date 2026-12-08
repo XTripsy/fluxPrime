@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
+#include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "FluxPrimeBaseState.generated.h"
@@ -10,9 +11,26 @@ struct FLUXPRIME_API FFluxPrimeBaseState
 {
 	GENERATED_BODY()
 	
-protected:
-	bool IsAllDataValid = true;
-	
+public:
+	virtual ~FFluxPrimeBaseState() = default;
+
+	virtual void ExecuteState(float deltaTime, int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
+	{
+	}
+
+	/** Nested data consumers declared by this state fragment. */
+	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const
+	{
+	}
+
+	/** Domain/fragment configuration invariants for authoring validation. */
+	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
+		TArray<FFluxPrimeConfigDiagnostic>& Out) const
+	{
+	}
+
+	bool IsDataValid() const { return IsAllDataValid; }
+
 protected:
 	void TryInitializedData(FFluxPrimeArchetypeDataStore& dataStore, FFluxPrimeDataConfig dataConfig, int16& dataID)
 	{
@@ -31,10 +49,6 @@ protected:
 		if (!dataConfig.EntityDataTag.IsValid() || dataConfig.ExpectedStructType == nullptr) return;
 		dataStore.TryResolveTag(dataConfig.EntityDataTag, dataConfig.ExpectedStructType, dataID);
 	}
-	
-	/* turunan struct ini perlu implement function dengan nama yang sama, untuk dapat mengeksekusi logic statenya
-	void ExecuteState(float deltaTime)
-	{
-		
-	}*/
+
+	bool IsAllDataValid = true;
 };

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
+#include "Framework/Data/FluxPrimeStateData.h"
 #include "Generics/Data/FluxPrimeMeshOrientationConfig.h"
 #include "StructUtils/InstancedStruct.h"
 
@@ -79,7 +80,7 @@ struct FLUXPRIME_API FFluxPrimeDomainLimits
 {
 	int32 MaxCatalogEntries = 32767;
 	int32 MaxPoolCapacity = 32767;
-	int32 MaxGlobalStates = 256;
+	int32 MaxGlobalStates = FluxPrimeMaxGlobalStateCount;
 
 	bool bHasSizeRange = false;
 	int32 MinSize = 0;

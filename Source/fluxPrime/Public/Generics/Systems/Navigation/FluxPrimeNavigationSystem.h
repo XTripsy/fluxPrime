@@ -185,44 +185,13 @@ struct FLUXPRIME_API FFluxPrimeNavigationSystem : public FFluxPrimeBaseNavigatio
 {
 	GENERATED_BODY()
 	
-private:
-	UPROPERTY(EditAnywhere)
-	FNavigationSystemDataTagConfig DataTagConfig;
-
-	UPROPERTY(EditAnywhere, Category = "Navigation", meta = (ClampMin = "0", Units = "cm"))
-	float ArrivalRadius = 60.0f;
-	UPROPERTY(EditAnywhere, Category = "Navigation", meta = (ClampMin = "0"))
-	float ArrivalSizeMultiplier = 1.5f;
-	UPROPERTY(EditAnywhere, Category = "Navigation")
-	bool bConstrainToNavMesh = true;
-	UPROPERTY(EditAnywhere, Category = "Navigation", meta = (ClampMin = "0"))
-	float NavMeshProjectionSizeMultiplier = 1.5f;
-
-	/**
-	 * How far an agent may drift from its last verified projection before the navmesh query
-	 * runs again, in cm. Zero keeps verifying every frame that the agent moved at all.
-	 *
-	 * The gate bounds the error to this distance; it never accumulates, because the budget is
-	 * only refreshed by a real projection.
-	 */
-	UPROPERTY(EditAnywhere, Category = "Navigation", meta = (ClampMin = "0", Units = "cm"))
-	float ConstrainMovementThreshold = 10.0f;
-
-	TArray<int16> EntityDataCurrentLocationID, EntityDataPreviousLocationID, EntityDataSizeID, EntityDataCellIdID, EntityDataCorridorsID, EntityDataTargetLocationID, EntityDataCurrentWaypointLocationID, EntityDataLastReplanLocationID, EntityDataLastMoveLocationID, EntityDataWaitTimeID, EntityDataLastOptimizeTimeID, EntityDataLastMoveTargetTimeID, EntityDataCountCorridorID, EntityDataNeedReplanID, EntityDataWaypointsID, EntityDataCountWaypointsID;
-	TArray<FFluxPrimeNavigationQueueEntry> EntityPathQueue;
-	TArray<FFluxPrimeNavigationQueueEntry> EntityCorridorQueue;
-
-	/** Last poly each entity projected onto; only a hint for the constrain fast path. */
-	TArray<NavNodeRef> ConstrainPolyCache;
-
-	/** Position each cached poly was verified to hold; the gate compares against it. */
-	TArray<FVector> ConstrainPositionCache;
-	
 public:
 	void Initialized(FFluxPrimeNavigationSystemsContext context)
 	{
 		check(context.world);
+		check(context.dataStores);
 
+		IsAllDataValid = true;
 		Detour.Reset();
 		World = context.world;
 		
@@ -288,7 +257,6 @@ public:
 		EntityDataWaypointsID.Init(0, countData);
 		EntityDataCountWaypointsID.Init(0, countData);
 		
-		int32 dataTotalCount = 0;
 		int32 indexDataId = 0;
 		for (auto& dataStore : *context.dataStores)
 		{
@@ -308,16 +276,164 @@ public:
 			TryInitializedData(dataStore, DataTagConfig.EntityDataNeedReplanConfig, EntityDataNeedReplanID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataWaypointsConfig, EntityDataWaypointsID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataCountWaypointsConfig, EntityDataCountWaypointsID[indexDataId]);
-			
-			dataTotalCount += dataStore.GetTotalEntityCount();
 			indexDataId++;
 		}
 		
+		InitializeConstrainCaches(*context.dataStores);
+	}
+
+	/** Allocates and resets the per-archetype projection caches without requiring a live world. */
+	void InitializeConstrainCaches(const TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	{
+		const int32 storeCount = dataStores.Num();
+		ConstrainCacheOffsets.SetNumUninitialized(storeCount);
+		ConstrainCacheCapacities.SetNumUninitialized(storeCount);
+		ObservedCompactionGenerations.SetNumUninitialized(storeCount);
+
+		int32 dataTotalCount = 0;
+		for (int32 index = 0; index < storeCount; ++index)
+		{
+			const int32 capacity = FMath::Max(dataStores[index].GetTotalEntityCount(), 0);
+			ConstrainCacheOffsets[index] = dataTotalCount;
+			ConstrainCacheCapacities[index] = capacity;
+			ObservedCompactionGenerations[index] = dataStores[index].GetCompactionGeneration();
+			dataTotalCount += capacity;
+		}
+
 		EntityPathQueue.Init(FFluxPrimeNavigationQueueEntry(), dataTotalCount);
 		EntityCorridorQueue.Init(FFluxPrimeNavigationQueueEntry(), dataTotalCount);
 		ConstrainPolyCache.Init(INVALID_NAVNODEREF, dataTotalCount);
 		ConstrainPositionCache.Init(FVector::ZeroVector, dataTotalCount);
+	}
 
+	/**
+	 * Swaps cached navmesh projection entries when two rows swap during compaction, and invalidates
+	 * any slot that falls outside the active prefix when DataStore is provided.
+	 */
+	void OnRowSwapped(const int32 ArchetypeIndex, const int32 RowA, const int32 RowB,
+		const FFluxPrimeArchetypeDataStore* DataStore = nullptr)
+	{
+		if (!ConstrainCacheOffsets.IsValidIndex(ArchetypeIndex) ||
+			!ConstrainCacheCapacities.IsValidIndex(ArchetypeIndex))
+		{
+			return;
+		}
+
+		const int32 Offset = ConstrainCacheOffsets[ArchetypeIndex];
+		const int32 Capacity = ConstrainCacheCapacities[ArchetypeIndex];
+		if (RowA < 0 || RowA >= Capacity || RowB < 0 || RowB >= Capacity) return;
+
+		const int32 CacheIndexA = Offset + RowA;
+		const int32 CacheIndexB = Offset + RowB;
+		if (!ConstrainPolyCache.IsValidIndex(CacheIndexA) || !ConstrainPolyCache.IsValidIndex(CacheIndexB) ||
+			!ConstrainPositionCache.IsValidIndex(CacheIndexA) || !ConstrainPositionCache.IsValidIndex(CacheIndexB))
+		{
+			return;
+		}
+
+		if (CacheIndexA != CacheIndexB)
+		{
+			Swap(ConstrainPolyCache[CacheIndexA], ConstrainPolyCache[CacheIndexB]);
+			Swap(ConstrainPositionCache[CacheIndexA], ConstrainPositionCache[CacheIndexB]);
+		}
+
+		if (DataStore)
+		{
+			const int32 ActiveCount = DataStore->GetActiveEntityCount();
+			if (RowA >= ActiveCount) InvalidateConstrainCache(ArchetypeIndex, RowA);
+			if (RowB >= ActiveCount) InvalidateConstrainCache(ArchetypeIndex, RowB);
+
+			if (ObservedCompactionGenerations.IsValidIndex(ArchetypeIndex))
+			{
+				ObservedCompactionGenerations[ArchetypeIndex] = DataStore->GetCompactionGeneration();
+			}
+		}
+	}
+
+	/** Invalidates one row, one archetype slice (RowIndex == INDEX_NONE), or all projection caches. */
+	void InvalidateConstrainCache(const int32 ArchetypeIndex = INDEX_NONE, const int32 RowIndex = INDEX_NONE)
+	{
+		if (ArchetypeIndex == INDEX_NONE)
+		{
+			for (int32 Index = 0; Index < ConstrainPolyCache.Num(); ++Index)
+			{
+				ConstrainPolyCache[Index] = INVALID_NAVNODEREF;
+			}
+			for (int32 Index = 0; Index < ConstrainPositionCache.Num(); ++Index)
+			{
+				ConstrainPositionCache[Index] = FVector::ZeroVector;
+			}
+			return;
+		}
+
+		if (!ConstrainCacheOffsets.IsValidIndex(ArchetypeIndex) ||
+			!ConstrainCacheCapacities.IsValidIndex(ArchetypeIndex))
+		{
+			return;
+		}
+
+		const int32 Offset = ConstrainCacheOffsets[ArchetypeIndex];
+		const int32 Capacity = ConstrainCacheCapacities[ArchetypeIndex];
+
+		if (RowIndex == INDEX_NONE)
+		{
+			for (int32 Row = 0; Row < Capacity; ++Row)
+			{
+				const int32 CacheIndex = Offset + Row;
+				if (ConstrainPolyCache.IsValidIndex(CacheIndex)) ConstrainPolyCache[CacheIndex] = INVALID_NAVNODEREF;
+				if (ConstrainPositionCache.IsValidIndex(CacheIndex)) ConstrainPositionCache[CacheIndex] = FVector::ZeroVector;
+			}
+			return;
+		}
+
+		if (RowIndex < 0 || RowIndex >= Capacity) return;
+		const int32 CacheIndex = Offset + RowIndex;
+		if (ConstrainPolyCache.IsValidIndex(CacheIndex)) ConstrainPolyCache[CacheIndex] = INVALID_NAVNODEREF;
+		if (ConstrainPositionCache.IsValidIndex(CacheIndex)) ConstrainPositionCache[CacheIndex] = FVector::ZeroVector;
+	}
+
+	/** Syncs projection caches against any datastore whose CompactionGeneration advanced unobserved. */
+	void SyncCompactionConstrainCaches(const TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	{
+		if (ConstrainCacheOffsets.Num() != dataStores.Num() ||
+			ObservedCompactionGenerations.Num() != dataStores.Num())
+		{
+			return;
+		}
+
+		for (int32 Archetype = 0; Archetype < dataStores.Num(); ++Archetype)
+		{
+			const uint32 StoreGeneration = dataStores[Archetype].GetCompactionGeneration();
+			if (ObservedCompactionGenerations[Archetype] != StoreGeneration)
+			{
+				InvalidateConstrainCache(Archetype);
+				ObservedCompactionGenerations[Archetype] = StoreGeneration;
+			}
+		}
+	}
+
+	NavNodeRef GetCachedConstrainPoly(const int32 ArchetypeIndex, const int32 RowIndex) const
+	{
+		if (!ConstrainCacheOffsets.IsValidIndex(ArchetypeIndex) ||
+			!ConstrainCacheCapacities.IsValidIndex(ArchetypeIndex) ||
+			RowIndex < 0 || RowIndex >= ConstrainCacheCapacities[ArchetypeIndex])
+		{
+			return INVALID_NAVNODEREF;
+		}
+		const int32 CacheIndex = ConstrainCacheOffsets[ArchetypeIndex] + RowIndex;
+		return ConstrainPolyCache.IsValidIndex(CacheIndex) ? ConstrainPolyCache[CacheIndex] : INVALID_NAVNODEREF;
+	}
+
+	FVector GetCachedConstrainPosition(const int32 ArchetypeIndex, const int32 RowIndex) const
+	{
+		if (!ConstrainCacheOffsets.IsValidIndex(ArchetypeIndex) ||
+			!ConstrainCacheCapacities.IsValidIndex(ArchetypeIndex) ||
+			RowIndex < 0 || RowIndex >= ConstrainCacheCapacities[ArchetypeIndex])
+		{
+			return FVector::ZeroVector;
+		}
+		const int32 CacheIndex = ConstrainCacheOffsets[ArchetypeIndex] + RowIndex;
+		return ConstrainPositionCache.IsValidIndex(CacheIndex) ? ConstrainPositionCache[CacheIndex] : FVector::ZeroVector;
 	}
 	
 	void SyncNewTarget(FFluxPrimeArchetypeDataStore& dataStore, int32 indexDataID, int32 indexData, bool newRequestNeedReplan)
@@ -340,6 +456,8 @@ public:
 	 */
 	void ConstrainLocationsToNavMesh(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
+		SyncCompactionConstrainCaches(dataStores);
+
 		if (!bConstrainToNavMesh || !IsValid(RecastNavMesh)) return;
 
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Navigation_Constrain);
@@ -395,6 +513,15 @@ public:
 					positionCache[i] = entityDataLocation[i];
 				}
 			}
+
+			if (polyCache)
+			{
+				for (int32 i = activeCount; i < entityCount; ++i)
+				{
+					polyCache[i] = INVALID_NAVNODEREF;
+					positionCache[i] = FVector::ZeroVector;
+				}
+			}
 		}
 	}
 
@@ -439,7 +566,7 @@ public:
 		count++;
 	}
 	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Navigation_Systems);
 
@@ -607,4 +734,57 @@ public:
 			reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataCurrentWaypointLocationID[indexDataID]))[indexInternalData] = (task.EntityDataCountWaypoints > 1) ? task.EntityDataWaypoints.Waypoints[1] : task.EntityDataCurrentLocation;
 		}
 	}
+
+protected:
+	/** Seeds one projection cache slot; exposed to derived/test fixtures. */
+	void SetCachedConstrainEntry(const int32 ArchetypeIndex, const int32 RowIndex,
+		const NavNodeRef Poly, const FVector& Position)
+	{
+		if (!ConstrainCacheOffsets.IsValidIndex(ArchetypeIndex) ||
+			!ConstrainCacheCapacities.IsValidIndex(ArchetypeIndex) ||
+			RowIndex < 0 || RowIndex >= ConstrainCacheCapacities[ArchetypeIndex])
+		{
+			return;
+		}
+		const int32 CacheIndex = ConstrainCacheOffsets[ArchetypeIndex] + RowIndex;
+		if (ConstrainPolyCache.IsValidIndex(CacheIndex)) ConstrainPolyCache[CacheIndex] = Poly;
+		if (ConstrainPositionCache.IsValidIndex(CacheIndex)) ConstrainPositionCache[CacheIndex] = Position;
+	}
+
+private:
+	UPROPERTY(EditAnywhere)
+	FNavigationSystemDataTagConfig DataTagConfig;
+
+	UPROPERTY(EditAnywhere, Category = "Navigation", meta = (ClampMin = "0", Units = "cm"))
+	float ArrivalRadius = 60.0f;
+	UPROPERTY(EditAnywhere, Category = "Navigation", meta = (ClampMin = "0"))
+	float ArrivalSizeMultiplier = 1.5f;
+	UPROPERTY(EditAnywhere, Category = "Navigation")
+	bool bConstrainToNavMesh = true;
+	UPROPERTY(EditAnywhere, Category = "Navigation", meta = (ClampMin = "0"))
+	float NavMeshProjectionSizeMultiplier = 1.5f;
+
+	/**
+	 * How far an agent may drift from its last verified projection before the navmesh query
+	 * runs again, in cm. Zero keeps verifying every frame that the agent moved at all.
+	 *
+	 * The gate bounds the error to this distance; it never accumulates, because the budget is
+	 * only refreshed by a real projection.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Navigation", meta = (ClampMin = "0", Units = "cm"))
+	float ConstrainMovementThreshold = 10.0f;
+
+	TArray<int16> EntityDataCurrentLocationID, EntityDataPreviousLocationID, EntityDataSizeID, EntityDataCellIdID, EntityDataCorridorsID, EntityDataTargetLocationID, EntityDataCurrentWaypointLocationID, EntityDataLastReplanLocationID, EntityDataLastMoveLocationID, EntityDataWaitTimeID, EntityDataLastOptimizeTimeID, EntityDataLastMoveTargetTimeID, EntityDataCountCorridorID, EntityDataNeedReplanID, EntityDataWaypointsID, EntityDataCountWaypointsID;
+	TArray<FFluxPrimeNavigationQueueEntry> EntityPathQueue;
+	TArray<FFluxPrimeNavigationQueueEntry> EntityCorridorQueue;
+
+	/** Last poly each entity projected onto; only a hint for the constrain fast path. */
+	TArray<NavNodeRef> ConstrainPolyCache;
+
+	/** Position each cached poly was verified to hold; the gate compares against it. */
+	TArray<FVector> ConstrainPositionCache;
+
+	TArray<int32> ConstrainCacheOffsets;
+	TArray<int32> ConstrainCacheCapacities;
+	TArray<uint32> ObservedCompactionGenerations;
 };
