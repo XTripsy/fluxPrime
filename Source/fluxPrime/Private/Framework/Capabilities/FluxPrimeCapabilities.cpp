@@ -57,4 +57,37 @@ namespace FluxPrimeCapabilities
 
 		Snapshot.NotifyTags.Add(Tag);
 	}
+
+	int32 GetOrderClassSortKey(const EFluxPrimeOrderClass OrderClass)
+	{
+		switch (OrderClass)
+		{
+		case EFluxPrimeOrderClass::PreSimulation: return 0;
+		case EFluxPrimeOrderClass::Navigation: return 1;
+		case EFluxPrimeOrderClass::Boids: return 2;
+		case EFluxPrimeOrderClass::Health: return 3;
+		case EFluxPrimeOrderClass::StateMachine: return 4;
+		case EFluxPrimeOrderClass::Prerequisite: return 5;
+		case EFluxPrimeOrderClass::Animation: return 6;
+		case EFluxPrimeOrderClass::Notify: return 7;
+		case EFluxPrimeOrderClass::Ability: return 8;
+		case EFluxPrimeOrderClass::Compact: return 9;
+		case EFluxPrimeOrderClass::Snapshot: return 10;
+		case EFluxPrimeOrderClass::Neutral: return 11;
+		case EFluxPrimeOrderClass::Interpolation: return 12;
+		case EFluxPrimeOrderClass::Render: return 13;
+		default: return 11;
+		}
+	}
+
+	bool MustRunBeforeSnapshot(const EFluxPrimeOrderClass OrderClass)
+	{
+		return GetOrderClassSortKey(OrderClass) < GetOrderClassSortKey(EFluxPrimeOrderClass::Snapshot);
+	}
+
+	bool MustRunBeforeInterpolation(const EFluxPrimeOrderClass OrderClass)
+	{
+		return OrderClass != EFluxPrimeOrderClass::Neutral &&
+			GetOrderClassSortKey(OrderClass) < GetOrderClassSortKey(EFluxPrimeOrderClass::Interpolation);
+	}
 }

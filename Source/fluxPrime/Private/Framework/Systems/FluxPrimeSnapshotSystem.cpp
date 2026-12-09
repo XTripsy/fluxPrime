@@ -9,13 +9,16 @@ void FFluxPrimeSnapshotSystem::Initialized(const FFluxPrimeSnapshotInitContext& 
 	HasAuthority = Context.HasAuthority;
 
 	IsAllDataValid = true;
-	CurrentTime = 0.0f;
-	LastSampleTime = 0.0f;
-	NetworkTickCounter = 0;
-	SequenceCounter = 0;
-	LastAppliedSequence = 0;
-	DroppedStalePayloads = 0;
-	FlushedPayloadCount = 0;
+	ResetSnapshotState();
+
+	if (Context.DataStores)
+	{
+		ObservedStoreCompactionGenerations.SetNumUninitialized(Context.DataStores->Num());
+		for (int32 Index = 0; Index < Context.DataStores->Num(); ++Index)
+		{
+			ObservedStoreCompactionGenerations[Index] = (*Context.DataStores)[Index].GetCompactionGeneration();
+		}
+	}
 
 	RowStride = FMath::Max(GetRowStride(), 0);
 	const int32 BatchLimit = FMath::Max(MaxBandwidthBuffer, 1);
@@ -29,6 +32,54 @@ void FFluxPrimeSnapshotSystem::Initialized(const FFluxPrimeSnapshotInitContext& 
 	}
 
 	OnSnapshotInitialized(Context);
+}
+
+void FFluxPrimeSnapshotSystem::ResetSnapshotState()
+{
+	CurrentTime = 0.0f;
+	LastSampleTime = 0.0f;
+	NetworkTickCounter = 0;
+	SequenceCounter = 0;
+	LastAppliedSequence = 0;
+	DroppedStalePayloads = 0;
+	FlushedPayloadCount = 0;
+	CompactionGeneration = 0;
+	LastAppliedCompactionGeneration = 0;
+	bPendingCompactionSync = false;
+	bExplicitCompactionBumpPending = false;
+	bCompactionSyncTick = false;
+	bCompactionGenerationChangedOnApply = false;
+	ObservedStoreCompactionGenerations.Reset();
+}
+
+void FFluxPrimeSnapshotSystem::NotifyCompaction(const int32 Archetype, const int32 RowA, const int32 RowB)
+{
+	++CompactionGeneration;
+	bPendingCompactionSync = true;
+	bExplicitCompactionBumpPending = true;
+	OnSnapshotCompaction(Archetype, RowA, RowB);
+}
+
+bool FFluxPrimeSnapshotSystem::SyncStoreCompactionGenerations(
+	const TArray<FFluxPrimeArchetypeDataStore>& DataStores)
+{
+	bool bStoreChanged = false;
+	if (ObservedStoreCompactionGenerations.Num() != DataStores.Num())
+	{
+		ObservedStoreCompactionGenerations.SetNumZeroed(DataStores.Num());
+	}
+
+	for (int32 Index = 0; Index < DataStores.Num(); ++Index)
+	{
+		const uint32 StoreGeneration = DataStores[Index].GetCompactionGeneration();
+		if (ObservedStoreCompactionGenerations[Index] != StoreGeneration)
+		{
+			ObservedStoreCompactionGenerations[Index] = StoreGeneration;
+			bStoreChanged = true;
+		}
+	}
+
+	return bStoreChanged;
 }
 
 void FFluxPrimeSnapshotSystem::ExecuteSystem(float DeltaTime,
@@ -46,6 +97,15 @@ void FFluxPrimeSnapshotSystem::ExecuteSystem(float DeltaTime,
 	++NetworkTickCounter;
 	LastSampleTime = World ? World->GetTimeSeconds() : LastSampleTime + DeltaTime;
 
+	const bool bStoreCompacted = SyncStoreCompactionGenerations(DataStores);
+	if (bStoreCompacted && !bExplicitCompactionBumpPending)
+	{
+		++CompactionGeneration;
+	}
+	bCompactionSyncTick = bPendingCompactionSync || bStoreCompacted;
+	bPendingCompactionSync = false;
+	bExplicitCompactionBumpPending = false;
+
 	OnSnapshotTick(DataStores);
 
 	const int32 BatchLimit = FMath::Max(MaxBandwidthBuffer, 1);
@@ -54,12 +114,14 @@ void FFluxPrimeSnapshotSystem::ExecuteSystem(float DeltaTime,
 	{
 		// No serialized rows: still publish active counts so the client stays in sync.
 		FlushCurrentBatch(0, DataStores);
+		bCompactionSyncTick = false;
 		return;
 	}
 
 	RowStaging.SetNumUninitialized(BatchLimit * RowStride);
 
-	int32 Written = 0;	const int32 ArchetypeCount = DataStores.Num();
+	int32 Written = 0;
+	const int32 ArchetypeCount = DataStores.Num();
 
 	for (int32 Archetype = 0; Archetype < ArchetypeCount; ++Archetype)
 	{
@@ -85,6 +147,7 @@ void FFluxPrimeSnapshotSystem::ExecuteSystem(float DeltaTime,
 	}
 
 	FlushCurrentBatch(Written, DataStores);
+	bCompactionSyncTick = false;
 }
 
 void FFluxPrimeSnapshotSystem::FlushCurrentBatch(int32 RowCount,
@@ -95,6 +158,7 @@ void FFluxPrimeSnapshotSystem::FlushCurrentBatch(int32 RowCount,
 	FFluxPrimeSnapshotEnvelope Envelope;
 	Envelope.Sequence = ++SequenceCounter;
 	Envelope.SampleTime = LastSampleTime;
+	Envelope.CompactionGeneration = CompactionGeneration;
 	++FlushedPayloadCount;
 
 	const uint8* Rows = Count > 0 ? RowStaging.GetData() : nullptr;
@@ -118,6 +182,13 @@ bool FFluxPrimeSnapshotSystem::ApplyPayload(TArray<FFluxPrimeArchetypeDataStore>
 	}
 
 	LastAppliedSequence = Envelope.Sequence;
+	bCompactionGenerationChangedOnApply = (Envelope.CompactionGeneration != LastAppliedCompactionGeneration);
+	if (bCompactionGenerationChangedOnApply)
+	{
+		LastAppliedCompactionGeneration = Envelope.CompactionGeneration;
+		OnClientCompactionGenerationChanged(DataStores, LastAppliedCompactionGeneration);
+	}
+
 	OnSnapshotApplied(DataStores, Payload);
 	return true;
 }

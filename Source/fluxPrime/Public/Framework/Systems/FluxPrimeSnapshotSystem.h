@@ -30,6 +30,10 @@ struct FLUXPRIME_API FFluxPrimeSnapshotEnvelope
 
 	UPROPERTY()
 	float SampleTime = 0.0f;
+
+	/** Monotonic authoritative generation incremented when row compaction or row swaps occur. */
+	UPROPERTY()
+	int32 CompactionGeneration = 0;
 };
 
 /** Read-only description of one row handed to the relevancy and serialization hooks. */
@@ -73,8 +77,14 @@ public:
 	/** Resolves context and stages the row buffer. Safe to call more than once. */
 	void Initialized(const FFluxPrimeSnapshotInitContext& Context);
 
-	/** Send pipeline. Non-virtual so every domain gets the same cadence and bounds handling. */
-	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override;
+	/** Resets cadence, sequence counters, compaction tracking, and staged row buffers. */
+	void ResetSnapshotState();
+
+	/** Explicit notification that authoritative row compaction or row swapping occurred. */
+	void NotifyCompaction(int32 Archetype = INDEX_NONE, int32 RowA = INDEX_NONE, int32 RowB = INDEX_NONE);
+
+	/** Send pipeline. Owns authority gate, cadence, batching, compaction stamps, and bounds handling. */
+	virtual void ExecuteSystem(float DeltaTime, TArray<FFluxPrimeArchetypeDataStore>& DataStores) override;
 
 	/**
 	 * Client apply entry point. Drops payloads whose sequence was already applied and then hands
@@ -86,6 +96,10 @@ public:
 	int32 GetLastAppliedSequence() const { return LastAppliedSequence; }
 	int32 GetDroppedStalePayloads() const { return DroppedStalePayloads; }
 	int32 GetFlushedPayloadCount() const { return FlushedPayloadCount; }
+	int32 GetCompactionGeneration() const { return CompactionGeneration; }
+	int32 GetLastAppliedCompactionGeneration() const { return LastAppliedCompactionGeneration; }
+	bool IsCompactionSyncTick() const { return bCompactionSyncTick; }
+	bool DidCompactionGenerationChangeOnApply() const { return bCompactionGenerationChangedOnApply; }
 
 protected:
 	/** Resolve buffers once, outside the per-archetype scan. */
@@ -93,6 +107,13 @@ protected:
 
 	/** Called once per snapshot tick, before the row scan. Use for per-tick spatial refresh. */
 	virtual void OnSnapshotTick(TArray<FFluxPrimeArchetypeDataStore>& DataStores) {}
+
+	/** Called on authority when NotifyCompaction reports a row swap or compaction pass. */
+	virtual void OnSnapshotCompaction(int32 Archetype, int32 RowA, int32 RowB) {}
+
+	/** Called on clients before OnSnapshotApplied when the envelope's CompactionGeneration changed. */
+	virtual void OnClientCompactionGenerationChanged(TArray<FFluxPrimeArchetypeDataStore>& DataStores,
+		int32 NewGeneration) {}
 
 	/** Bytes per staged row. Zero disables row collection but still flushes active counts. */
 	virtual int32 GetRowStride() const { return 0; }
@@ -142,6 +163,9 @@ protected:
 	FOnFluxPrimePayload* GetOutboundSink() const { return Outbound; }
 
 private:
+	void FlushCurrentBatch(int32 RowCount, TArray<FFluxPrimeArchetypeDataStore>& DataStores);
+	bool SyncStoreCompactionGenerations(const TArray<FFluxPrimeArchetypeDataStore>& DataStores);
+
 	UPROPERTY(EditAnywhere, meta = (ToolTip = "Seconds between snapshot ticks. 0.033 is 30 Hz, which keeps the interpolation window above one 60 fps frame."))
 	float CycleFrequencyBuffer = 0.033f;
 
@@ -152,6 +176,7 @@ private:
 	FOnFluxPrimePayload* Outbound = nullptr;
 
 	TArray<uint8> RowStaging;
+	TArray<uint32> ObservedStoreCompactionGenerations;
 	int32 RowStride = 0;
 
 	float CurrentTime = 0.0f;
@@ -161,7 +186,11 @@ private:
 	int32 LastAppliedSequence = 0;
 	int32 DroppedStalePayloads = 0;
 	int32 FlushedPayloadCount = 0;
+	int32 CompactionGeneration = 0;
+	int32 LastAppliedCompactionGeneration = 0;
 	bool HasAuthority = false;
-
-	void FlushCurrentBatch(int32 RowCount, TArray<FFluxPrimeArchetypeDataStore>& DataStores);
+	bool bPendingCompactionSync = false;
+	bool bExplicitCompactionBumpPending = false;
+	bool bCompactionSyncTick = false;
+	bool bCompactionGenerationChangedOnApply = false;
 };

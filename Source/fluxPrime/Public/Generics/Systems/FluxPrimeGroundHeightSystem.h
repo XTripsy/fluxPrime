@@ -94,42 +94,64 @@ struct FLUXPRIME_API FFluxPrimeGroundHeightSystem : public FFluxPrimeBaseSystem
 public:
 	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Prerequisite; }
 
-private:
-	UPROPERTY(EditAnywhere)
-	FGroundHeightSystemDataTagConfig DataTagConfig;
+	void Initialized(FFluxPrimeGroundHeightSystemsContext context)
+	{
+		check(context.world);
 
-	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataMaxSpeedID;
-	
-	UPROPERTY(EditAnywhere)
-	float CellSize = 100.0f;
+		IsAllDataValid = true;
 
-	UPROPERTY(EditAnywhere, Category = "Ground Trace")
-	TEnumAsByte<ECollisionChannel> TraceChannel = ECC_GameTraceChannel1;
+		int32 countData = context.dataStores->Num();
+		EntityDataLocationID.Init(0, countData);
+		EntityDataRotationID.Init(0, countData);
+		EntityDataMaxSpeedID.Init(0, countData);
+		
+		int32 indexDataId = 0;
+		for (auto& dataStore : *context.dataStores)
+		{
+			TryInitializedData(dataStore, DataTagConfig.EntityDataLocationConfig, EntityDataLocationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataMaxSpeedConfig, EntityDataMaxSpeedID[indexDataId]);
+			indexDataId++;
+		}
+		
+		BakeGroundHeightSystems(context.world);
+	}
+	
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Ground_Height_Systems);
+		
+		if (!IsAllDataValid)
+		{
+			UE_LOG(LogFluxPrime, Verbose, TEXT("GROUND HEIGHT SYSTEM :: data invalid; system skipped"));
+			return;
+		}
+		
+		const FVector2D inputRange(75.0f, 300.0f);
+		const FVector2D outputRange(1.75f, 6.0f);
+		
+		int16 indexDataID = 0;
+		for (auto& dataStore : dataStores)
+		{
+			FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
+			FFluxPrimeWrapperFloat* entityDataMaxSpeed = reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataMaxSpeedID[indexDataID]));
+			
+			check(entityDataLocation);
+			check(entityDataMaxSpeed);
+			
+			int32 activeCount = dataStore.GetActiveEntityCount();
+			for (int32 i = 0; i < activeCount; ++i)
+			{
+				float interpMultiplier = FMath::GetMappedRangeValueClamped(inputRange, outputRange, entityDataMaxSpeed[i].ValueFloat);
+				float targetZ = GetGroundHeight(entityDataLocation[i]);
+				
+				entityDataLocation[i].Z = FMath::Lerp(entityDataLocation[i].Z, targetZ, deltaTime * interpMultiplier);
+			}
+			
+			indexDataID++;
+		}
+	}
 
-	UPROPERTY(EditAnywhere)
-	FVector Origin = FVector(-10000.0f, -10000.0f, 0.0f); 
-
-	UPROPERTY(EditAnywhere)
-	int32 CellWidth = 200;
-	
-	UPROPERTY(EditAnywhere)
-	int32 CellHeight = 200;
-	
-	UPROPERTY(EditAnywhere)
-	float MaxStepHeight = 100.0f;
-
-	UPROPERTY(EditAnywhere)
-	float MinFloorSeparation = 120.0f;
-
-	UPROPERTY(EditAnywhere)
-	float GroundZOffset = 10.0f;
-	
-	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "16"))
-	int32 MaxFloorsPerCell = 1;
-	
-	TArray<float> GroundHeightMap;
-	TArray<uint8> CellFloorCounts;
-	
 private:
 	void BakeGroundHeightSystems(TObjectPtr<UWorld> world)
 	{
@@ -219,61 +241,39 @@ private:
 		return SelectGroundHeightTarget(location.Z, &GroundHeightMap[baseDataIndex], floorCount,
 			MaxStepHeight, GroundZOffset);
 	}
-	
-public:
-	void Initialized(FFluxPrimeGroundHeightSystemsContext context)
-	{
-		check(context.world);
 
-		int32 countData = context.dataStores->Num();
-		EntityDataLocationID.Init(0, countData);
-		EntityDataRotationID.Init(0, countData);
-		EntityDataMaxSpeedID.Init(0, countData);
-		
-		int32 indexDataId = 0;
-		for (auto& dataStore : *context.dataStores)
-		{
-			TryInitializedData(dataStore, DataTagConfig.EntityDataLocationConfig, EntityDataLocationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataMaxSpeedConfig, EntityDataMaxSpeedID[indexDataId]);
-			indexDataId++;
-		}
-		
-		BakeGroundHeightSystems(context.world);
-	}
+	UPROPERTY(EditAnywhere)
+	FGroundHeightSystemDataTagConfig DataTagConfig;
+
+	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataMaxSpeedID;
 	
-	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Ground_Height_Systems);
-		
-		if (!IsAllDataValid)
-		{
-			UE_LOG(LogFluxPrime, Verbose, TEXT("GROUND HEIGHT SYSTEM :: data invalid; system skipped"));
-			return;
-		}
-		
-		const FVector2D inputRange(75.0f, 300.0f);
-		const FVector2D outputRange(1.75f, 6.0f);
-		
-		int16 indexDataID = 0;
-		for (auto& dataStore : dataStores)
-		{
-			FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
-			FFluxPrimeWrapperFloat* entityDataMaxSpeed = reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataMaxSpeedID[indexDataID]));
-			
-			check(entityDataLocation);
-			check(entityDataMaxSpeed);
-			
-			int32 activeCount = dataStore.GetActiveEntityCount();
-			for (int32 i = 0; i < activeCount; ++i)
-			{
-				float interpMultiplier = FMath::GetMappedRangeValueClamped(inputRange, outputRange, entityDataMaxSpeed[i].ValueFloat);
-				float targetZ = GetGroundHeight(entityDataLocation[i]);
-				
-				entityDataLocation[i].Z = FMath::Lerp(entityDataLocation[i].Z, targetZ, deltaTime * interpMultiplier);
-			}
-			
-			indexDataID++;
-		}
-	}
+	UPROPERTY(EditAnywhere)
+	float CellSize = 100.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Ground Trace")
+	TEnumAsByte<ECollisionChannel> TraceChannel = ECC_GameTraceChannel1;
+
+	UPROPERTY(EditAnywhere)
+	FVector Origin = FVector(-10000.0f, -10000.0f, 0.0f); 
+
+	UPROPERTY(EditAnywhere)
+	int32 CellWidth = 200;
+	
+	UPROPERTY(EditAnywhere)
+	int32 CellHeight = 200;
+	
+	UPROPERTY(EditAnywhere)
+	float MaxStepHeight = 100.0f;
+
+	UPROPERTY(EditAnywhere)
+	float MinFloorSeparation = 120.0f;
+
+	UPROPERTY(EditAnywhere)
+	float GroundZOffset = 10.0f;
+	
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "16"))
+	int32 MaxFloorsPerCell = 1;
+	
+	TArray<float> GroundHeightMap;
+	TArray<uint8> CellFloorCounts;
 };

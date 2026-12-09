@@ -72,42 +72,9 @@ struct FLUXPRIME_API FFluxPrimeBaseNavigationSystem : public FFluxPrimeBaseSyste
 
 	friend class FFluxPrimeDetourOwnershipTest;
 	
-protected:
-	UPROPERTY()
-	TObjectPtr<UWorld> World = nullptr;
-	
-	/** Sole owner of the Detour query and path corridor. */
-	FFluxPrimeDetourOwner Detour;
-	dtQueryFilter Filter;
-	
-	UPROPERTY()
-	UNavigationSystemV1* NavSys = nullptr;
-	
-	UPROPERTY()
-	ARecastNavMesh* RecastNavMesh = nullptr;
-	
-	UPROPERTY()
-	ANavigationData* NavData = nullptr;
-	FSharedConstNavQueryFilter NavFilter;
-	
-	UPROPERTY(EditAnywhere)
-	int32 QueuePathCountPerFrame = 20;
-	UPROPERTY(EditAnywhere)
-	int32 QueueCorridorCountPerFrame = 20;
-	
-	UPROPERTY(EditAnywhere)
-	float OptimizeTimeSameCellID = 0.15f;
-	UPROPERTY(EditAnywhere)
-	float OptimizeTimeDifferenceCellID = 0.5f;
-	
-	UPROPERTY(EditAnywhere)
-	float MoveTargetTimeSameCellID = 0.25f;
-	UPROPERTY(EditAnywhere)
-	float MoveTargetTimeDifferenceCellID = 1.5f;
-	
-	UPROPERTY(EditAnywhere)
-	FFluxPrimeSpatialGridSystem SpatialGridSystem = FFluxPrimeSpatialGridSystem();
-	
+public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Navigation; }
+
 protected:
 	// Stored entity corridors/waypoints cannot survive a rebuild. Never rebind them.
 	bool EnsureDetourMatchesNavMesh()
@@ -525,4 +492,39 @@ protected:
 		Save(corridors, countCorridor);
 		previousLocation = location;
 	}
+
+	UPROPERTY()
+	TObjectPtr<UWorld> World = nullptr;
+	
+	/** Sole owner of the Detour query and path corridor. */
+	FFluxPrimeDetourOwner Detour;
+	dtQueryFilter Filter;
+	
+	UPROPERTY()
+	UNavigationSystemV1* NavSys = nullptr;
+	
+	UPROPERTY()
+	ARecastNavMesh* RecastNavMesh = nullptr;
+	
+	UPROPERTY()
+	ANavigationData* NavData = nullptr;
+	FSharedConstNavQueryFilter NavFilter;
+	
+	UPROPERTY(EditAnywhere)
+	int32 QueuePathCountPerFrame = 20;
+	UPROPERTY(EditAnywhere)
+	int32 QueueCorridorCountPerFrame = 20;
+	
+	UPROPERTY(EditAnywhere)
+	float OptimizeTimeSameCellID = 0.15f;
+	UPROPERTY(EditAnywhere)
+	float OptimizeTimeDifferenceCellID = 0.5f;
+	
+	UPROPERTY(EditAnywhere)
+	float MoveTargetTimeSameCellID = 0.25f;
+	UPROPERTY(EditAnywhere)
+	float MoveTargetTimeDifferenceCellID = 1.5f;
+	
+	UPROPERTY(EditAnywhere)
+	FFluxPrimeSpatialGridSystem SpatialGridSystem = FFluxPrimeSpatialGridSystem();
 };

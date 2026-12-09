@@ -35,32 +35,13 @@ struct FLUXPRIME_API FFluxPrimeBoidsSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	
-private:
-	UPROPERTY(EditAnywhere)
-	FBoidsSystemDataTagConfig DataTagConfig;
-
-	TArray<int16> EntityDataLocationID, EntityDataAccelerationID, EntityDataSizeID;
-	/** Buffer pointers of each archetype, resolved once per frame instead of per neighbor. */
-	TArray<FVector*> EntityDataLocationBuffers;
-	TArray<FVector*> EntityDataAccelerationBuffers;
-	TArray<FFluxPrimeWrapperInt16*> EntityDataSizeBuffers;
-	/** Separation kernel of every active entity, packed in grid member order. */
-	TArray<float> EntitySeparationDiameter;
-	TArray<float> EntitySeparationRadius;
-	
-	UPROPERTY(EditAnywhere)
-	float SeparationWeight = 0.0f;
-	
-	int32 CellWidth = 200;
-	int32 CellHeight = 200;
-	
-	UPROPERTY(EditAnywhere)
-	FFluxPrimeSpatialGridSystem SpatialGridSystem = FFluxPrimeSpatialGridSystem();
-	//FVector playerLocation;
-	
 public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Boids; }
+
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
+		IsAllDataValid = true;
+
 		int32 countData = dataStores.Num();
 		EntityDataLocationID.Init(0, countData);
 		EntityDataAccelerationID.Init(0, countData);
@@ -242,4 +223,26 @@ public:
 			}
 		}
 	}
+
+private:
+	UPROPERTY(EditAnywhere)
+	FBoidsSystemDataTagConfig DataTagConfig;
+
+	TArray<int16> EntityDataLocationID, EntityDataAccelerationID, EntityDataSizeID;
+	/** Buffer pointers of each archetype, resolved once per frame instead of per neighbor. */
+	TArray<FVector*> EntityDataLocationBuffers;
+	TArray<FVector*> EntityDataAccelerationBuffers;
+	TArray<FFluxPrimeWrapperInt16*> EntityDataSizeBuffers;
+	/** Separation kernel of every active entity, packed in grid member order. */
+	TArray<float> EntitySeparationDiameter;
+	TArray<float> EntitySeparationRadius;
+	
+	UPROPERTY(EditAnywhere)
+	float SeparationWeight = 0.0f;
+	
+	int32 CellWidth = 200;
+	int32 CellHeight = 200;
+	
+	UPROPERTY(EditAnywhere)
+	FFluxPrimeSpatialGridSystem SpatialGridSystem = FFluxPrimeSpatialGridSystem();
 };

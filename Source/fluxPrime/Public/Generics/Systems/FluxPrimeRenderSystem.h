@@ -47,40 +47,18 @@ struct FLUXPRIME_API FFluxPrimeRenderSystem : public FFluxPrimeBaseSystem
 public:
 	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Render; }
 
-private:
-	TArray<TArray<FTransform>> TransformsPerComponent;
-
-	TArray<TObjectPtr<UInstancedStaticMeshComponent>>* ComponentsISMC = nullptr;
-	
-public:
-	UPROPERTY(EditAnywhere)
-	FRenderSystemDataTagConfig DataTagConfig;
-	
-	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataIdID;
-
-private:
-	void InitializedTransformData(const TArray<uint16>* catalogTotal)
-	{
-		TransformsPerComponent.Init(TArray<FTransform>(), catalogTotal->Num());
-		FTransform transform;
-		transform.SetLocation(FVector::One() * -100000.0f);
-	
-		for (int i = 0; i < TransformsPerComponent.Num(); ++i)
-		{
-			TransformsPerComponent[i].Init(transform, (*catalogTotal)[i]);
-		}
-	}
-
-public:
 	void Initialized(FFluxPrimeRenderSystemsContext context)
 	{
 		check(context.componentsISMC);
 		check(context.catalogTotal);
 		check(context.dataStores);
+
+		IsAllDataValid = true;
 		
 		int32 countData = context.dataStores->Num();
- 		EntityDataLocationID.Init(0, countData);
- 		EntityDataRotationID.Init(0, countData);
+		EntityDataLocationID.Init(INDEX_NONE, countData);
+		EntityDataRotationID.Init(INDEX_NONE, countData);
+		EntityDataIdID.Init(INDEX_NONE, countData);
 	
 		ComponentsISMC = context.componentsISMC;
 		InitializedTransformData(context.catalogTotal);
@@ -90,6 +68,7 @@ public:
 		{
 			TryInitializedData(dataStore, DataTagConfig.EntityDataLocationConfig, EntityDataLocationID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataIdConfig, EntityDataIdID[indexDataId]);
 			indexDataId++;
 		}
 	}
@@ -98,7 +77,7 @@ public:
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Render_Systems);
 		
-		if (!IsAllDataValid)
+		if (!IsAllDataValid || !ComponentsISMC)
 		{
 			UE_LOG(LogFluxPrime, Verbose, TEXT("RENDER SYSTEM :: data invalid; system skipped"));
 			return;
@@ -110,20 +89,22 @@ public:
 		int16 indexDataID = 0;
 		for (auto& dataStore : dataStores)
 		{
+			check(indexDataID >= 0);
+			check(indexDataID < totalComponents);
+			check(TransformsPerComponent.IsValidIndex(indexDataID));
+
 			FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
 			FRotator* entityDataRotation = reinterpret_cast<FRotator*>(dataStore.GetRawBufferData(EntityDataRotationID[indexDataID]));
 			
 			check(entityDataLocation);
 			check(entityDataRotation);
 
-			int32 activeCount = dataStore.GetActiveEntityCount();
-			int32 totalCount = dataStore.GetTotalEntityCount();
+			const int32 transformSlotCount = TransformsPerComponent[indexDataID].Num();
+			const int32 activeCount = FMath::Clamp(dataStore.GetActiveEntityCount(), 0, transformSlotCount);
+			const int32 totalCount = FMath::Clamp(dataStore.GetTotalEntityCount(), activeCount, transformSlotCount);
 
 			for (int32 i = 0; i < activeCount; ++i)
 			{
-				check(indexDataID >= 0);
-				check(indexDataID <= totalComponents);
-
 				FTransform transform;
 				transform.SetLocation(entityDataLocation[i]);
 				FRotator rot(0.0f, entityDataRotation[i].Yaw, 0.0f);
@@ -143,7 +124,31 @@ public:
 		
 		for (int32 i = 0; i < totalComponents; ++i)
 		{
-			componentsISMC[i]->BatchUpdateInstancesTransforms(0, TransformsPerComponent[i], false, false, false);
+			if (componentsISMC[i] && TransformsPerComponent.IsValidIndex(i))
+			{
+				componentsISMC[i]->BatchUpdateInstancesTransforms(0, TransformsPerComponent[i], false, false, false);
+			}
 		}
 	}
+
+	UPROPERTY(EditAnywhere)
+	FRenderSystemDataTagConfig DataTagConfig;
+	
+	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataIdID;
+
+private:
+	void InitializedTransformData(const TArray<uint16>* catalogTotal)
+	{
+		TransformsPerComponent.Init(TArray<FTransform>(), catalogTotal->Num());
+		FTransform transform;
+		transform.SetLocation(FVector::One() * -100000.0f);
+	
+		for (int i = 0; i < TransformsPerComponent.Num(); ++i)
+		{
+			TransformsPerComponent[i].Init(transform, (*catalogTotal)[i]);
+		}
+	}
+
+	TArray<TArray<FTransform>> TransformsPerComponent;
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>>* ComponentsISMC = nullptr;
 };

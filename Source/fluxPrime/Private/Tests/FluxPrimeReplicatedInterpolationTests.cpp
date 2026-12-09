@@ -1,7 +1,9 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Framework/Systems/FluxPrimeSnapshotSystem.h"
 #include "Generics/Systems/FluxPrimeVisualInterpolationSystem.h"
+#include "Generics/Systems/Navigation/FluxPrimeNavigationSystem.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 #include "NativeGameplayTags.h"
 
@@ -294,6 +296,71 @@ bool FFluxPrimeInterpolationValidationTest::RunTest(const FString& Parameters)
 	Fixture.System.ValidateConfiguration(View, Diagnostics);
 
 	TestEqual(TEXT("A fully bound tag config is silent"), Diagnostics.Num(), 0);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCompactionSyncHooksTest,
+	"FluxPrime.High.CompactionHooksSnapshotInterpNavigation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeCompactionSyncHooksTest::RunTest(const FString& Parameters)
+{
+	// 1. Visual interpolation reset on compaction prevents cross-map sliding after a server row swap.
+	FReplicatedInterpolationFixture Fixture;
+	Fixture.ApplySample(FVector(100, 0, 0), 0.0f, 10.0f);
+	Fixture.System.ExecuteSystem(0.016f, Fixture.Stores);
+	Fixture.ApplySample(FVector(200, 0, 0), 90.0f, 10.1f);
+	Fixture.System.ExecuteSystem(0.016f, Fixture.Stores);
+
+	// Simulate client compaction notification followed by relocated occupant at X=5000.
+	Fixture.Waypoint() = FVector(5000, 0, 0);
+	Fixture.TargetRotation() = FRotator(0.0f, 270.0f, 0.0f);
+	Fixture.System.NotifyCompaction(Fixture.Stores);
+	Fixture.System.ExecuteSystem(0.016f, Fixture.Stores);
+
+	TestEqual(TEXT("Interpolation compaction generation increments"), Fixture.System.GetCompactionGeneration(), 1);
+	TestTrue(TEXT("Compaction reset snaps row to authoritative target instead of lerping from old occupant"),
+		Fixture.Location().Equals(FVector(5000, 0, 0)));
+	TestEqual(TEXT("Compaction reset clears window interval"), Fixture.Interval().ValueFloat, 0.0f);
+
+	// 2. Navigation ConstrainPolyCache / ConstrainPositionCache sync & invalidation on compaction.
+	struct FTestableNavCacheSystem : FFluxPrimeNavigationSystem
+	{
+		void Seed(int32 Archetype, int32 Row, NavNodeRef Poly, const FVector& Pos)
+		{
+			SetCachedConstrainEntry(Archetype, Row, Poly, Pos);
+		}
+	};
+
+	TArray<FFluxPrimeArchetypeDataStore> NavStores;
+	NavStores.SetNum(1);
+	NavStores[0].SetTotalEntityCount(3);
+	NavStores[0].SetActiveEntityCount(3);
+	NavStores[0].AddBuffer(TAG_InterpLocation, TBaseStructure<FVector>::Get(), sizeof(FVector), 3);
+
+	FTestableNavCacheSystem NavSystem;
+	NavSystem.InitializeConstrainCaches(NavStores);
+	NavSystem.Seed(0, 0, NavNodeRef(11), FVector(10.0f, 0.0f, 0.0f));
+	NavSystem.Seed(0, 2, NavNodeRef(33), FVector(30.0f, 0.0f, 0.0f));
+
+	// Explicit row swap: row 2 moves into row 0 and active count drops to 2.
+	NavStores[0].SwapManualBuffer(0, 2);
+	NavStores[0].SetActiveEntityCount(2);
+	NavSystem.OnRowSwapped(0, 0, 2, &NavStores[0]);
+
+	TestEqual(TEXT("Survivor poly cache moves to destination row 0"),
+		NavSystem.GetCachedConstrainPoly(0, 0), NavNodeRef(33));
+	TestTrue(TEXT("Survivor position cache moves to destination row 0"),
+		NavSystem.GetCachedConstrainPosition(0, 0).Equals(FVector(30.0f, 0.0f, 0.0f)));
+	TestEqual(TEXT("Deactivated tail slot 2 is invalidated"),
+		NavSystem.GetCachedConstrainPoly(0, 2), INVALID_NAVNODEREF);
+
+	// Unobserved SwapManualBuffer invalidates the archetype cache automatically on SyncCompactionConstrainCaches.
+	NavStores[0].SwapManualBuffer(0, 1);
+	NavSystem.SyncCompactionConstrainCaches(NavStores);
+	TestEqual(TEXT("Unobserved datastore swap invalidates stale poly cache"),
+		NavSystem.GetCachedConstrainPoly(0, 0), INVALID_NAVNODEREF);
 
 	return true;
 }

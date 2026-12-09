@@ -51,48 +51,10 @@ struct FLUXPRIME_API FFluxPrimeBaseStateMachineSystem : public FFluxPrimeBaseSys
 {
 	GENERATED_BODY()
 	
-protected:
-	TArray<FFluxPrimeRuntimeDataStateMapping> RuntimeDataStateMachine;
-	
 public:
-	UPROPERTY(EditAnywhere)
-	FStateMachineSystemDataTagConfig DataTagConfig;
-	
-	TArray<int16> EntityDataStateID;
-	
-protected:
-	/** Registers a registry-provided state executor for one archetype/state slot. */
-	int32 RegisterStateRuntimeData(const FStateExecute Execute, FInstancedStruct& sourceState, int32 indexData, int32 targetState)
-	{
-		if (!Execute || indexData == INDEX_NONE || targetState == INDEX_NONE) return INDEX_NONE;
-		if (!RuntimeDataStateMachine.IsValidIndex(indexData)) return INDEX_NONE;
-		if (!RuntimeDataStateMachine[indexData].State.IsValidIndex(targetState)) return INDEX_NONE;
-		
-		FStateExecutor executorState;
-		executorState.Data = &sourceState;
-		executorState.Execute = Execute;
-		
-		RuntimeDataStateMachine[indexData].State[targetState] = MoveTemp(executorState);
-		return targetState;
-	}
-	
-	/** Registers a registry-provided transition wrapper executor for one archetype/state slot. */
-	int32 RegisterTransitionRuntimeData(const FStateTransitionExecute Execute, FInstancedStruct& sourceTransition, int32 indexData, int32 targetState)
-	{
-		if (!Execute || indexData == INDEX_NONE || targetState == INDEX_NONE) return INDEX_NONE;
-		if (!RuntimeDataStateMachine.IsValidIndex(indexData)) return INDEX_NONE;
-		if (!RuntimeDataStateMachine[indexData].Transition.IsValidIndex(targetState)) return INDEX_NONE;
-		
-		FStateTransitionExecutor executorTransition;
-		executorTransition.Data = &sourceTransition;
-		executorTransition.Execute = Execute;
-		
-		RuntimeDataStateMachine[indexData].Transition[targetState] = MoveTemp(executorTransition);
-		return targetState;
-	}
-	
-public:
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::StateMachine; }
+
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_FSM_Systems);
 		
@@ -104,18 +66,32 @@ public:
 		
 		if (RuntimeDataStateMachine.IsEmpty()) return;
 
-		int16 indexDataID = 0;
-		for (auto& dataStore : dataStores)
+		const int32 archetypeCount = FMath::Min3(dataStores.Num(), RuntimeDataStateMachine.Num(), EntityDataStateID.Num());
+		for (int32 indexDataID = 0; indexDataID < archetypeCount; ++indexDataID)
 		{
-			FFluxPrimeWrapperInt8* entityDataState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataStateID[indexDataID]));
-			
-			check(entityDataState);
-			
-			int8 currentState = -1;
-			for (int indexEntity = 0; indexEntity < dataStore.GetActiveEntityCount(); ++indexEntity)
+			FFluxPrimeArchetypeDataStore& dataStore = dataStores[indexDataID];
+			const int16 stateBufferID = EntityDataStateID[indexDataID];
+			if (stateBufferID == INDEX_NONE || !dataStore.IsValidBufferIndex(stateBufferID))
 			{
-				currentState = entityDataState[indexEntity].ValueInt8;
-				FFluxPrimeRuntimeDataStateMapping& pairData = RuntimeDataStateMachine[indexDataID];
+				continue;
+			}
+
+			FFluxPrimeWrapperInt8* entityDataState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(stateBufferID));
+			if (!entityDataState)
+			{
+				continue;
+			}
+			
+			FFluxPrimeRuntimeDataStateMapping& pairData = RuntimeDataStateMachine[indexDataID];
+			const int32 activeCount = FMath::Clamp(dataStore.GetActiveEntityCount(), 0, dataStore.GetElementCount(stateBufferID));
+
+			for (int32 indexEntity = 0; indexEntity < activeCount; ++indexEntity)
+			{
+				const int8 currentState = entityDataState[indexEntity].ValueInt8;
+				if (currentState == INDEX_NONE || currentState < 0)
+				{
+					continue;
+				}
 				
 				if (pairData.State.IsValidIndex(currentState))
 				{
@@ -135,8 +111,44 @@ public:
 					}
 				}
 			}
-			
-			indexDataID++;
 		}
 	}
+
+	UPROPERTY(EditAnywhere)
+	FStateMachineSystemDataTagConfig DataTagConfig;
+	
+	TArray<int16> EntityDataStateID;
+	
+protected:
+	/** Registers a registry-provided state executor for one archetype/state slot. */
+	int32 RegisterStateRuntimeData(const FStateExecute Execute, FInstancedStruct& sourceState, int32 indexData, int32 targetState)
+	{
+		if (!Execute || indexData < 0 || targetState < 0 || targetState > TNumericLimits<int8>::Max()) return INDEX_NONE;
+		if (!RuntimeDataStateMachine.IsValidIndex(indexData)) return INDEX_NONE;
+		if (!RuntimeDataStateMachine[indexData].State.IsValidIndex(targetState)) return INDEX_NONE;
+		
+		FStateExecutor executorState;
+		executorState.Data = &sourceState;
+		executorState.Execute = Execute;
+		
+		RuntimeDataStateMachine[indexData].State[targetState] = MoveTemp(executorState);
+		return targetState;
+	}
+	
+	/** Registers a registry-provided transition wrapper executor for one archetype/state slot. */
+	int32 RegisterTransitionRuntimeData(const FStateTransitionExecute Execute, FInstancedStruct& sourceTransition, int32 indexData, int32 targetState)
+	{
+		if (!Execute || indexData < 0 || targetState < 0 || targetState > TNumericLimits<int8>::Max()) return INDEX_NONE;
+		if (!RuntimeDataStateMachine.IsValidIndex(indexData)) return INDEX_NONE;
+		if (!RuntimeDataStateMachine[indexData].Transition.IsValidIndex(targetState)) return INDEX_NONE;
+		
+		FStateTransitionExecutor executorTransition;
+		executorTransition.Data = &sourceTransition;
+		executorTransition.Execute = Execute;
+		
+		RuntimeDataStateMachine[indexData].Transition[targetState] = MoveTemp(executorTransition);
+		return targetState;
+	}
+
+	TArray<FFluxPrimeRuntimeDataStateMapping> RuntimeDataStateMachine;
 };

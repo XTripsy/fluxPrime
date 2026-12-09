@@ -81,38 +81,9 @@ struct FLUXPRIME_API FFluxPrimeAnimationSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
 	
-private:
-	FGetStateID GetStateID;
-	FGetNotifyID GetNotifyID;
-	
-	TArray<TObjectPtr<UInstancedStaticMeshComponent>>* ComponentsISMC = nullptr;
-	
-	UPROPERTY()
-	TArray<FFluxPrimeRuntimeAnimationMapping> RuntimeAnimationMapping;
-
-	/** Compiled notify table. Transient: rebuilt on every Initialized, never saved. */
-	UPROPERTY(Transient)
-	FFluxPrimeRuntimeAnimationNotifyTable RuntimeNotifyTable;
-
-	/** Option A observability: ticks where more than one notify triggered for one entity. */
-	UPROPERTY(Transient)
-	int64 NotifyOverlapCount = 0;
-
-	UPROPERTY()
-	TObjectPtr<UWorld> World;
-	
-	UPROPERTY(EditAnywhere)
-	FFluxPrimeSpatialGridSystem SpatialGridSystem = FFluxPrimeSpatialGridSystem();
-	
-	UPROPERTY(EditAnywhere)
-	FAnimationSystemDataTagConfig DataTagConfig;
-
-	UPROPERTY(EditAnywhere, Category = "Animation", meta = (ClampMin = "0.001"))
-	float SourceFrameRate = 30.0f;
-	
-	TArray<int16> EntityDataIdID, EntityDataStateID, EntityDataAnimStateID, EntityDataStartTimeAnimID, EntityDataPreviousFrameAnimID, EntityDataCellIdID, EntityDataTargetLocationID, EntityDataRequestAnimationNotifyID;
-	
 public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Animation; }
+
 	/** Copies presentation only; datastore relocation already preserves playback and notify phase. */
 	TFunction<void(int32, int32, int32)> CreatePresentationRelocator() const
 	{
@@ -242,6 +213,119 @@ public:
 	int64 GetNotifyOverlapCount() const
 	{
 		return NotifyOverlapCount;
+	}
+
+	void Initialized(FFluxPrimeAnimationSystemsContext context)
+	{
+		check(context.world);
+		check(context.componentsISMC);
+		check(context.resolvedAnimationData);
+		check(context.getStateID);
+		check(context.getNotifyID);
+		check(context.dataStores);
+
+		IsAllDataValid = true;
+
+		int32 countData = context.dataStores->Num();
+		EntityDataIdID.Reset();
+		EntityDataStateID.Reset();
+		EntityDataAnimStateID.Reset();
+		EntityDataStartTimeAnimID.Reset();
+		EntityDataPreviousFrameAnimID.Reset();
+		EntityDataCellIdID.Reset();
+		EntityDataTargetLocationID.Reset();
+		EntityDataRequestAnimationNotifyID.Reset();
+		EntityDataIdID.Init(0, countData);
+		EntityDataStateID.Init(0, countData);
+		EntityDataAnimStateID.Init(0, countData);
+		EntityDataStartTimeAnimID.Init(0, countData);
+		EntityDataPreviousFrameAnimID.Init(0, countData);
+		EntityDataCellIdID.Init(0, countData);
+		EntityDataTargetLocationID.Init(0, countData);
+		EntityDataRequestAnimationNotifyID.Init(0, countData);
+		
+		World = context.world;
+		ComponentsISMC = context.componentsISMC;
+		GetStateID = context.getStateID;
+		GetNotifyID = context.getNotifyID;
+		
+		if (!InitializeAnimationMapping(*context.resolvedAnimationData, context.globalStateCount))
+		{
+			IsAllDataValid = false;
+			return;
+		}
+		
+		SpatialGridSystem.Initialized(*context.dataStores);
+		
+		int32 indexDataId = 0;
+		for (auto& dataStore : *context.dataStores)
+		{
+			TryInitializedData(dataStore, DataTagConfig.EntityDataIdConfig, EntityDataIdID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataStateConfig, EntityDataStateID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataAnimStateConfig, EntityDataAnimStateID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataStartTimeAnimConfig, EntityDataStartTimeAnimID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataPreviousFrameAnimConfig, EntityDataPreviousFrameAnimID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataCellIdConfig, EntityDataCellIdID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataTargetLocationConfig, EntityDataTargetLocationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataRequestAnimationNotifyConfig, EntityDataRequestAnimationNotifyID[indexDataId]);
+			indexDataId++;
+		}
+	}
+	
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_Update);
+		
+		if (!IsAllDataValid)
+		{
+			UE_LOG(LogFluxPrime, Verbose, TEXT("ANIMATION SYSTEM :: data invalid; system skipped"));
+			return;
+		}
+		
+		SpatialGridSystem.UpdateCellIds(dataStores);
+		
+		float realTime = World->GetTimeSeconds();
+
+		int8 indexDataID = 0;
+		for (auto& dataStore : dataStores)
+		{
+			FFluxPrimeWrapperInt16* entityDataId = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataIdID[indexDataID]));
+			FFluxPrimeWrapperInt8* entityDataState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataStateID[indexDataID]));
+			FFluxPrimeWrapperInt8* entityDataAnimState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataAnimStateID[indexDataID]));
+			FFluxPrimeWrapperFloat* entityDataStartTimeAnim = reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataStartTimeAnimID[indexDataID]));
+			FFluxPrimeWrapperFloat* entityDataPreviousFrameAnim = reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataPreviousFrameAnimID[indexDataID]));
+			FFluxPrimeWrapperInt32* entityDataCellId = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataCellIdID[indexDataID]));
+			FVector* entityDataTargetLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]));
+			FFluxPrimeWrapperInt32* entityDataRequestAnimationNotify = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataRequestAnimationNotifyID[indexDataID]));
+			
+			check(entityDataId);
+			check(entityDataState);
+			check(entityDataAnimState);
+			check(entityDataStartTimeAnim);
+			check(entityDataPreviousFrameAnim);
+			check(entityDataCellId);
+			check(entityDataTargetLocation);
+			check(entityDataRequestAnimationNotify);
+
+			for (int16 i = 0; i < dataStore.GetActiveEntityCount(); ++i)
+			{
+				const int8 state = entityDataState[i].ValueInt8;
+				const int8 animationState = entityDataAnimState[i].ValueInt8;
+				if (!IsValidAnimationState(indexDataID, state) || !IsValidAnimationState(indexDataID, animationState)) continue;
+
+				UpdateAnimation(i, indexDataID, entityDataState[i].ValueInt8,  entityDataAnimState[i].ValueInt8, 
+					entityDataStartTimeAnim[i].ValueFloat, entityDataPreviousFrameAnim[i].ValueFloat, realTime);
+				
+				int32 targetCellId = SpatialGridSystem.GetSpatialGridSystemsCellID(entityDataTargetLocation[i]);
+				
+				if (entityDataCellId[i].ValueInt32 != targetCellId && !RuntimeAnimationMapping[indexDataID].AnimationForceNotify[entityDataState[i].ValueInt8]) continue;
+			
+				PlayAnimation(entityDataAnimState[i].ValueInt8, entityDataStartTimeAnim[i].ValueFloat, indexDataID,
+					entityDataPreviousFrameAnim[i].ValueFloat, entityDataRequestAnimationNotify[i].ValueInt32, realTime);
+			}
+			
+			indexDataID++;
+		}
 	}
 	
 private:
@@ -395,118 +479,34 @@ private:
 			false
 			);
 	}
+
+	FGetStateID GetStateID;
+	FGetNotifyID GetNotifyID;
 	
-public:
-	void Initialized(FFluxPrimeAnimationSystemsContext context)
-	{
-		check(context.world);
-		check(context.componentsISMC);
-		check(context.resolvedAnimationData);
-		check(context.getStateID);
-		check(context.getNotifyID);
-		check(context.dataStores);
-
-		IsAllDataValid = true;
-
-		int32 countData = context.dataStores->Num();
-		EntityDataIdID.Reset();
-		EntityDataStateID.Reset();
-		EntityDataAnimStateID.Reset();
-		EntityDataStartTimeAnimID.Reset();
-		EntityDataPreviousFrameAnimID.Reset();
-		EntityDataCellIdID.Reset();
-		EntityDataTargetLocationID.Reset();
-		EntityDataRequestAnimationNotifyID.Reset();
-		EntityDataIdID.Init(0, countData);
-		EntityDataStateID.Init(0, countData);
-		EntityDataAnimStateID.Init(0, countData);
-		EntityDataStartTimeAnimID.Init(0, countData);
-		EntityDataPreviousFrameAnimID.Init(0, countData);
-		EntityDataCellIdID.Init(0, countData);
-		EntityDataTargetLocationID.Init(0, countData);
-		EntityDataRequestAnimationNotifyID.Init(0, countData);
-		
-		World = context.world;
-		ComponentsISMC = context.componentsISMC;
-		GetStateID = context.getStateID;
-		GetNotifyID = context.getNotifyID;
-		
-		if (!InitializeAnimationMapping(*context.resolvedAnimationData, context.globalStateCount))
-		{
-			IsAllDataValid = false;
-			return;
-		}
-		
-		SpatialGridSystem.Initialized(*context.dataStores);
-		
-		int32 indexDataId = 0;
-		for (auto& dataStore : *context.dataStores)
-		{
-			TryInitializedData(dataStore, DataTagConfig.EntityDataIdConfig, EntityDataIdID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataStateConfig, EntityDataStateID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataAnimStateConfig, EntityDataAnimStateID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataStartTimeAnimConfig, EntityDataStartTimeAnimID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataPreviousFrameAnimConfig, EntityDataPreviousFrameAnimID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataCellIdConfig, EntityDataCellIdID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataTargetLocationConfig, EntityDataTargetLocationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataRequestAnimationNotifyConfig, EntityDataRequestAnimationNotifyID[indexDataId]);
-			indexDataId++;
-		}
-	}
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>>* ComponentsISMC = nullptr;
 	
-	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_Update);
-		
-		if (!IsAllDataValid)
-		{
-			UE_LOG(LogFluxPrime, Verbose, TEXT("ANIMATION SYSTEM :: data invalid; system skipped"));
-			return;
-		}
-		
-		SpatialGridSystem.UpdateSpatialGridSystem(dataStores);
-		
-		float realTime = World->GetTimeSeconds();
+	UPROPERTY()
+	TArray<FFluxPrimeRuntimeAnimationMapping> RuntimeAnimationMapping;
 
-		int8 indexDataID = 0;
-		for (auto& dataStore : dataStores)
-		{
-			FFluxPrimeWrapperInt16* entityDataId = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataIdID[indexDataID]));
-			FFluxPrimeWrapperInt8* entityDataState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataStateID[indexDataID]));
-			FFluxPrimeWrapperInt8* entityDataAnimState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataAnimStateID[indexDataID]));
-			FFluxPrimeWrapperFloat* entityDataStartTimeAnim = reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataStartTimeAnimID[indexDataID]));
-			FFluxPrimeWrapperFloat* entityDataPreviousFrameAnim = reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataPreviousFrameAnimID[indexDataID]));
-			FFluxPrimeWrapperInt32* entityDataCellId = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataCellIdID[indexDataID]));
-			FVector* entityDataTargetLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]));
-			FFluxPrimeWrapperInt32* entityDataRequestAnimationNotify = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataRequestAnimationNotifyID[indexDataID]));
-			
-			check(entityDataId);
-			check(entityDataState);
-			check(entityDataAnimState);
-			check(entityDataStartTimeAnim);
-			check(entityDataPreviousFrameAnim);
-			check(entityDataCellId);
-			check(entityDataTargetLocation);
-			check(entityDataRequestAnimationNotify);
+	/** Compiled notify table. Transient: rebuilt on every Initialized, never saved. */
+	UPROPERTY(Transient)
+	FFluxPrimeRuntimeAnimationNotifyTable RuntimeNotifyTable;
 
-			for (int16 i = 0; i < dataStore.GetActiveEntityCount(); ++i)
-			{
-				const int8 state = entityDataState[i].ValueInt8;
-				const int8 animationState = entityDataAnimState[i].ValueInt8;
-				if (!IsValidAnimationState(indexDataID, state) || !IsValidAnimationState(indexDataID, animationState)) continue;
+	/** Option A observability: ticks where more than one notify triggered for one entity. */
+	UPROPERTY(Transient)
+	int64 NotifyOverlapCount = 0;
 
-				UpdateAnimation(i, indexDataID, entityDataState[i].ValueInt8,  entityDataAnimState[i].ValueInt8, 
-					entityDataStartTimeAnim[i].ValueFloat, entityDataPreviousFrameAnim[i].ValueFloat, realTime);
-				
-				int32 targetCellId = SpatialGridSystem.GetSpatialGridSystemsCellID(entityDataTargetLocation[i]);
-				
-				if (entityDataCellId[i].ValueInt32 != targetCellId && !RuntimeAnimationMapping[indexDataID].AnimationForceNotify[entityDataState[i].ValueInt8]) continue;
-			
-				PlayAnimation(entityDataAnimState[i].ValueInt8, entityDataStartTimeAnim[i].ValueFloat, indexDataID,
-					entityDataPreviousFrameAnim[i].ValueFloat, entityDataRequestAnimationNotify[i].ValueInt32, realTime);
-			}
-			
-			indexDataID++;
-		}
-	}
+	UPROPERTY()
+	TObjectPtr<UWorld> World;
+	
+	UPROPERTY(EditAnywhere)
+	FFluxPrimeSpatialGridSystem SpatialGridSystem = FFluxPrimeSpatialGridSystem();
+	
+	UPROPERTY(EditAnywhere)
+	FAnimationSystemDataTagConfig DataTagConfig;
+
+	UPROPERTY(EditAnywhere, Category = "Animation", meta = (ClampMin = "0.001"))
+	float SourceFrameRate = 30.0f;
+	
+	TArray<int16> EntityDataIdID, EntityDataStateID, EntityDataAnimStateID, EntityDataStartTimeAnimID, EntityDataPreviousFrameAnimID, EntityDataCellIdID, EntityDataTargetLocationID, EntityDataRequestAnimationNotifyID;
 };

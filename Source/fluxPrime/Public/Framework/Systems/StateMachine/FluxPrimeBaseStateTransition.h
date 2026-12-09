@@ -17,8 +17,8 @@ struct FFluxPrimeStateTransitionExecutor
 	FInstancedStruct* Data = nullptr;
 	FFluxPrimeTransitionConditionExecute ConditionExecute = nullptr;
 
-	int8 FromState;
-	int8 NextState;
+	int8 FromState = INDEX_NONE;
+	int8 NextState = INDEX_NONE;
 };
 
 USTRUCT()
@@ -41,46 +41,6 @@ struct FLUXPRIME_API FFluxPrimeBaseStateTransition
 {
 	GENERATED_BODY()
 
-protected:
-	UPROPERTY(EditAnywhere)
-	TArray<FFluxPrimeTransitionFragment> TransitionFragments;
-	
-	TArray<FFluxPrimeStateTransitionExecutor> Transition;
-		
-private:
-	void ChangeState(int8& fromState, const int8& newState)
-	{
-		fromState = newState;
-	}
-	
-protected:
-	/** Registers one fragment whose condition thunk comes from FFluxPrimeStateMachineRegistry. */
-	int32 RegisterTransition(const FFluxPrimeTransitionConditionExecute Condition, const FGetStateID getStateID,
-		FInstancedStruct& source, FGameplayTag fromState, FGameplayTag newState)
-	{
-		check(Condition);
-		check(getStateID);
-		
-		int32 idFromState = getStateID(fromState);
-		int32 idNewState = getStateID(newState);
-		
-		if (idFromState == INDEX_NONE || idNewState == INDEX_NONE)
-		{
-			UE_LOG(LogFluxPrime, Error,
-				TEXT("State transition registration rejected: '%s' (%d) -> '%s' (%d) is not fully registered."),
-				*fromState.ToString(), idFromState, *newState.ToString(), idNewState);
-			return INDEX_NONE;
-		}
-		
-		FFluxPrimeStateTransitionExecutor executor;
-		executor.FromState = idFromState;
-		executor.NextState = idNewState;
-		executor.Data = &source;
-		executor.ConditionExecute = Condition;
-
-		return Transition.Add(MoveTemp(executor));
-	}
-	
 public:
 	/** Read-only access for editor validation; the serialized array stays protected. */
 	const TArray<FFluxPrimeTransitionFragment>& GetTransitionFragments() const { return TransitionFragments; }
@@ -129,8 +89,53 @@ public:
 		
 		for (auto& pair : Transition)
 		{
-			if (currentState == pair.FromState && pair.ConditionExecute(*pair.Data, indexDataID, indexEntity, dataStore))
+			if (currentState == pair.FromState && pair.ConditionExecute && pair.Data &&
+				pair.ConditionExecute(*pair.Data, indexDataID, indexEntity, dataStore))
+			{
 				ChangeState(currentState, pair.NextState);
+				break;
+			}
 		}
+	}
+
+protected:
+	/** Registers one fragment whose condition thunk comes from FFluxPrimeStateMachineRegistry. */
+	int32 RegisterTransition(const FFluxPrimeTransitionConditionExecute Condition, const FGetStateID getStateID,
+		FInstancedStruct& source, FGameplayTag fromState, FGameplayTag newState)
+	{
+		check(Condition);
+		check(getStateID);
+		
+		int32 idFromState = getStateID(fromState);
+		int32 idNewState = getStateID(newState);
+		
+		if (idFromState == INDEX_NONE || idNewState == INDEX_NONE ||
+			idFromState < 0 || idFromState > TNumericLimits<int8>::Max() ||
+			idNewState < 0 || idNewState > TNumericLimits<int8>::Max())
+		{
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("State transition registration rejected: '%s' (%d) -> '%s' (%d) is outside valid int8 range [0, %d]."),
+				*fromState.ToString(), idFromState, *newState.ToString(), idNewState, TNumericLimits<int8>::Max());
+			return INDEX_NONE;
+		}
+		
+		FFluxPrimeStateTransitionExecutor executor;
+		executor.FromState = static_cast<int8>(idFromState);
+		executor.NextState = static_cast<int8>(idNewState);
+		executor.Data = &source;
+		executor.ConditionExecute = Condition;
+
+		return Transition.Add(MoveTemp(executor));
+	}
+
+	UPROPERTY(EditAnywhere)
+	TArray<FFluxPrimeTransitionFragment> TransitionFragments;
+	
+	TArray<FFluxPrimeStateTransitionExecutor> Transition;
+		
+private:
+	void ChangeState(int8& fromState, const int8& newState)
+	{
+		fromState = newState;
 	}
 };
