@@ -187,7 +187,7 @@ public:
 		}
 	}
 
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Ability_Systems);
 		

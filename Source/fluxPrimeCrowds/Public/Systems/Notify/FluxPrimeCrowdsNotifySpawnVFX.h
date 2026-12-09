@@ -106,7 +106,7 @@ public:
 		}
 	}
 	
-	void ExecuteNotify(const uint16 indexDataID, const uint16 indexMember, FFluxPrimeArchetypeDataStore& dataStore)
+	virtual void ExecuteNotify(const uint16 indexDataID, const uint16 indexMember, FFluxPrimeArchetypeDataStore& dataStore) override
 	{
 		if (UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return;
 		if (!IsAllDataValid)

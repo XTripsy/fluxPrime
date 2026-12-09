@@ -9,9 +9,10 @@ struct FLUXPRIME_API FFluxPrimeBaseTransition
 {
 	GENERATED_BODY()
 	
-	/* turunan struct ini perlu implement function dengan nama yang sama, untuk dapat mengeksekusi logic transitionnya
-	bool ExecuteTransition()
+	virtual ~FFluxPrimeBaseTransition() = default;
+	
+	virtual bool ExecuteTransition(int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
 	{
 		return false;
-	}*/
+	}
 };

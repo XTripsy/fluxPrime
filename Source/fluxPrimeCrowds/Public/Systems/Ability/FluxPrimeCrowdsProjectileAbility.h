@@ -68,7 +68,7 @@ public:
 		World = context.world;
 	}
 	
-	void Execute(FVector location, FRotator rotation, float damage)
+	virtual void Execute(FVector location, FRotator rotation, float damage) override
 	{
 		if (UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return;
 		if (!TrySubmitBatchedShot(location, rotation, damage)) UE_LOG(LogFluxPrime, Verbose, TEXT("PROJECTILE ABILITY :: FAIL TRY BATCHED SHOT"));

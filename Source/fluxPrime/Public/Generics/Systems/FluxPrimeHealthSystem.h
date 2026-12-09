@@ -70,7 +70,7 @@ public:
 		reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataDamageTakenID[indexDataID]))[indexData].ValueInt16 += damageTaken;
 	}
 	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Health_Systems);
 		

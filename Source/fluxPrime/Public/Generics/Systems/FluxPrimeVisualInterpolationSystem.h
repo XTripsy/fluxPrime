@@ -129,6 +129,5 @@ private:
 	
 public:
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores, UWorld* InWorld = nullptr);
-	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores);
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override;
 };

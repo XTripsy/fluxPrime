@@ -41,7 +41,7 @@ public:
 		World = context.world;
 	}
 	
-	void Execute(FVector location, FRotator rotation, float damage)
+	virtual void Execute(FVector location, FRotator rotation, float damage) override
 	{
 		FCollisionQueryParams params(SCENE_QUERY_STAT(AbilityMeleTrace), false);
 

@@ -155,9 +155,4 @@ public:
 		GetEntitysOnCellId(cellIds, entityIndex, entityType);
 		GetCloserEntityOnCellId(startRay, endRay ,dataStores, entityType, entityIndex, outEntityType, outEntityIndex);
 	}
-	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
-	{
-		
-	}
 };

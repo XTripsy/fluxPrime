@@ -11,4 +11,6 @@ struct FLUXPRIME_API FFluxPrimeBaseAbility
 	
 	UPROPERTY(EditAnywhere)
 	FGameplayTag Identity;
+	
+	virtual void Execute(FVector location, FRotator rotation, float damage) {};
 };

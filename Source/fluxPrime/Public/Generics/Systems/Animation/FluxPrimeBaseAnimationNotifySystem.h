@@ -97,7 +97,7 @@ public:
 	/** Read-only access for editor validation; the serialized array stays protected. */
 	const TArray<FInstancedStruct>& GetNotifyFragments() const { return NotifyFragments; }
 
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Notify_Systems);
 

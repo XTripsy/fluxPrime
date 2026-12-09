@@ -64,7 +64,7 @@ public:
 		}
 	}
 	
-	bool ExecuteTransition(int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
+	virtual bool ExecuteTransition(int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore) override
 	{
 		FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
 		FVector* entityDataTargetLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]));
@@ -72,10 +72,10 @@ public:
 		switch (Condition)
 		{
 		case EFluxPrimeComparison::Equal:
-			return entityDataLocation[indexEntity].Equals(entityDataTargetLocation[indexEntity], Threshold);
+			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) == Threshold;
 
 		case EFluxPrimeComparison::NotEqual:
-			return !entityDataLocation[indexEntity].Equals(entityDataTargetLocation[indexEntity], Threshold);
+			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) != Threshold;
 
 		case EFluxPrimeComparison::GreaterThan:
 			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) > Threshold;

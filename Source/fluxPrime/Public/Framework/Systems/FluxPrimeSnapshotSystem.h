@@ -74,7 +74,7 @@ public:
 	void Initialized(const FFluxPrimeSnapshotInitContext& Context);
 
 	/** Send pipeline. Non-virtual so every domain gets the same cadence and bounds handling. */
-	void ExecuteSystem(float DeltaTime, TArray<FFluxPrimeArchetypeDataStore>& DataStores);
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override;
 
 	/**
 	 * Client apply entry point. Drops payloads whose sequence was already applied and then hands

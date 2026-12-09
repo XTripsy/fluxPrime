@@ -18,10 +18,14 @@ protected:
 	bool IsAllDataValid = true;
 
 public:
+	virtual ~FFluxPrimeNotifyBase() = default;
+	
 	/** Read-only access for editor validation; the serialized property stays protected. */
 	FGameplayTag GetNotifyTag() const { return NotifyTag; }
 
 	bool CanSkipEmptyRequest() const { return IsAllDataValid && NotifyID != INDEX_NONE; }
+	
+	virtual void ExecuteNotify(const uint16 indexDataID, const uint16 indexMember, FFluxPrimeArchetypeDataStore& dataStore) {}
 	
 protected:
 	void TryInitializedData(FFluxPrimeArchetypeDataStore& dataStore, FFluxPrimeDataConfig dataConfig, int16& dataID)

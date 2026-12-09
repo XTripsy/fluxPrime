@@ -41,6 +41,8 @@ protected:
 	
 public:
 	virtual ~FFluxPrimeBaseSystem() = default;
+	
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) {};
 
 	/** Ordering class used by generic orchestration instead of concrete type ranks. */
 	virtual EFluxPrimeOrderClass GetOrderClass() const { return EFluxPrimeOrderClass::Neutral; }
