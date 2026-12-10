@@ -47,7 +47,7 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeStateGraphModel
 
 	/** Picker filter: a type is offerable only when the domain registered it. */
 	static bool IsStateTypeSupported(const FName DomainName, const UScriptStruct* Type);
-	static bool IsConditionTypeSupported(const UScriptStruct* Type);
+	static bool IsConditionTypeSupported(const FName DomainName, const UScriptStruct* Type);
 
 private:
 	bool CanMutate(FString& OutError) const;

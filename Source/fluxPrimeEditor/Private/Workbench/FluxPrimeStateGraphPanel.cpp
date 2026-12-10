@@ -393,7 +393,7 @@ FString SFluxPrimeStateGraphPanel::ValidateCurrentGraph() const
 
 		for (const FFluxPrimeTransitionFragment& Fragment : Wrapper->GetTransitionFragments())
 		{
-			if (!FFluxPrimeStateGraphModel::IsConditionTypeSupported(Fragment.TransitionFragment.GetScriptStruct()))
+			if (!FFluxPrimeStateGraphModel::IsConditionTypeSupported(Model->GetDomainName(), Fragment.TransitionFragment.GetScriptStruct()))
 			{
 				Problems.Add(FString::Printf(TEXT("Transition '%s -> %s' uses an unregistered condition."),
 					*Fragment.FromStateTag.ToString(), *Fragment.ToStateTag.ToString()));
