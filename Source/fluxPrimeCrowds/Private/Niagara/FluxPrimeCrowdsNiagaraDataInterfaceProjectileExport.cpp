@@ -273,7 +273,7 @@ void UNiagaraDataInterfaceProjectileExport::ExportProjectileData(FVectorVMExtern
 
 	FNDIOutputParam<FNiagaraBool> OutWasExported(Context);
 
-	if (!InstanceData.IsValid())
+	if (InstanceData.Get() == nullptr)
 	{
 		for (int32 Index = 0; Index < Context.GetNumInstances(); ++Index)
 		{
