@@ -62,7 +62,7 @@ bool FFluxPrimeNotifyDispatchTest::RunTest(const FString& Parameters)
 	Unresolved.Add(First);
 	Request->ValueInt32 = INDEX_NONE;
 	Unresolved.ExecuteSystem(0, Stores);
-	TestTrue(TEXT("Unresolved ID retains legacy empty-request match"), Ability->ValueBool);
+	TestFalse(TEXT("Unresolved ID is rejected without a legacy empty-request match"), Ability->ValueBool);
 
 	InitNotify(First, Stores, 7, TAG_NotifyTestRequest, TAG_NotifyTestAbility);
 	InitNotify(Second, Stores, 7, TAG_NotifyTestRequest, TAG_NotifyTestOtherAbility);
