@@ -4,7 +4,7 @@
 ![Version](https://img.shields.io/badge/Version-0.3.1--experimental-orange)
 ![Type](https://img.shields.io/badge/Plugin-Code--Only%20C%2B%2B-lightgrey)
 
-`fluxPrime` is a Data-Oriented C++ crowd simulation plugin for Unreal Engine 5.6. Instead of spawning an `AActor` per agent, entities live as contiguous rows inside per-archetype, gameplay-tag-addressed Structure-of-Arrays (SoA) buffers, execute composable fragment pipelines, and render via Vertex Animation Textures (VAT) and Instanced Static Meshes (ISMC).
+`fluxPrime` is a Data-Oriented Entity Simulation Framework for Unreal Engine 5.6, with `fluxPrimeCrowds` as its production reference domain. Instead of spawning an `AActor` per entity, entities live as contiguous rows inside per-archetype, gameplay-tag-addressed Structure-of-Arrays (SoA) buffers, execute composable fragment pipelines, and render via Vertex Animation Textures (VAT) and Instanced Static Meshes (ISMC). The core module carries no crowd-specific types, so a second domain can reuse the same storage, system dispatch, snapshot pipeline, and editor validation contracts.
 
 ---
 
@@ -13,6 +13,7 @@
 * **Tag-Addressed SoA Storage (`FFluxPrimeArchetypeDataStore`):** Separates entity attributes into contiguous typed raw buffers keyed by `FGameplayTag`, keeping active entities packed in `[0, ActiveEntityCount)` for cache-friendly iteration and fast swap-back compaction.
 * **Zero-Actor Agent Overhead:** Simulates thousands of pooled agents without `AActor` or `UCharacterMovementComponent` ticks, driving visuals through batched `UInstancedStaticMeshComponent` transforms and VAT frame playback.
 * **Composable Fragment Architecture:** Authors modules, simulation systems, state machines, transitions, abilities, and animation notifies as polymorphic `FInstancedStruct` fragments inside `UPrimaryDataAsset` configurations.
+* **Domain-Neutral Core Contracts:** `Framework/Capabilities/` exposes neutral DTOs and virtual contracts (`FFluxPrimeConfigurationView`, `FFluxPrimeDataConsumer`, `FFluxPrimeSystemFacts`, `EFluxPrimeModuleRole`, `EFluxPrimeOrderClass`, `FFluxPrimeDomainDescriptor`), so the editor validates any domain without depending on a concrete runtime module.
 * **Authority-Aware Multiplayer Pipeline:** Separates server and client execution pipelines—servers run authoritative gameplay, navigation, combat, and the core Non-Virtual Interface (NVI) `FFluxPrimeSnapshotSystem` (`FFluxPrimeCrowdsSnapshotSystem`), while clients receive sequence-gated snapshots and run client-only `FFluxPrimeVisualInterpolationSystem`.
 * **Integrated Editor Workbench (`fluxPrimeEditor`):** Provides an embedded Slate docking workbench (`SFluxPrimeDockSpace` under **Window → FluxPrime → FluxPrime Entity & Behavior Workbench**), visual state machine graph, scoped schema-tag binding, system auto-sorting, and cross-asset Data Validation decoupled from `fluxPrimeCrowds` via `Framework/Capabilities/`.
 
@@ -114,7 +115,25 @@ struct FMyCustomDebugSystem : public FFluxPrimeBaseDebugSystem
 FLUXPRIME_REGISTER_DEBUG_SYSTEM(FMyCustomDebugSystem);
 ```
 
-* Use `FLUXPRIME_REGISTER_STATE(Domain, StructType)` / `FLUXPRIME_REGISTER_STATE_INIT(...)` and `FLUXPRIME_REGISTER_TRANSITION(Domain, StructType)` / `FLUXPRIME_REGISTER_TRANSITION_INIT(...)` (or their `*_OWNED` variants) when adding custom state machine fragments.
+### Registering fragments
+
+Use the registration macros so both the runtime executors and the Workbench pickers discover your structs:
+
+* `FLUXPRIME_REGISTER_STATE(Domain, StructType)` / `FLUXPRIME_REGISTER_STATE_INIT(Domain, StructType, InitFn)`
+* `FLUXPRIME_REGISTER_TRANSITION(Domain, StructType)` / `FLUXPRIME_REGISTER_TRANSITION_INIT(Domain, StructType, InitFn)`
+* `FLUXPRIME_REGISTER_TRANSITION_WRAPPER*` variants for transition wrappers, including the `*_DEFAULT` form.
+* Owner-scoped forms take the providing module first: `FLUXPRIME_REGISTER_STATE_OWNED(Owner, Domain, StructType)`, `FLUXPRIME_REGISTER_STATE_INIT_OWNED(Owner, Domain, StructType, InitFn)`, `FLUXPRIME_REGISTER_TRANSITION_OWNED(Owner, Domain, StructType)`, `FLUXPRIME_REGISTER_TRANSITION_INIT_OWNED(Owner, Domain, StructType, InitFn)`, and the matching `*_WRAPPER_OWNED` forms. The owner name lets `FFluxPrimeStateMachineRegistry::UnregisterOwner` remove exactly that module's entries.
+
+### Authoring a second domain
+
+The core does not know about `Crowds`; a domain is a set of fragments plus one `FFluxPrimeDomainDescriptor` registered at startup. The minimal checklist is:
+
+1. Subclass `UFluxPrimeBaseEntityConfiguration` for the domain identity and return a unique domain name from `GetDomainName()`.
+2. Implement domain modules as `FFluxPrimeBaseModule` fragments and report their `EFluxPrimeModuleRole` (`Data`, `Systems`, `Spawner`) so validation can check role cardinality and precedence.
+3. Build the runtime systems from `FFluxPrimeBaseSystem` fragments, declaring `GetOrderClass()` (`PreSimulation`, `Navigation`, `Boids`, `Health`, `StateMachine`, `Prerequisite`, `Animation`, `Notify`, `Ability`, `Compact`, `Snapshot`, `Interpolation`, `Render`, `Neutral`) and server/client availability.
+4. Where the domain replicates, subclass the NVI `FFluxPrimeSnapshotSystem` and override only the protected hooks (`OnSnapshotInitialized`, `OnSnapshotTick`, `GetRowStride`, `WantsRow`, `WriteRow`, `FlushBatch`, `OnSnapshotApplied`, `ReadEnvelope`, `OnClientCompactionGenerationChanged`).
+5. Describe the domain with `FFluxPrimeDomainDescriptor` (identity class getter, `FFluxPrimeDomainLimits`, `RequiredModules`, `Precedence`, and optional `Validate` / `CanMoveTransition` callbacks) and register it with `FFluxPrimeStateMachineRegistry::Get().RegisterDomain(...)`. `fluxPrimeCrowds` does this in `FluxPrimeCrowdsStateRegistrations.cpp`.
+6. Validate the result with the `FluxPrimeProfileCheck` commandlet (`-run=FluxPrimeProfileCheck -strict`) and the Workbench Data Validation, which check server and client system order, datastore consumers, and produced/consumed notify tags.
 
 ---
 
@@ -133,8 +152,10 @@ Assign a `UFluxPrimeDebugConfiguration` Data Asset to your controller's `EntityD
 ## Current Scope & Constraints
 
 * **Experimental Status (`0.3.1`):** APIs, fragment layouts, and editor workflows are under active iteration.
-* **Index & Pool Limits:** Archetype indexing uses `int8` (maximum **128 archetypes** per catalog), and entity pool capacities/core stats use `int16` (maximum **32,767 entities** per archetype pool).
+* **Index & Pool Limits:** Archetype indexing uses `int8` (maximum **128 archetypes** per catalog and **128 global states**), and entity pool capacities/core stats use `int16` (maximum **32,767 entities** per archetype pool).
 * **Execution Model:** Systems execute deterministically in authored order on the game thread rather than using a multithreaded job graph.
+* **Runtime Hardening:** Compaction advances a per-store generation that snapshot and interpolation systems use to snap swapped rows; notify handlers reject unresolved `NotifyID`; snapshot interpolation tags are optional on the server; the target system falls back to the least-loaded valid target past `MaxAttackersPerTarget`; kill events ignore already-dead rows; projectiles use the batched path only; and `NotifySpawnSFX` culls by distance and enforces a per-frame sound budget.
+* **Scale Benchmark:** A standalone 3,000–5,000 entity @ 60 FPS capture is **pending**. No verified benchmark table is published here until a recorded Unreal Insights trace and matching commit hashes exist under `Docs/perf/`.
 * **No Bundled Content:** The plugin ships without sample meshes, textures, or maps.
 
 ---
