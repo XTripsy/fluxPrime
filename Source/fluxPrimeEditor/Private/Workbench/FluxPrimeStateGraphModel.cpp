@@ -57,7 +57,12 @@ bool FFluxPrimeStateGraphModel::IsStateTypeSupported(const FName DomainName, con
 
 bool FFluxPrimeStateGraphModel::IsConditionTypeSupported(const FName DomainName, const UScriptStruct* Type)
 {
-	return FFluxPrimeStateMachineRegistry::Get().IsTransitionRegistered(DomainName, Type);
+	if (!Type) return false;
+
+	// FindTransition is domain-agnostic at runtime, so filter with the domain's registered structs.
+	const FFluxPrimeStateMachineRegistry& Registry = FFluxPrimeStateMachineRegistry::Get();
+	return Registry.FindTransition(Type) != nullptr &&
+		Registry.GetRegisteredTransitionStructs(DomainName).Contains(Type);
 }
 
 int32 FFluxPrimeStateGraphModel::AddState(const FGameplayTag& StateTag, const UScriptStruct* StateType, FString& OutError)
@@ -213,14 +218,6 @@ bool FFluxPrimeStateGraphModel::RemoveTransition(int32 StateIndex, int32 Fragmen
 		return false;
 	}
 
-	if (const FFluxPrimeDomainDescriptor* Descriptor = FFluxPrimeStateMachineRegistry::Get().FindDomain(DomainName))
-	{
-		if (Descriptor->CanMoveTransition && !Descriptor->CanMoveTransition(*Wrapper, FragmentIndex, Offset, OutError))
-		{
-			return false;
-		}
-	}
-
 	const FScopedTransaction Transaction(LOCTEXT("RemoveTransition", "Remove Transition"));
 	Identity->Modify();
 
@@ -245,14 +242,6 @@ bool FFluxPrimeStateGraphModel::RetypeTransition(int32 StateIndex, int32 Fragmen
 	{
 		OutError = TEXT("Transition index is out of range.");
 		return false;
-	}
-
-	if (const FFluxPrimeDomainDescriptor* Descriptor = FFluxPrimeStateMachineRegistry::Get().FindDomain(DomainName))
-	{
-		if (Descriptor->CanMoveTransition && !Descriptor->CanMoveTransition(*Wrapper, FragmentIndex, Offset, OutError))
-		{
-			return false;
-		}
 	}
 
 	const FScopedTransaction Transaction(LOCTEXT("RetypeTransition", "Change Transition Type"));

@@ -14,7 +14,9 @@
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Data/FluxPrimeStateData.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
+#include "Framework/Systems/StateMachine/FluxPrimeBaseState.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
+#include "Framework/Systems/StateMachine/FluxPrimeBaseTransition.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
@@ -521,16 +523,15 @@ namespace
 				IdentityNames.Add(BaseIdentity->Identity);
 			}
 
-			if (BaseIdentity->DataStoreIdentity && Context.DataStoreIdentity &&
-				BaseIdentity->DataStoreIdentity != Context.DataStoreIdentity)
+			// The datastore is bound per catalog entry, not on the entity identity.
+			if (Entry.DataStoreIdentity && Context.DataStoreIdentity &&
+				Entry.DataStoreIdentity != Context.DataStoreIdentity)
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.DataStoreMismatch"),
-					FString::Printf(TEXT("Identity '%s' references DataStoreIdentity '%s', which differs from the profile's '%s'."),
-						*BaseIdentity->Identity.ToString(),
-						*BaseIdentity->DataStoreIdentity->GetName(),
-						*Context.DataStoreIdentity->GetName()),
-					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("DataStoreIdentity"),
-					TEXT("Align DataStoreIdentity with the profile's datastore configuration."));
+					FString::Printf(TEXT("Catalog entry %d references datastore '%s', which differs from the profile's '%s'."),
+						Index, *Entry.DataStoreIdentity->GetName(), *Context.DataStoreIdentity->GetName()),
+					EFluxPrimeValidationRole::Any, Catalog, Path + TEXT(".DataStoreIdentity"),
+					TEXT("Align the entry's datastore with the profile's datastore configuration."));
 			}
 
 			if (!BaseIdentity->StateIdentity)
@@ -543,41 +544,55 @@ namespace
 			else
 			{
 				const UFluxPrimeStateConfiguration* StateConfig = BaseIdentity->StateIdentity;
-				for (int32 StateIdx = 0; StateIdx < StateConfig->StateFragments.Num(); ++StateIdx)
+				for (int32 StateIdx = 0; StateIdx < StateConfig->StateData.Num(); ++StateIdx)
 				{
-					const FInstancedStruct& StateFrag = StateConfig->StateFragments[StateIdx];
-					if (!StateFrag.IsValid() || !FFluxPrimeStateMachineRegistry::Get().FindState(StateFrag.GetScriptStruct()))
+					const FFluxPrimeStateDataEditor& StateData = StateConfig->StateData[StateIdx];
+					const FString StateField = FString::Printf(TEXT("StateData[%d].State"), StateIdx);
+					if (!StateData.State.IsValid() ||
+						!FFluxPrimeStateMachineRegistry::Get().FindState(StateData.State.GetScriptStruct()))
 					{
 						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.UnregisteredStateFragment"),
-							FString::Printf(TEXT("StateFragments[%d] (%s) is not registered in FFluxPrimeStateMachineRegistry."),
-								StateIdx, StateFrag.GetScriptStruct() ? *StateFrag.GetScriptStruct()->GetName() : TEXT("null")),
-							EFluxPrimeValidationRole::Any, StateConfig, FString::Printf(TEXT("StateFragments[%d]"), StateIdx),
+							FString::Printf(TEXT("%s (%s) is not registered in FFluxPrimeStateMachineRegistry."),
+								*StateField,
+								StateData.State.GetScriptStruct() ? *StateData.State.GetScriptStruct()->GetName() : TEXT("null")),
+							EFluxPrimeValidationRole::Any, StateConfig, StateField,
 							TEXT("Replace with a registered state fragment."));
 					}
-					else if (const FFluxPrimeBaseState* State = StateFrag.GetPtr<FFluxPrimeBaseState>())
+					else if (const FFluxPrimeBaseState* State = StateData.State.GetPtr<FFluxPrimeBaseState>())
 					{
 						TArray<FFluxPrimeConfigDiagnostic> StateDiagnostics;
 						State->ValidateConfiguration(View, StateDiagnostics);
-						AppendCapabilityDiagnostics(StateDiagnostics, Report, FString::Printf(TEXT("StateFragments[%d]"), StateIdx));
+						AppendCapabilityDiagnostics(StateDiagnostics, Report, StateField);
 					}
-				}
 
-				for (int32 TransIdx = 0; TransIdx < StateConfig->TransitionFragments.Num(); ++TransIdx)
-				{
-					const FInstancedStruct& TransFrag = StateConfig->TransitionFragments[TransIdx];
-					if (!TransFrag.IsValid() || !FFluxPrimeStateMachineRegistry::Get().FindTransition(TransFrag.GetScriptStruct()))
+					const FFluxPrimeBaseStateTransition* Transition =
+						StateData.Transition.GetPtr<FFluxPrimeBaseStateTransition>();
+					if (!Transition) continue;
+
+					// The wrapper owns the condition fragments; the registration hooks live on each fragment.
+					const FString TransitionField = FString::Printf(TEXT("StateData[%d].Transition"), StateIdx);
+					const TArray<FFluxPrimeTransitionFragment>& Fragments = Transition->GetTransitionFragments();
+					for (int32 FragmentIdx = 0; FragmentIdx < Fragments.Num(); ++FragmentIdx)
 					{
-						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.UnregisteredTransitionFragment"),
-							FString::Printf(TEXT("TransitionFragments[%d] (%s) is not registered in FFluxPrimeStateMachineRegistry."),
-								TransIdx, TransFrag.GetScriptStruct() ? *TransFrag.GetScriptStruct()->GetName() : TEXT("null")),
-							EFluxPrimeValidationRole::Any, StateConfig, FString::Printf(TEXT("TransitionFragments[%d]"), TransIdx),
-							TEXT("Replace with a registered transition fragment."));
-					}
-					else if (const FFluxPrimeBaseStateTransition* Transition = TransFrag.GetPtr<FFluxPrimeBaseStateTransition>())
-					{
-						TArray<FFluxPrimeConfigDiagnostic> TransDiagnostics;
-						Transition->ValidateConfiguration(View, TransDiagnostics);
-						AppendCapabilityDiagnostics(TransDiagnostics, Report, FString::Printf(TEXT("TransitionFragments[%d]"), TransIdx));
+						const FInstancedStruct& Condition = Fragments[FragmentIdx].TransitionFragment;
+						const FString Field = FString::Printf(TEXT("%s.TransitionFragment"), *TransitionField);
+						if (!Condition.IsValid() ||
+							!FFluxPrimeStateMachineRegistry::Get().FindTransition(Condition.GetScriptStruct()))
+						{
+							Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.UnregisteredTransitionFragment"),
+								FString::Printf(TEXT("Fragment %d of StateData[%d].Transition (%s) is not registered in FFluxPrimeStateMachineRegistry."),
+									FragmentIdx, StateIdx,
+									Condition.GetScriptStruct() ? *Condition.GetScriptStruct()->GetName() : TEXT("null")),
+								EFluxPrimeValidationRole::Any, StateConfig, Field,
+								TEXT("Replace with a registered transition fragment."));
+						}
+						else if (const FFluxPrimeBaseTransition* BaseTransition =
+							Condition.GetPtr<FFluxPrimeBaseTransition>())
+						{
+							TArray<FFluxPrimeConfigDiagnostic> TransDiagnostics;
+							BaseTransition->ValidateConfiguration(View, TransDiagnostics);
+							AppendCapabilityDiagnostics(TransDiagnostics, Report, Field);
+						}
 					}
 				}
 			}
@@ -1109,13 +1124,11 @@ namespace
 		{
 			for (const FFluxPrimeDataConsumer& Declared : DeclaredConsumers)
 			{
-				FFluxPrimeDataConfig Config;
-				Config.EntityDataTag = Declared.Tag;
-				Config.ExpectedStructType = Declared.ExpectedStructType;
-				const FString Path = Declared.Field.IsEmpty() ? BasePath : FString::Printf(TEXT("%s.%s"), *BasePath, *Declared.Field);
-				const bool bServer = Declared.Role != EFluxPrimeConfigRole::Client;
-				const bool bClient = Declared.Role != EFluxPrimeConfigRole::Server;
-				ValidateDataConfigAgainstSchema(Config, Path, Owner, bServer, bClient, DataStore, Role, Report);
+				const FString Path = Declared.Field.IsEmpty()
+					? BasePath
+					: FString::Printf(TEXT("%s.%s"), *BasePath, *Declared.Field);
+				ValidateDataConfigAgainstSchema(Declared.Config, Path, Owner,
+					Declared.bServer, Declared.bClient, DataStore, Role, Report);
 			}
 			DeclaredConsumers.Reset();
 		};
@@ -1129,10 +1142,11 @@ namespace
 				if (!StateConfig || SeenStateConfigs.Contains(StateConfig)) continue;
 				SeenStateConfigs.Add(StateConfig);
 
-				for (int32 Index = 0; Index < StateConfig->StateFragments.Num(); ++Index)
+				for (int32 Index = 0; Index < StateConfig->StateData.Num(); ++Index)
 				{
-					const FInstancedStruct& Fragment = StateConfig->StateFragments[Index];
-					const FString Path = FString::Printf(TEXT("StateFragments[%d]"), Index);
+					const FFluxPrimeStateDataEditor& StateData = StateConfig->StateData[Index];
+					const FInstancedStruct& Fragment = StateData.State;
+					const FString Path = FString::Printf(TEXT("StateData[%d].State"), Index);
 					CollectDataConfigsFromStruct(Fragment.GetScriptStruct(), Fragment.GetMemory(),
 						Path, true, true, StateConfig, Consumers, 0);
 					if (const FFluxPrimeBaseState* State = Fragment.GetPtr<FFluxPrimeBaseState>())
@@ -1140,18 +1154,24 @@ namespace
 						State->GetDataConsumers(DeclaredConsumers);
 						ValidateDeclared(Path, StateConfig);
 					}
-				}
 
-				for (int32 Index = 0; Index < StateConfig->TransitionFragments.Num(); ++Index)
-				{
-					const FInstancedStruct& Fragment = StateConfig->TransitionFragments[Index];
-					const FString Path = FString::Printf(TEXT("TransitionFragments[%d]"), Index);
-					CollectDataConfigsFromStruct(Fragment.GetScriptStruct(), Fragment.GetMemory(),
-						Path, true, true, StateConfig, Consumers, 0);
-					if (const FFluxPrimeBaseStateTransition* Transition = Fragment.GetPtr<FFluxPrimeBaseStateTransition>())
+					const FFluxPrimeBaseStateTransition* Transition =
+						StateData.Transition.GetPtr<FFluxPrimeBaseStateTransition>();
+					if (!Transition) continue;
+
+					const FString TransitionPath = FString::Printf(TEXT("StateData[%d].Transition"), Index);
+					CollectDataConfigsFromStruct(StateData.Transition.GetScriptStruct(), StateData.Transition.GetMemory(),
+						TransitionPath, true, true, StateConfig, Consumers, 0);
+
+					const TArray<FFluxPrimeTransitionFragment>& Fragments = Transition->GetTransitionFragments();
+					for (int32 FragmentIndex = 0; FragmentIndex < Fragments.Num(); ++FragmentIndex)
 					{
-						Transition->GetDataConsumers(DeclaredConsumers);
-						ValidateDeclared(Path, StateConfig);
+						const FFluxPrimeBaseTransition* BaseTransition =
+							Fragments[FragmentIndex].TransitionFragment.GetPtr<FFluxPrimeBaseTransition>();
+						if (!BaseTransition) continue;
+
+						BaseTransition->GetDataConsumers(DeclaredConsumers);
+						ValidateDeclared(FString::Printf(TEXT("%s[%d]"), *TransitionPath, FragmentIndex), StateConfig);
 					}
 				}
 			}
