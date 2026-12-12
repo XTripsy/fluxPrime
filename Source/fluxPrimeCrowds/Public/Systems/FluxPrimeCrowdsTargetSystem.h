@@ -4,6 +4,7 @@
 #include "fluxPrime.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
 #include "Data/FluxPrimeCrowdsTargetData.h"
+#include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "GameplayTagContainer.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -26,12 +27,16 @@ struct FLUXPRIMECROWDS_API FTargetSystemDataTagConfig
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataIdConfig;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataConditionAliveConfig;
+
 	bool IsValid() const
 	{
 		return EntityDataLocationConfig.EntityDataTag.IsValid() 
 			&& EntityDataTargetLocationConfig.EntityDataTag.IsValid() 
 			&& EntityDataTargetIdConfig.EntityDataTag.IsValid() 
-			&& EntityDataIdConfig.EntityDataTag.IsValid();
+			&& EntityDataIdConfig.EntityDataTag.IsValid()
+			&& EntityDataConditionAliveConfig.EntityDataTag.IsValid();
 	}
 };
 
@@ -82,19 +87,22 @@ private:
 	UPROPERTY(EditAnywhere)
 	float TargetStickinessDistance = 300.0f;
 	
-	TArray<int16> EntityDataLocationID, EntityDataTargetLocationID, EntityDataTargetIdID, EntityDataIdID;
+	TArray<int16> EntityDataLocationID, EntityDataTargetLocationID, EntityDataTargetIdID, EntityDataIdID, EntityDataConditionAliveID;
 	
 public:
 	void Initialized(FFluxPrimeCrowdsTargetSystemsContext context)
 	{
 		check(context.targetCatalogs);
 		check(context.dataStores);
-		
+		check(context.aggroDistance);
+
+		IsAllDataValid = true;
 		int32 countData = context.dataStores->Num();
-		EntityDataLocationID.Init(0, countData);
-		EntityDataTargetLocationID.Init(0, countData);
-		EntityDataTargetIdID.Init(0, countData);
-		EntityDataIdID.Init(0, countData);
+		EntityDataLocationID.Init(INDEX_NONE, countData);
+		EntityDataTargetLocationID.Init(INDEX_NONE, countData);
+		EntityDataTargetIdID.Init(INDEX_NONE, countData);
+		EntityDataIdID.Init(INDEX_NONE, countData);
+		EntityDataConditionAliveID.Init(INDEX_NONE, countData);
 		
 		TargetCatalogs = context.targetCatalogs;
 		AggroDistance = *context.aggroDistance;
@@ -106,6 +114,7 @@ public:
 			TryInitializedData(dataStore, DataTagConfig.EntityDataTargetLocationConfig, EntityDataTargetLocationID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataTargetIdConfig, EntityDataTargetIdID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataIdConfig, EntityDataIdID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataConditionAliveConfig, EntityDataConditionAliveID[indexDataId]);
 			indexDataId++;
 		}
 	}
@@ -120,10 +129,16 @@ public:
 			return;
 		}
 		
-	    check(TargetCatalogs);
-	    if (TargetCatalogs->IsEmpty()) return;
-	    
-	    CurrentTime += deltaTime;
+		if (!TargetCatalogs || TargetCatalogs->IsEmpty()) return;
+
+		if (dataStores.Num() != EntityDataLocationID.Num() || dataStores.Num() != EntityDataTargetLocationID.Num()
+			|| dataStores.Num() != EntityDataTargetIdID.Num() || dataStores.Num() != EntityDataIdID.Num()
+			|| dataStores.Num() != EntityDataConditionAliveID.Num())
+		{
+			return;
+		}
+
+		CurrentTime += deltaTime;
 	    
 	    if (CurrentTime < CycleFrequencyBuffer) return;
 	    CurrentTime = 0.0f;
@@ -156,23 +171,29 @@ public:
 	       FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
 	       FVector* entityDataTargetLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]));
 	       FFluxPrimeWrapperInt16* entityDataTargetID = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataTargetIdID[indexDataID]));
+	       FFluxPrimeWrapperInt16* entityDataID = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataIdID[indexDataID]));
+	       FFluxPrimeWrapperBool* entityDataConditionAlive = reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore.GetRawBufferData(EntityDataConditionAliveID[indexDataID]));
 	       
 	       check(entityDataLocation);
 	       check(entityDataTargetLocation);
 	       check(entityDataTargetID);
+	       check(entityDataID);
+	       check(entityDataConditionAlive);
 	       
 	       for (int32 i = 0; i < dataStore.GetActiveEntityCount(); ++i)
 	       {
+	          if (!entityDataConditionAlive[i].ValueBool) continue;
+
 	          float bestEffectiveDistanceSquared = TNumericLimits<float>::Max();
 	          int16 bestTargetID = INDEX_NONE;
+	          float fallbackBestEffectiveDistanceSquared = TNumericLimits<float>::Max();
+	          int16 fallbackBestTargetID = INDEX_NONE;
 
 	          const int16 currentTargetID = entityDataTargetID[i].ValueInt16;
 
 	          for (int32 j = 0; j < numTargets; ++j)
 	          {
 	             if (!targetCatalogs[j].CrowdsTarget.IsValid()) continue;
-
-	             if (MaxAttackersPerTarget > 0 && targetAttackerCounts[j] >= MaxAttackersPerTarget) continue;
 
 	             const float rawDistanceSquared = FVector::DistSquaredXY(entityDataLocation[i], targetLocations[j]);
 	             const float loadPenalty = targetAttackerCounts[j] * crowdPenaltyPerAttackerSq;
@@ -182,6 +203,14 @@ public:
 	             const float priorityBonusSq = FMath::Square(priorityDistanceBonus);
 
 	             const float effectiveDistanceSquared = rawDistanceSquared + loadPenalty - stickinessBonus - priorityBonusSq;
+
+	             if (effectiveDistanceSquared < fallbackBestEffectiveDistanceSquared)
+	             {
+	                fallbackBestEffectiveDistanceSquared = effectiveDistanceSquared;
+	                fallbackBestTargetID = j;
+	             }
+
+	             if (MaxAttackersPerTarget > 0 && targetAttackerCounts[j] >= MaxAttackersPerTarget) continue;
 	             
 	             if (effectiveDistanceSquared < bestEffectiveDistanceSquared)
 	             {
@@ -190,13 +219,20 @@ public:
 	             }
 	          }
 
+	          if (bestTargetID == INDEX_NONE)
+	          {
+	             bestTargetID = fallbackBestTargetID;
+	          }
+
 	          if (bestTargetID != INDEX_NONE)
 	          {
 	             targetAttackerCounts[bestTargetID]++;
 	             entityDataTargetID[i].ValueInt16 = bestTargetID;
 
-	             const FVector2D randomCircle = FMath::RandPointInCircle(RandomCircleRadius);
-	             entityDataTargetLocation[i] = targetLocations[bestTargetID] + FVector(randomCircle.X, randomCircle.Y, 0.0f);
+	             const FRandomStream entityStream(static_cast<int32>(entityDataID[i].ValueInt16));
+	             const float angle = entityStream.FRandRange(0.0f, TWO_PI);
+	             const float radius = FMath::Sqrt(entityStream.FRand()) * RandomCircleRadius;
+	             entityDataTargetLocation[i] = targetLocations[bestTargetID] + FVector(FMath::Cos(angle) * radius, FMath::Sin(angle) * radius, 0.0f);
 	          }
 	          else
 	          {

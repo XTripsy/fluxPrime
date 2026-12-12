@@ -273,7 +273,14 @@ void UNiagaraDataInterfaceProjectileExport::ExportProjectileData(FVectorVMExtern
 
 	FNDIOutputParam<FNiagaraBool> OutWasExported(Context);
 
-	checkfSlow(InstanceData.Get(), TEXT("Projectile export data interface has invalid instance data. %s"), *GetPathName());
+	if (!InstanceData.IsValid())
+	{
+		for (int32 Index = 0; Index < Context.GetNumInstances(); ++Index)
+		{
+			OutWasExported.SetAndAdvance(false);
+		}
+		return;
+	}
 
 	for (int32 Index = 0; Index < Context.GetNumInstances(); ++Index)
 	{

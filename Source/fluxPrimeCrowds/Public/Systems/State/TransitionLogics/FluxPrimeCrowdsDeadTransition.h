@@ -12,11 +12,11 @@ struct FLUXPRIMECROWDS_API FDeadTransitionDataTagConfig
 	GENERATED_BODY()
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FGameplayTag EntityDataHealthTag;
+	FFluxPrimeDataConfig EntityDataHealthConfig;
 	
 	bool IsValid() const
 	{
-		return EntityDataHealthTag.IsValid();
+		return EntityDataHealthConfig.EntityDataTag.IsValid();
 	}
 };
 
@@ -31,20 +31,41 @@ private:
 	
 	TArray<int16> EntityDataHealthID;
 	
+	bool IsAllDataValid = true;
+	
+	void TryInitializedData(FFluxPrimeArchetypeDataStore& dataStore, FFluxPrimeDataConfig dataConfig, int16& dataID)
+	{
+		dataID = INDEX_NONE;
+		if (!IsAllDataValid) return;
+		IsAllDataValid = dataStore.TryResolveTag(dataConfig.EntityDataTag, dataConfig.ExpectedStructType, dataID);
+	}
+	
 public:
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
-		EntityDataHealthID.Reset();
+		IsAllDataValid = true;
+		EntityDataHealthID.Init(INDEX_NONE, dataStores.Num());
 
+		int32 indexDataId = 0;
 		for (auto& dataStore : dataStores)
 		{
-			EntityDataHealthID.Add(dataStore.GetDataID(DataTagConfig.EntityDataHealthTag));
+			TryInitializedData(dataStore, DataTagConfig.EntityDataHealthConfig, EntityDataHealthID[indexDataId]);
+			indexDataId++;
 		}
 	}
 	
 	virtual bool ExecuteTransition(int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore) override
 	{
+		if (!IsAllDataValid)
+		{
+			return false;
+		}
+		if (!EntityDataHealthID.IsValidIndex(indexDataID)) return false;
+		if (!dataStore.IsValidBufferIndex(EntityDataHealthID[indexDataID])) return false;
+		if (indexEntity < 0 || indexEntity >= dataStore.GetActiveEntityCount()) return false;
+		
 		FFluxPrimeWrapperInt16* entityDataHealth = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataHealthID[indexDataID]));
+		if (!entityDataHealth) return false;
 		
 		if (entityDataHealth[indexEntity].ValueInt16 > 0) return false;
 		

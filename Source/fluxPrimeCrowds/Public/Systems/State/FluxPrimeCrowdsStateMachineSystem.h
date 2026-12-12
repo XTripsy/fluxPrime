@@ -50,6 +50,7 @@ private:
 		Context.DataStores = &dataStores;
 		Context.MeshOrientation = meshOrientation;
 
+		bool bRegistered = false;
 		for (const FFluxPrimeRegisteredStateType& Entry : FFluxPrimeStateMachineRegistry::Get().GetStateTypes())
 		{
 			if (!Entry.GetStruct || Entry.GetStruct() != sourceState.GetScriptStruct()) continue;
@@ -57,7 +58,15 @@ private:
 			const int32 currentIndex = RegisterStateRuntimeData(Entry.Execute, sourceState, indexData, targetState);
 			if (currentIndex == INDEX_NONE) continue;
 
+			bRegistered = true;
 			if (Entry.Init) Entry.Init(sourceState, Context);
+		}
+
+		if (!bRegistered)
+		{
+			UE_LOG(LogFluxPrime, Warning,
+				TEXT("State machine system skipped an unregistered state struct '%s' (archetype %d, state id %d)."),
+				sourceState.GetScriptStruct() ? *sourceState.GetScriptStruct()->GetName() : TEXT("null"), indexData, targetState);
 		}
 	}
 	 
@@ -68,7 +77,14 @@ private:
 
 		const FFluxPrimeRegisteredTransitionWrapperType* Entry =
 			FFluxPrimeStateMachineRegistry::Get().FindTransitionWrapper(sourceTransition.GetScriptStruct());
-		if (!Entry || !Entry->Execute) return;
+		if (!Entry || !Entry->Execute)
+		{
+			UE_LOG(LogFluxPrime, Warning,
+				TEXT("State machine system skipped an unregistered transition struct '%s' (archetype %d, state id %d)."),
+				sourceTransition.GetScriptStruct() ? *sourceTransition.GetScriptStruct()->GetName() : TEXT("null"),
+				indexData, targetState);
+			return;
+		}
 
 		const int32 currentIndex = RegisterTransitionRuntimeData(Entry->Execute, sourceTransition, indexData, targetState);
 		if (currentIndex == INDEX_NONE) return;
@@ -185,8 +201,18 @@ public:
 			IsAllDataValid = false;
 			return;
 		}
+
+		if (context.dataStores->Num() != context.entityCatalog->Num())
+		{
+			UE_LOG(LogFluxPrime, Warning,
+				TEXT("State machine system cannot initialize: %d data stores do not match %d catalog archetypes; ")
+				TEXT("state ids and runtime executors would be indexed inconsistently."),
+				context.dataStores->Num(), context.entityCatalog->Num());
+			IsAllDataValid = false;
+			return;
+		}
 		
-		EntityDataStateID.Init(0, context.dataStores->Num());
+		EntityDataStateID.Init(INDEX_NONE, context.dataStores->Num());
 
 		int32 indexDataId = 0;
 		for (auto& dataStore : *context.dataStores)

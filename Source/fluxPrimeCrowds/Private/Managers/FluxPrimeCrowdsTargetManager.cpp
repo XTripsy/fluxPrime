@@ -36,9 +36,9 @@ APlayerState* UFluxPrimeCrowdsTargetManager::GetOwningPlayerState() const
 
 void UFluxPrimeCrowdsTargetManager::ServerActionChange_Implementation(const FInstancedStruct& payload)
 {
-	if (payload.GetScriptStruct() != FFluxPrimeCrwodsUpdatePriorityActionPayload::StaticStruct()) return;
+	if (payload.GetScriptStruct() != FFluxPrimeCrowdsUpdatePriorityActionPayload::StaticStruct()) return;
 
-	const FFluxPrimeCrwodsUpdatePriorityActionPayload& data = payload.Get<FFluxPrimeCrwodsUpdatePriorityActionPayload>();
+	const FFluxPrimeCrowdsUpdatePriorityActionPayload& data = payload.Get<FFluxPrimeCrowdsUpdatePriorityActionPayload>();
 
 	if (data.NewPriority == INDEX_NONE)
 	{
@@ -67,7 +67,7 @@ void UFluxPrimeCrowdsTargetManager::ServerActionChange_Implementation(const FIns
 		return;
 	}
 
-	FFluxPrimeCrwodsUpdatePriorityActionPayload crowdsUpdatePriorityActionPayload;
+	FFluxPrimeCrowdsUpdatePriorityActionPayload crowdsUpdatePriorityActionPayload;
 	crowdsUpdatePriorityActionPayload.PlayerID = PlayerId;
 	crowdsUpdatePriorityActionPayload.NewPriority = PriorityTarget;
 
@@ -99,7 +99,7 @@ void UFluxPrimeCrowdsTargetManager::UpdatePriorityTarget(int32 newPriorityTarget
 		return;
 	}
 
-	FFluxPrimeCrwodsUpdatePriorityActionPayload crowdsUpdatePriorityActionPayload;
+	FFluxPrimeCrowdsUpdatePriorityActionPayload crowdsUpdatePriorityActionPayload;
 	crowdsUpdatePriorityActionPayload.PlayerID = PlayerId;
 	crowdsUpdatePriorityActionPayload.NewPriority = PriorityTarget;
 

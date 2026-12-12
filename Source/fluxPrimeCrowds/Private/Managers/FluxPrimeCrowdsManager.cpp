@@ -27,7 +27,7 @@ UFluxPrimeCrowdsManager::UFluxPrimeCrowdsManager()
 
 void UFluxPrimeCrowdsManager::RegisterNetworkHandlers()
 {
-	RegisterPayloadHandler(FFluxPrimeCrwodsSpawnActionPayload::StaticStruct(),
+	RegisterPayloadHandler(FFluxPrimeCrowdsSpawnActionPayload::StaticStruct(),
 		[this](const FInstancedStruct& Payload) { HandleSpawnAction(Payload); });
 
 	RegisterPayloadHandler(FFluxPrimeCrowdsSnapshotDataPayload::StaticStruct(),
@@ -121,14 +121,10 @@ void UFluxPrimeCrowdsManager::PreLoading()
 {
 	if (!ValidateAndResolveConfiguration()) return;
 
-#if WITH_EDITOR
-	
 	{
 		TObjectPtr<UFluxPrimeModuleConfiguration> LocalManagerConfiguration = DuplicateObject<UFluxPrimeModuleConfiguration>(ManagerConfiguration, this);
 		ManagerConfiguration = LocalManagerConfiguration;
 	}
-	
-#endif
 	
 	ModuleFragments = &ManagerConfiguration->ModuleFragments;
 	
@@ -233,12 +229,30 @@ void UFluxPrimeCrowdsManager::Initialize()
 
 void UFluxPrimeCrowdsManager::InitializedModules()
 {
+	bModulesInitialized = false;
+	CrowdsDataModuleIndex = INDEX_NONE;
+	CrowdsSystemModuleIndex = INDEX_NONE;
+	CrowdsSpawnerModuleIndex = INDEX_NONE;
+
+	if (!GetOwner())
+	{
+		UE_LOG(LogFluxPrime, Error, TEXT("Crowds manager %s cannot initialize modules: it has no owning actor."), *GetName());
+		return;
+	}
+
 	if (!ModuleFragments)
 	{
 		UE_LOG(LogFluxPrime, Error, TEXT("Crowds manager %s cannot initialize modules: no module configuration."), *GetName());
 		return;
 	}
 
+	if (!EntityCatalogIdentity)
+	{
+		UE_LOG(LogFluxPrime, Error, TEXT("Crowds manager %s cannot initialize modules: no entity catalog."), *GetName());
+		return;
+	}
+
+	const bool hasAuthority = GetOwner()->HasAuthority();
 	auto& moduleFragments = *ModuleFragments;
 	
 	InitializedModule(moduleFragments.Num());
@@ -256,12 +270,18 @@ void UFluxPrimeCrowdsManager::InitializedModules()
 			context.crowdsComponents = &CrowdsComponents;
 			context.entityCatalog = &EntityCatalogIdentity->ArchetypeEntityCatalog;
 			context.dataStores = &DataStores;
-			context.hasAuthority = GetOwner()->HasAuthority();
+			context.hasAuthority = hasAuthority;
 		
 			FModuleExecutor& Executor = GetModuleExecutor(executorIndex);
 			FFluxPrimeCrowdsDataModule& module = Executor.Data->GetMutable<FFluxPrimeCrowdsDataModule>();
 			module.Initialized(context);
-			if (!module.IsAllDataValid) return;
+			if (!module.IsAllDataValid)
+			{
+				UE_LOG(LogFluxPrime, Error,
+					TEXT("Crowds manager %s stopped module initialization: the data module could not register its buffers."),
+					*GetName());
+				return;
+			}
 			continue;
 		}
 		
@@ -277,7 +297,7 @@ void UFluxPrimeCrowdsManager::InitializedModules()
 			context.entityCatalog = &EntityCatalogIdentity->ArchetypeEntityCatalog;
 			context.resolvedIdentities = &ResolvedCrowdIdentities;
 			context.resolvedAnimationData = &ResolvedAnimationData;
-			context.hasAuthority = GetOwner()->HasAuthority();
+			context.hasAuthority = hasAuthority;
 			context.globalStateCount = GetStateCount();
 			
 			context.onOutboundPayload = &OutboundPayload;
@@ -296,6 +316,13 @@ void UFluxPrimeCrowdsManager::InitializedModules()
 			FModuleExecutor& Executor = GetModuleExecutor(executorIndex);
 			FFluxPrimeCrowdsSystemsModule& module = Executor.Data->GetMutable<FFluxPrimeCrowdsSystemsModule>();
 			module.InitializeSystems(context);
+			if (!module.IsAllDataValid)
+			{
+				UE_LOG(LogFluxPrime, Error,
+					TEXT("Crowds manager %s stopped module initialization: the systems module could not resolve its fragments."),
+					*GetName());
+				return;
+			}
 			continue;
 		}
 		
@@ -306,7 +333,14 @@ void UFluxPrimeCrowdsManager::InitializedModules()
 			
 			FModuleExecutor& Executor = GetModuleExecutor(executorIndex);
 			FFluxPrimeCrowdsSpawnerModule& module = Executor.Data->GetMutable<FFluxPrimeCrowdsSpawnerModule>();
-			module.Initialized(DataStores, GetOwner()->HasAuthority());
+			module.Initialized(DataStores, hasAuthority);
+			if (!module.IsAllDataValid)
+			{
+				UE_LOG(LogFluxPrime, Error,
+					TEXT("Crowds manager %s stopped module initialization: the spawner module could not resolve its tags."),
+					*GetName());
+				return;
+			}
 			continue;
 		}
 	}
@@ -325,10 +359,35 @@ void UFluxPrimeCrowdsManager::InitializedModules()
 	{
 		UE_LOG(LogFluxPrime, Error, TEXT("Crowds manager %s has no spawner module; spawn requests will be ignored."), *GetName());
 	}
+
+	bModulesInitialized = CrowdsDataModuleIndex != INDEX_NONE && CrowdsSystemModuleIndex != INDEX_NONE;
 }
 
 void UFluxPrimeCrowdsManager::InitializeComponentCrowds()
 {	
+	if (!GetOwner())
+	{
+		UE_LOG(LogFluxPrime, Error, TEXT("Crowds manager %s cannot create crowd components: it has no owning actor."), *GetName());
+		return;
+	}
+
+	USceneComponent* RootComponent = GetOwner()->GetRootComponent();
+	if (!RootComponent)
+	{
+		UE_LOG(LogFluxPrime, Error,
+			TEXT("Crowds manager %s cannot create crowd components: the owning actor %s has no root component."),
+			*GetName(), *GetOwner()->GetName());
+		return;
+	}
+
+	// Re-initialization must not stack a second set of instance components on the same actor.
+	for (TObjectPtr<UInstancedStaticMeshComponent>& Existing : CrowdsComponents)
+	{
+		if (IsValid(Existing)) Existing->DestroyComponent();
+	}
+	CrowdsComponents.Reset();
+	CrowdsTypes.Reset();
+
 	for (int i = 0; i < ResolvedCrowdIdentities.Num(); ++i)
 	{
 		UFluxPrimeCrowdsIdentity* identity = ResolvedCrowdIdentities[i];
@@ -355,7 +414,7 @@ void UFluxPrimeCrowdsManager::InitializeComponentCrowds()
 		UInstancedStaticMeshComponent* tempISMC = NewObject<UInstancedStaticMeshComponent>(GetOwner(), name);
 		tempISMC->SetIsReplicated(false);
 		tempISMC->SetStaticMesh(foundMesh->Get());
-		tempISMC->AttachToComponent(GetOwner()->GetRootComponent(), AttachRules);
+		tempISMC->AttachToComponent(RootComponent, AttachRules);
 		tempISMC->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		tempISMC->ClearInstances();
 		tempISMC->UpdateBounds();
@@ -421,7 +480,7 @@ void UFluxPrimeCrowdsManager::InitializedPlayer()
 		catalog.CrowdsTargetPriority = priorityPawn;
 		
 		CrowdsTarget.Add(catalog);
-		PlayerKillsData.Add(id, 0);
+		PlayerKillsData.FindOrAdd(id, 0);
 		
 		UE_LOG(LogFluxPrime, Verbose, TEXT("Registered player target id %s"), *id.ToString());
 		UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Added target catalog entry for %s"), *id.ToString());
@@ -434,13 +493,15 @@ void UFluxPrimeCrowdsManager::TickComponent(float DeltaTime, ELevelTick TickType
 	
 	TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Manager);
 	
-	if (CrowdsComponents.IsEmpty()) return;
+	if (!bModulesInitialized || CrowdsComponents.IsEmpty()) return;
 	
 	ExecuteModules(DeltaTime, DataStores);
 }
 
 void UFluxPrimeCrowdsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bModulesInitialized = false;
+
 	if (StreamingHandle.IsValid() && StreamingHandle->IsActive())
 	{
 		StreamingHandle->CancelHandle();
@@ -460,11 +521,12 @@ void UFluxPrimeCrowdsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 {
+	if (!GetOwner() || !GetOwner()->HasAuthority()) return;
 	if (GetWorld() && GetWorld()->IsPaused()) return;
 	if (payload.GetScriptStruct() == FFluxPrimeCrowdsSpawnPayload::StaticStruct())
 	{
 		const FFluxPrimeCrowdsSpawnPayload* pair = payload.GetPtr<FFluxPrimeCrowdsSpawnPayload>();
-		if (!pair) return;
+		if (!pair || !pair->Identity || pair->TotalEntityToSpawn <= 0) return;
 
 		FFluxPrimeCrowdsSpawnerModule* spawnerModule = FindModule<FFluxPrimeCrowdsSpawnerModule>(CrowdsSpawnerModuleIndex);
 		if (!spawnerModule) return;
@@ -480,19 +542,23 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 			return GetStateID(Identity);
 		};
 
+		// Only locations the spawner actually activated may reach the clients.
 		TArray<FVector_NetQuantize10> listSpawnLocation;
-		listSpawnLocation.Reserve(pair->TotalEntityToSpawn);
+		listSpawnLocation.Reserve(FMath::Min(pair->TotalEntityToSpawn, 4096));
 	
 		for (int i = 0; i < pair->TotalEntityToSpawn; ++i)
 		{
-			FVector resultLocation = UKismetMathLibrary::RandomPointInBoundingBox(pair->Location, pair->RandomBoundingBox);
-			listSpawnLocation.Add(resultLocation);
+			const FVector resultLocation = UKismetMathLibrary::RandomPointInBoundingBox(pair->Location, pair->RandomBoundingBox);
 		
 			context.location = resultLocation;
-			spawnerModule->SpawnCrowd(context);
+			if (!spawnerModule->SpawnCrowd(context)) continue;
+
+			listSpawnLocation.Add(resultLocation);
 		}
+
+		if (listSpawnLocation.IsEmpty()) return;
 	
-		FFluxPrimeCrwodsSpawnActionPayload data;
+		FFluxPrimeCrowdsSpawnActionPayload data;
 		data.Identity = pair->Identity;
 		data.Locations = MoveTemp(listSpawnLocation);
 		data.Rotation = pair->Rotation;
@@ -517,14 +583,14 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		int32 entityIndex = INDEX_NONE;
 		
 		raycastSystem->ShootRay(DataStores, pair->StartRayLocation, pair->EndRayLocation, entityType, entityIndex);
-		if (entityType == INDEX_NONE || entityIndex == INDEX_NONE) return;
+		if (!DataStores.IsValidIndex(entityType) || entityIndex == INDEX_NONE) return;
 
 		healthSystem->TakeDamage(DataStores[entityType], entityType, entityIndex, pair->CrowdDamageTaken);
 
 		auto* killEventSystem = systemsModule->GetSystem<FFluxPrimeCrowdsKillEventSystem>();
 		if (!killEventSystem) return;
 		
-		if (killEventSystem->CekKillEvent(DataStores[entityType], entityType, entityIndex, pair->CrowdDamageTaken))
+		if (killEventSystem->CheckKillEvent(DataStores[entityType], entityType, entityIndex, pair->CrowdDamageTaken))
 		{
 			int32& valueKill = PlayerKillsData.FindOrAdd(pair->UniqueId);
 			valueKill++;
@@ -537,16 +603,16 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		}
 	}
 	
-	if (payload.GetScriptStruct() == FFluxPrimeCrwodsUpdatePriorityActionPayload::StaticStruct())
+	if (payload.GetScriptStruct() == FFluxPrimeCrowdsUpdatePriorityActionPayload::StaticStruct())
 	{
-		const FFluxPrimeCrwodsUpdatePriorityActionPayload* pair = payload.GetPtr<FFluxPrimeCrwodsUpdatePriorityActionPayload>();
+		const FFluxPrimeCrowdsUpdatePriorityActionPayload* pair = payload.GetPtr<FFluxPrimeCrowdsUpdatePriorityActionPayload>();
 		if (!pair) return;
 
 		for (auto& pairTarget : CrowdsTarget)
 		{
 			if (pairTarget.CrowdsTargetID != pair->PlayerID) continue;
 			
-			pairTarget.CrowdsTargetPriority = pair->NewPriority;
+			pairTarget.CrowdsTargetPriority = static_cast<uint16>(FMath::Max(0, pair->NewPriority));
 		}
 	}
 }
@@ -556,7 +622,7 @@ void UFluxPrimeCrowdsManager::HandleSpawnAction(const FInstancedStruct& payload)
 	FFluxPrimeCrowdsSpawnerModule* spawnerModule = FindModule<FFluxPrimeCrowdsSpawnerModule>(CrowdsSpawnerModuleIndex);
 	if (!spawnerModule) return;
 
-	const FFluxPrimeCrwodsSpawnActionPayload& data = payload.Get<FFluxPrimeCrwodsSpawnActionPayload>();
+	const FFluxPrimeCrowdsSpawnActionPayload& data = payload.Get<FFluxPrimeCrowdsSpawnActionPayload>();
 
 	FFluxPrimeCrowdsSpawnerComponentContext context;
 	context.crowdsTypes = &CrowdsTypes;

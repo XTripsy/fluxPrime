@@ -4,10 +4,10 @@
 #include "fluxPrime.h"
 #include "Generics/Systems/Ability/FluxPrimeBaseAbility.h"
 #include "Kismet/GameplayStatics.h"
-#include "FluxPrimeCrowdsMeleAbility.generated.h"
+#include "FluxPrimeCrowdsMeleeAbility.generated.h"
 
 USTRUCT(BlueprintType)
-struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsMeleAbilitySystemsContext
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsMeleeAbilitySystemsContext
 {
 	GENERATED_BODY()
 	
@@ -16,7 +16,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsMeleAbilitySystemsContext
 };
 
 USTRUCT(BlueprintType)
-struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsMeleAbility : public FFluxPrimeBaseAbility
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsMeleeAbility : public FFluxPrimeBaseAbility
 {
 	GENERATED_BODY()
 	
@@ -34,7 +34,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Melee")
 	TEnumAsByte<ECollisionChannel> TraceChannel = ECC_Pawn;
 
-	void InitializedMeleAbilitySystems(FFluxPrimeCrowdsMeleAbilitySystemsContext context)
+	void InitializedMeleeAbilitySystems(FFluxPrimeCrowdsMeleeAbilitySystemsContext context)
 	{
 		check(context.world);
 		
@@ -43,7 +43,7 @@ public:
 	
 	virtual void Execute(FVector location, FRotator rotation, float damage) override
 	{
-		FCollisionQueryParams params(SCENE_QUERY_STAT(AbilityMeleTrace), false);
+		FCollisionQueryParams params(SCENE_QUERY_STAT(AbilityMeleeTrace), false);
 
 		FHitResult hit;
 		const FVector forward = rotation.Vector();

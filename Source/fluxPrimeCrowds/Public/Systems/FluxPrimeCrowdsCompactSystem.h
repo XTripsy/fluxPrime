@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
+#include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "FluxPrimeCrowdsCompactSystem.generated.h"
 
@@ -54,10 +55,11 @@ public:
 
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
+		IsAllDataValid = true;
 		int32 countData = dataStores.Num();
-		EntityDataIdID.Init(0, countData);
-		EntityDataConditionAliveID.Init(0, countData);
-		EntityDataRequestBackToPoolID.Init(0, countData);
+		EntityDataIdID.Init(INDEX_NONE, countData);
+		EntityDataConditionAliveID.Init(INDEX_NONE, countData);
+		EntityDataRequestBackToPoolID.Init(INDEX_NONE, countData);
 		
 		int32 indexDataId = 0;
 		for (auto& dataStore : dataStores)
@@ -69,13 +71,19 @@ public:
 		}
 	}
 	
-	void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Compact_Systems);
 		
 		if (!IsAllDataValid)
 		{
 			UE_LOG(LogFluxPrime, Verbose, TEXT("COMPACT SYSTEM :: data invalid; system skipped"));
+			return;
+		}
+
+		if (dataStores.Num() > EntityDataConditionAliveID.Num()
+			|| dataStores.Num() > EntityDataRequestBackToPoolID.Num())
+		{
 			return;
 		}
 
@@ -88,7 +96,9 @@ public:
 			check(entityDataConditionAlive);
 			check(entityDataRequestBackToPool);
 		
-			int32 lastIndex = dataStore.GetActiveEntityCount() - 1;
+			int32 lastIndex = FMath::Min3(dataStore.GetActiveEntityCount(),
+				dataStore.GetElementCount(EntityDataConditionAliveID[indexDataID]),
+				dataStore.GetElementCount(EntityDataRequestBackToPoolID[indexDataID])) - 1;
 
 			for (int32 index = 0; index <= lastIndex;)
 			{

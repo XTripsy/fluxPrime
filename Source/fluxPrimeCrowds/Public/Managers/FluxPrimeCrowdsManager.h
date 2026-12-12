@@ -46,6 +46,9 @@ private:
 	TArray<TObjectPtr<UFluxPrimeAnimationData>> ResolvedAnimationData;
 	
 	int16 CrowdsSpawnerModuleIndex = INDEX_NONE, CrowdsSystemModuleIndex = INDEX_NONE, CrowdsDataModuleIndex = INDEX_NONE;
+
+	/** True only when every module that was present initialized successfully; gates TickComponent. */
+	bool bModulesInitialized = false;
 	
 protected:
 	/** Module configuration owned by the duplicated manager configuration. */

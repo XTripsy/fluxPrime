@@ -96,7 +96,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSpawnPayload
 	FGameplayTag NewState;
 	
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
-	int32 TotalEntityToSpawn;
+	int32 TotalEntityToSpawn = 0;
 };
 
 USTRUCT(BlueprintType)
@@ -105,25 +105,25 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsShootRayPayload
 	GENERATED_BODY()
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
-	FVector StartRayLocation;
+	FVector StartRayLocation = FVector::ZeroVector;
 	
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
-	FVector EndRayLocation;
+	FVector EndRayLocation = FVector::ZeroVector;
 	
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
-	int32 CrowdDamageTaken;
+	int32 CrowdDamageTaken = 0;
 	
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	FUniqueNetIdRepl UniqueId; 
 };
 
 USTRUCT()
-struct FLUXPRIMECROWDS_API FFluxPrimeCrwodsSpawnActionPayload
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSpawnActionPayload
 {
 	GENERATED_BODY()
 	
 	UPROPERTY()
-	TObjectPtr<UFluxPrimeCrowdsIdentity> Identity;
+	TObjectPtr<UFluxPrimeCrowdsIdentity> Identity = nullptr;
 	
 	UPROPERTY()
 	TArray<FVector_NetQuantize10> Locations;
@@ -136,7 +136,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrwodsSpawnActionPayload
 };
 
 USTRUCT()
-struct FLUXPRIMECROWDS_API FFluxPrimeCrwodsUpdatePriorityActionPayload
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsUpdatePriorityActionPayload
 {
 	GENERATED_BODY()
 	

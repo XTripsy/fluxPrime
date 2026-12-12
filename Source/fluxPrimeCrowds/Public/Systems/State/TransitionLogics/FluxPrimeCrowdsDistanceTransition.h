@@ -22,15 +22,15 @@ struct FLUXPRIMECROWDS_API FDistanceTransitionDataTagConfig
 	GENERATED_BODY()
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FGameplayTag EntityDataLocationTag;
+	FFluxPrimeDataConfig EntityDataLocationConfig;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FGameplayTag EntityDataTargetLocationTag;
+	FFluxPrimeDataConfig EntityDataTargetLocationConfig;
 
 	bool IsValid() const
 	{
-		return EntityDataLocationTag.IsValid() 
-		   && EntityDataTargetLocationTag.IsValid();
+		return EntityDataLocationConfig.EntityDataTag.IsValid() 
+		   && EntityDataTargetLocationConfig.EntityDataTag.IsValid();
 	}
 };
 
@@ -50,44 +50,69 @@ public:
 	
 	UPROPERTY(EditAnywhere)
 	EFluxPrimeComparison Condition = EFluxPrimeComparison::Equal;
+
+private:
+	bool IsAllDataValid = true;
+
+	void TryInitializedData(FFluxPrimeArchetypeDataStore& dataStore, FFluxPrimeDataConfig dataConfig, int16& dataID)
+	{
+		dataID = INDEX_NONE;
+		if (!IsAllDataValid) return;
+		IsAllDataValid = dataStore.TryResolveTag(dataConfig.EntityDataTag, dataConfig.ExpectedStructType, dataID);
+	}
 	
 public:
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
-		EntityDataLocationID.Reset();
-		EntityDataTargetLocationID.Reset();
+		IsAllDataValid = true;
+		const int32 countData = dataStores.Num();
+		EntityDataLocationID.Init(INDEX_NONE, countData);
+		EntityDataTargetLocationID.Init(INDEX_NONE, countData);
 
+		int32 indexDataId = 0;
 		for (auto& dataStore : dataStores)
 		{
-			EntityDataLocationID.Add(dataStore.GetDataID(DataTagConfig.EntityDataLocationTag));
-			EntityDataTargetLocationID.Add(dataStore.GetDataID(DataTagConfig.EntityDataTargetLocationTag));
+			TryInitializedData(dataStore, DataTagConfig.EntityDataLocationConfig, EntityDataLocationID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataTargetLocationConfig, EntityDataTargetLocationID[indexDataId]);
+			indexDataId++;
 		}
 	}
 	
 	virtual bool ExecuteTransition(int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore) override
 	{
+		if (!IsAllDataValid)
+		{
+			return false;
+		}
+		if (!EntityDataLocationID.IsValidIndex(indexDataID) || !EntityDataTargetLocationID.IsValidIndex(indexDataID)) return false;
+		if (!dataStore.IsValidBufferIndex(EntityDataLocationID[indexDataID]) || !dataStore.IsValidBufferIndex(EntityDataTargetLocationID[indexDataID])) return false;
+		if (indexEntity < 0 || indexEntity >= dataStore.GetActiveEntityCount()) return false;
+		
 		FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
 		FVector* entityDataTargetLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]));
+		if (!entityDataLocation || !entityDataTargetLocation) return false;
+		
+		const float distance = FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]);
 		
 		switch (Condition)
 		{
 		case EFluxPrimeComparison::Equal:
-			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) == Threshold;
+			return FMath::IsNearlyEqual(distance, Threshold, KINDA_SMALL_NUMBER);
 
 		case EFluxPrimeComparison::NotEqual:
-			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) != Threshold;
+			return !FMath::IsNearlyEqual(distance, Threshold, KINDA_SMALL_NUMBER);
 
 		case EFluxPrimeComparison::GreaterThan:
-			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) > Threshold;
+			return distance > Threshold;
 
 		case EFluxPrimeComparison::GreaterEqual:
-			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) >= Threshold;
+			return distance >= Threshold;
 
 		case EFluxPrimeComparison::LessThan:
-			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) < Threshold;
+			return distance < Threshold;
 
 		case EFluxPrimeComparison::LessEqual:
-			return FVector::Dist2D(entityDataLocation[indexEntity], entityDataTargetLocation[indexEntity]) <= Threshold;
+			return distance <= Threshold;
 
 		default:
 			return false;

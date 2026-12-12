@@ -104,7 +104,7 @@ void UFluxPrimeCrowdsProjectileDamageHandler::ReceiveProjectileParticles_Impleme
 		return;
 	}
 
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(AbilityMeleTrace), false);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(ProjectileParticleSweep), false);
 	FHitResult Hit;
 
 	for (const FFluxPrimeProjectileParticleData& Particle : Particles)
@@ -112,8 +112,14 @@ void UFluxPrimeCrowdsProjectileDamageHandler::ReceiveProjectileParticles_Impleme
 		if (!IsValid(World)) return;
 		FAcceptedShot* Accepted = bUsesReservations ? AcceptedShots.Find(Particle.ShotId) : nullptr;
 		if (bUsesReservations && (!Accepted || Accepted->bReceived)) continue;
+		const FVector Start = Particle.Position + SimulationPositionOffset;
+		if (Start.ContainsNaN() || !FMath::IsFinite(Particle.Damage))
+		{
+			if (Accepted) AcceptedShots.Remove(Particle.ShotId);
+			continue;
+		}
 		if (Accepted) Accepted->bReceived = true;
-		const FVector Start = Particle.Position;
+		const float SweepRadius = FMath::Max(Particle.Size, 1.0f);
 
 		const bool bHit = World->SweepSingleByChannel(
 			Hit,
@@ -121,7 +127,7 @@ void UFluxPrimeCrowdsProjectileDamageHandler::ReceiveProjectileParticles_Impleme
 			Start,
 			FQuat::Identity,
 			ECC_Pawn,
-			FCollisionShape::MakeSphere(50.0f),
+			FCollisionShape::MakeSphere(SweepRadius),
 			Params
 		);
 
@@ -130,9 +136,15 @@ void UFluxPrimeCrowdsProjectileDamageHandler::ReceiveProjectileParticles_Impleme
 			if (Accepted) AcceptedShots.Remove(Particle.ShotId);
 			continue;
 		}
+		AActor* HitActor = Hit.GetActor();
+		if (!HitActor)
+		{
+			if (Accepted) AcceptedShots.Remove(Particle.ShotId);
+			continue;
+		}
 		if (Accepted)
 		{
-			Accepted->Target = Hit.GetActor();
+			Accepted->Target = HitActor;
 			Accepted->Damage = Particle.Damage;
 			if (World->IsPaused())
 			{
@@ -144,9 +156,9 @@ void UFluxPrimeCrowdsProjectileDamageHandler::ReceiveProjectileParticles_Impleme
 		else if (World->IsPaused()) continue;
 
 		FFluxPrimeCrowdsProjectileDiagnostics::RecordDamage();
-		UGameplayStatics::ApplyDamage(Hit.GetActor(), Particle.Damage, nullptr, nullptr, nullptr);
+		UGameplayStatics::ApplyDamage(HitActor, Particle.Damage, nullptr, nullptr, nullptr);
 
 		UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Projectile particle %d hit %s for %f damage"),
-			Particle.ShotId, Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("null actor"), Particle.Damage);
+			Particle.ShotId, *HitActor->GetName(), Particle.Damage);
 	}
 }

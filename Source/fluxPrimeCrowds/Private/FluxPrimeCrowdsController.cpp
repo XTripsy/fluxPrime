@@ -3,6 +3,7 @@
 
 #include "FluxPrimeCrowdsController.h"
 
+#include "fluxPrime.h"
 #include "Framework/Core/FluxPrimeDebugComponent.h"
 #include "Managers/FluxPrimeCrowdsManager.h"
 
@@ -18,10 +19,16 @@ void AFluxPrimeCrowdsController::BeginPlay()
 {
 	Super::BeginPlay();
 	
+	if (!CrowdsManager)
+	{
+		UE_LOG(LogFluxPrime, Error, TEXT("Crowds controller %s has no crowds manager; the domain will not run."), *GetName());
+		return;
+	}
+	
 	// Transport binding is generic: the base controller binds the net manager to every manager in
 	// CollectManagers and routes inbound payloads by struct type.
 	CrowdsManager->PreLoading();
-	EntityDebug->BindManager(CrowdsManager);
+	if (EntityDebug) EntityDebug->BindManager(CrowdsManager);
 }
 
 void AFluxPrimeCrowdsController::CollectManagers(TArray<UFluxPrimeBaseManager*>& Out) const

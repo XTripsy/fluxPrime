@@ -86,7 +86,8 @@ namespace
 const FFluxPrimeCrowdsProjectileDiagnostics& FFluxPrimeCrowdsProjectileDiagnostics::Get() { return Totals; }
 const TCHAR* FFluxPrimeCrowdsProjectileDiagnostics::ReasonName(EFluxPrimeProjectileRejection Reason)
 {
-	return Names[static_cast<uint8>(Reason)];
+	const uint8 Index = static_cast<uint8>(Reason);
+	return Index < UE_ARRAY_COUNT(Names) ? Names[Index] : TEXT("Unknown");
 }
 void FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(EFluxPrimeProjectileRejection Reason)
 {
@@ -110,7 +111,11 @@ void FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(EFluxPrimeProjectileRej
 		TRACE_COUNTER_INCREMENT(FluxProjectileFallback);
 	}
 	const uint8 Index = static_cast<uint8>(Reason);
-	++Totals.Rejections[Index];
+	const bool bIndexValid = Index < UE_ARRAY_COUNT(Totals.Rejections);
+	if (bIndexValid)
+	{
+		++Totals.Rejections[Index];
+	}
 #define FLUX_REJECTION_COUNTER(Name) case EFluxPrimeProjectileRejection::Name: { \
 	TRACE_COUNTER_INCREMENT(FluxRejection##Name); break; }
 	switch (Reason)
@@ -131,7 +136,7 @@ void FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(EFluxPrimeProjectileRej
 		default: break;
 	}
 #undef FLUX_REJECTION_COUNTER
-	if (!bTerminal && Totals.Rejections[Index] == 1 && Reason != EFluxPrimeProjectileRejection::Disabled)
+	if (!bTerminal && bIndexValid && Totals.Rejections[Index] == 1 && Reason != EFluxPrimeProjectileRejection::Disabled)
 	{
 		UE_LOG(LogFluxPrime, Display, TEXT("Projectile legacy fallback: %s (first occurrence; totals available in diagnostics)"), ReasonName(Reason));
 	}
@@ -143,6 +148,7 @@ void FFluxPrimeCrowdsProjectileDiagnostics::RecordWrite(bool bPublished)
 }
 void FFluxPrimeCrowdsProjectileDiagnostics::RecordSamples(int32 Count)
 {
+	if (Count < 0) return;
 	Totals.ExportedSamples += Count;
 	TRACE_COUNTER_ADD(FluxProjectileSamples, Count);
 }

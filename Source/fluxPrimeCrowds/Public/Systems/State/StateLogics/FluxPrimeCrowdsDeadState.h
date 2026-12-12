@@ -49,7 +49,7 @@ public:
 		}
 	}
 	
-	void ExecuteState(float deltaTime, int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
+	virtual void ExecuteState(float deltaTime, int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore) override
 	{
 		if (!IsAllDataValid)
 		{
