@@ -96,7 +96,7 @@ Custom simulation systems, states, transitions, and debug observers are implemen
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Framework/Debug/FluxPrimeBaseDebugSystem.h"
+#include "Framework/Systems/Debug/FluxPrimeBaseDebugSystem.h"
 #include "MyCustomDebugSystem.generated.h"
 
 USTRUCT(BlueprintType)
