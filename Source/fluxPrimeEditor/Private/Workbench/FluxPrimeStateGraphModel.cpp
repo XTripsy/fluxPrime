@@ -55,9 +55,9 @@ bool FFluxPrimeStateGraphModel::IsStateTypeSupported(const FName DomainName, con
 	return FFluxPrimeStateMachineRegistry::Get().IsStateRegistered(DomainName, Type);
 }
 
-bool FFluxPrimeStateGraphModel::IsConditionTypeSupported(const UScriptStruct* Type)
+bool FFluxPrimeStateGraphModel::IsConditionTypeSupported(const FName DomainName, const UScriptStruct* Type)
 {
-	return FFluxPrimeStateMachineRegistry::Get().FindTransition(Type) != nullptr;
+	return FFluxPrimeStateMachineRegistry::Get().IsTransitionRegistered(DomainName, Type);
 }
 
 int32 FFluxPrimeStateGraphModel::AddState(const FGameplayTag& StateTag, const UScriptStruct* StateType, FString& OutError)
@@ -174,7 +174,7 @@ int32 FFluxPrimeStateGraphModel::AddTransition(int32 StateIndex, const FGameplay
 		OutError = TEXT("A transition needs both a from-tag and a to-tag.");
 		return INDEX_NONE;
 	}
-	if (!IsConditionTypeSupported(ConditionType))
+	if (!IsConditionTypeSupported(DomainName, ConditionType))
 	{
 		OutError = FString::Printf(TEXT("'%s' is not a registered transition condition, so it would never be evaluated."),
 			ConditionType ? *ConditionType->GetName() : TEXT("null"));
@@ -213,6 +213,14 @@ bool FFluxPrimeStateGraphModel::RemoveTransition(int32 StateIndex, int32 Fragmen
 		return false;
 	}
 
+	if (const FFluxPrimeDomainDescriptor* Descriptor = FFluxPrimeStateMachineRegistry::Get().FindDomain(DomainName))
+	{
+		if (Descriptor->CanMoveTransition && !Descriptor->CanMoveTransition(*Wrapper, FragmentIndex, Offset, OutError))
+		{
+			return false;
+		}
+	}
+
 	const FScopedTransaction Transaction(LOCTEXT("RemoveTransition", "Remove Transition"));
 	Identity->Modify();
 
@@ -225,7 +233,7 @@ bool FFluxPrimeStateGraphModel::RetypeTransition(int32 StateIndex, int32 Fragmen
 	const UScriptStruct* ConditionType, FString& OutError)
 {
 	if (!CanMutate(OutError)) return false;
-	if (!IsConditionTypeSupported(ConditionType))
+	if (!IsConditionTypeSupported(DomainName, ConditionType))
 	{
 		OutError = FString::Printf(TEXT("'%s' is not a registered transition condition."),
 			ConditionType ? *ConditionType->GetName() : TEXT("null"));
@@ -237,6 +245,14 @@ bool FFluxPrimeStateGraphModel::RetypeTransition(int32 StateIndex, int32 Fragmen
 	{
 		OutError = TEXT("Transition index is out of range.");
 		return false;
+	}
+
+	if (const FFluxPrimeDomainDescriptor* Descriptor = FFluxPrimeStateMachineRegistry::Get().FindDomain(DomainName))
+	{
+		if (Descriptor->CanMoveTransition && !Descriptor->CanMoveTransition(*Wrapper, FragmentIndex, Offset, OutError))
+		{
+			return false;
+		}
 	}
 
 	const FScopedTransaction Transaction(LOCTEXT("RetypeTransition", "Change Transition Type"));
@@ -257,6 +273,14 @@ bool FFluxPrimeStateGraphModel::MoveTransitionPriority(int32 StateIndex, int32 F
 	{
 		OutError = TEXT("Transition index is out of range.");
 		return false;
+	}
+
+	if (const FFluxPrimeDomainDescriptor* Descriptor = FFluxPrimeStateMachineRegistry::Get().FindDomain(DomainName))
+	{
+		if (Descriptor->CanMoveTransition && !Descriptor->CanMoveTransition(*Wrapper, FragmentIndex, Offset, OutError))
+		{
+			return false;
+		}
 	}
 
 	const FScopedTransaction Transaction(LOCTEXT("MoveTransition", "Reorder Transition"));

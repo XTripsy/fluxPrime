@@ -50,6 +50,7 @@ namespace
 			if (!Identity) continue;
 			if (Asset == Identity) return true;
 			if (Asset == Identity->StateIdentity) return true;
+			if (Asset == Identity->DataStoreIdentity) return true;
 
 			TArray<FFluxPrimeConfigReference> References;
 			Identity->GetConfigurationReferences(References);

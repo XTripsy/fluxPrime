@@ -269,6 +269,13 @@ namespace
 				continue;
 			}
 
+			if (BaseModule->GetModuleRole() == EFluxPrimeModuleRole::Spawner)
+			{
+				CollectDataConfigsFromStruct(Fragment.GetScriptStruct(), Fragment.GetMemory(),
+					TEXT("ModuleFragments[Spawner]"), true, false, Manager, Out, 0);
+				continue;
+			}
+
 			const UFluxPrimeSystemsConfiguration* SystemsConfig = BaseModule->GetSystemsConfiguration();
 			if (!SystemsConfig) continue;
 
@@ -280,7 +287,7 @@ namespace
 
 				CollectDataConfigsFromStruct(Systems[Index].GetScriptStruct(), Systems[Index].GetMemory(),
 					FString::Printf(TEXT("SystemFragments[%d]"), Index),
-					Base->AvailableOnLocalServer, Base->AvailableOnLocalClient, Manager, Out, 0);
+					Base->AvailableOnLocalServer, Base->AvailableOnLocalClient, SystemsConfig, Out, 0);
 			}
 		}
 	}
@@ -514,12 +521,65 @@ namespace
 				IdentityNames.Add(BaseIdentity->Identity);
 			}
 
+			if (BaseIdentity->DataStoreIdentity && Context.DataStoreIdentity &&
+				BaseIdentity->DataStoreIdentity != Context.DataStoreIdentity)
+			{
+				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.DataStoreMismatch"),
+					FString::Printf(TEXT("Identity '%s' references DataStoreIdentity '%s', which differs from the profile's '%s'."),
+						*BaseIdentity->Identity.ToString(),
+						*BaseIdentity->DataStoreIdentity->GetName(),
+						*Context.DataStoreIdentity->GetName()),
+					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("DataStoreIdentity"),
+					TEXT("Align DataStoreIdentity with the profile's datastore configuration."));
+			}
+
 			if (!BaseIdentity->StateIdentity)
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.StateMissing"),
 					FString::Printf(TEXT("Identity '%s' has no StateIdentity."), *BaseIdentity->Identity.ToString()),
 					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("StateIdentity"),
 					TEXT("Assign a state identity that declares the archetype's states."));
+			}
+			else
+			{
+				const UFluxPrimeStateConfiguration* StateConfig = BaseIdentity->StateIdentity;
+				for (int32 StateIdx = 0; StateIdx < StateConfig->StateFragments.Num(); ++StateIdx)
+				{
+					const FInstancedStruct& StateFrag = StateConfig->StateFragments[StateIdx];
+					if (!StateFrag.IsValid() || !FFluxPrimeStateMachineRegistry::Get().FindState(StateFrag.GetScriptStruct()))
+					{
+						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.UnregisteredStateFragment"),
+							FString::Printf(TEXT("StateFragments[%d] (%s) is not registered in FFluxPrimeStateMachineRegistry."),
+								StateIdx, StateFrag.GetScriptStruct() ? *StateFrag.GetScriptStruct()->GetName() : TEXT("null")),
+							EFluxPrimeValidationRole::Any, StateConfig, FString::Printf(TEXT("StateFragments[%d]"), StateIdx),
+							TEXT("Replace with a registered state fragment."));
+					}
+					else if (const FFluxPrimeBaseState* State = StateFrag.GetPtr<FFluxPrimeBaseState>())
+					{
+						TArray<FFluxPrimeConfigDiagnostic> StateDiagnostics;
+						State->ValidateConfiguration(View, StateDiagnostics);
+						AppendCapabilityDiagnostics(StateDiagnostics, Report, FString::Printf(TEXT("StateFragments[%d]"), StateIdx));
+					}
+				}
+
+				for (int32 TransIdx = 0; TransIdx < StateConfig->TransitionFragments.Num(); ++TransIdx)
+				{
+					const FInstancedStruct& TransFrag = StateConfig->TransitionFragments[TransIdx];
+					if (!TransFrag.IsValid() || !FFluxPrimeStateMachineRegistry::Get().FindTransition(TransFrag.GetScriptStruct()))
+					{
+						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.UnregisteredTransitionFragment"),
+							FString::Printf(TEXT("TransitionFragments[%d] (%s) is not registered in FFluxPrimeStateMachineRegistry."),
+								TransIdx, TransFrag.GetScriptStruct() ? *TransFrag.GetScriptStruct()->GetName() : TEXT("null")),
+							EFluxPrimeValidationRole::Any, StateConfig, FString::Printf(TEXT("TransitionFragments[%d]"), TransIdx),
+							TEXT("Replace with a registered transition fragment."));
+					}
+					else if (const FFluxPrimeBaseStateTransition* Transition = TransFrag.GetPtr<FFluxPrimeBaseStateTransition>())
+					{
+						TArray<FFluxPrimeConfigDiagnostic> TransDiagnostics;
+						Transition->ValidateConfiguration(View, TransDiagnostics);
+						AppendCapabilityDiagnostics(TransDiagnostics, Report, FString::Printf(TEXT("TransitionFragments[%d]"), TransIdx));
+					}
+				}
 			}
 
 			UObject* ResolvedMesh = nullptr;
@@ -977,6 +1037,64 @@ namespace
 
 	}
 
+	void ValidateDataConfigAgainstSchema(const FFluxPrimeDataConfig& Config, const FString& Path, const UObject* Owner,
+		const bool bServer, const bool bClient, const UFluxPrimeDataStoreConfiguration* DataStore,
+		const EFluxPrimeValidationRole Role, FFluxPrimeValidationReport& Report)
+	{
+		if (Role == EFluxPrimeValidationRole::Server && !bServer) return;
+		if (Role == EFluxPrimeValidationRole::Client && !bClient) return;
+
+		if (!Config.EntityDataTag.IsValid())
+		{
+			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ConsumerTagEmpty"),
+				FString::Printf(TEXT("%s requires a tag but none is set."), *Path),
+				Role, Owner, Path,
+				TEXT("Bind the consumer to a schema tag."));
+			return;
+		}
+
+		if (!Config.ExpectedStructType)
+		{
+			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ConsumerTypeMissing"),
+				FString::Printf(TEXT("%s reads tag '%s' but declares no expected struct type."),
+					*Path, *Config.EntityDataTag.ToString()),
+				Role, Owner, Path,
+				TEXT("Bind the expected struct type."));
+			return;
+		}
+
+		const FFluxPrimeDataConfigEditor* SchemaEntry = FindSchemaEntry(DataStore, Config.EntityDataTag);
+		if (!SchemaEntry)
+		{
+			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ConsumerTagMissing"),
+				FString::Printf(TEXT("%s reads tag '%s', which the datastore schema does not declare."),
+					*Path, *Config.EntityDataTag.ToString()),
+				Role, Owner, Path,
+				TEXT("Add the tag to the datastore identity."));
+			return;
+		}
+
+		if (SchemaEntry->StructType != Config.ExpectedStructType)
+		{
+			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ConsumerTypeMismatch"),
+				FString::Printf(TEXT("%s reads tag '%s' as %s, but the schema declares %s."),
+					*Path, *Config.EntityDataTag.ToString(),
+					*Config.ExpectedStructType->GetName(),
+					SchemaEntry->StructType ? *SchemaEntry->StructType->GetName() : TEXT("null")),
+				Role, Owner, Path,
+				TEXT("Bind the type the schema declares, or change the schema entry."));
+		}
+
+		if (Role == EFluxPrimeValidationRole::Client && !SchemaEntry->AvailableOnLocalClient)
+		{
+			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ClientBufferMissing"),
+				FString::Printf(TEXT("%s runs on the client and reads tag '%s', which is not allocated on clients."),
+					*Path, *Config.EntityDataTag.ToString()),
+				Role, Owner, Path,
+				TEXT("Enable AvailableOnLocalClient on the schema entry, or stop the consumer from running on clients."));
+		}
+	}
+
 	void ValidateDatastoreConsumers(const FFluxPrimeResolvedProfile& Context, const EFluxPrimeValidationRole Role,
 		FFluxPrimeValidationReport& Report)
 	{
@@ -986,62 +1104,64 @@ namespace
 		TArray<FFluxPrimeConsumerConfig> Consumers;
 		CollectManagerConsumers(Context.ManagerConfiguration, Consumers);
 
+		TArray<FFluxPrimeDataConsumer> DeclaredConsumers;
+		auto ValidateDeclared = [&](const FString& BasePath, const UObject* Owner)
+		{
+			for (const FFluxPrimeDataConsumer& Declared : DeclaredConsumers)
+			{
+				FFluxPrimeDataConfig Config;
+				Config.EntityDataTag = Declared.Tag;
+				Config.ExpectedStructType = Declared.ExpectedStructType;
+				const FString Path = Declared.Field.IsEmpty() ? BasePath : FString::Printf(TEXT("%s.%s"), *BasePath, *Declared.Field);
+				const bool bServer = Declared.Role != EFluxPrimeConfigRole::Client;
+				const bool bClient = Declared.Role != EFluxPrimeConfigRole::Server;
+				ValidateDataConfigAgainstSchema(Config, Path, Owner, bServer, bClient, DataStore, Role, Report);
+			}
+			DeclaredConsumers.Reset();
+		};
+
+		if (Context.EntityCatalog)
+		{
+			TSet<const UFluxPrimeStateConfiguration*> SeenStateConfigs;
+			for (const FFluxPrimeArchetypeEntityCatalog& Entry : Context.EntityCatalog->ArchetypeEntityCatalog)
+			{
+				const UFluxPrimeStateConfiguration* StateConfig = Entry.EntityIdentity ? Entry.EntityIdentity->StateIdentity : nullptr;
+				if (!StateConfig || SeenStateConfigs.Contains(StateConfig)) continue;
+				SeenStateConfigs.Add(StateConfig);
+
+				for (int32 Index = 0; Index < StateConfig->StateFragments.Num(); ++Index)
+				{
+					const FInstancedStruct& Fragment = StateConfig->StateFragments[Index];
+					const FString Path = FString::Printf(TEXT("StateFragments[%d]"), Index);
+					CollectDataConfigsFromStruct(Fragment.GetScriptStruct(), Fragment.GetMemory(),
+						Path, true, true, StateConfig, Consumers, 0);
+					if (const FFluxPrimeBaseState* State = Fragment.GetPtr<FFluxPrimeBaseState>())
+					{
+						State->GetDataConsumers(DeclaredConsumers);
+						ValidateDeclared(Path, StateConfig);
+					}
+				}
+
+				for (int32 Index = 0; Index < StateConfig->TransitionFragments.Num(); ++Index)
+				{
+					const FInstancedStruct& Fragment = StateConfig->TransitionFragments[Index];
+					const FString Path = FString::Printf(TEXT("TransitionFragments[%d]"), Index);
+					CollectDataConfigsFromStruct(Fragment.GetScriptStruct(), Fragment.GetMemory(),
+						Path, true, true, StateConfig, Consumers, 0);
+					if (const FFluxPrimeBaseStateTransition* Transition = Fragment.GetPtr<FFluxPrimeBaseStateTransition>())
+					{
+						Transition->GetDataConsumers(DeclaredConsumers);
+						ValidateDeclared(Path, StateConfig);
+					}
+				}
+			}
+		}
+
 		for (const FFluxPrimeConsumerConfig& Consumer : Consumers)
 		{
 			if (!Consumer.Config) continue;
-			if (Role == EFluxPrimeValidationRole::Server && !Consumer.bServer) continue;
-			if (Role == EFluxPrimeValidationRole::Client && !Consumer.bClient) continue;
-
-			const FFluxPrimeDataConfig& Config = *Consumer.Config;
-			if (!Config.EntityDataTag.IsValid())
-			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ConsumerTagEmpty"),
-					FString::Printf(TEXT("%s requires a tag but none is set."), *Consumer.Path),
-					Role, Consumer.Owner, Consumer.Path,
-					TEXT("Bind the consumer to a schema tag."));
-				continue;
-			}
-
-			if (!Config.ExpectedStructType)
-			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ConsumerTypeMissing"),
-					FString::Printf(TEXT("%s reads tag '%s' but declares no expected struct type."),
-						*Consumer.Path, *Config.EntityDataTag.ToString()),
-					Role, Consumer.Owner, Consumer.Path,
-					TEXT("Bind the expected struct type."));
-				continue;
-			}
-
-			const FFluxPrimeDataConfigEditor* SchemaEntry = FindSchemaEntry(DataStore, Config.EntityDataTag);
-			if (!SchemaEntry)
-			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ConsumerTagMissing"),
-					FString::Printf(TEXT("%s reads tag '%s', which the datastore schema does not declare."),
-						*Consumer.Path, *Config.EntityDataTag.ToString()),
-					Role, Consumer.Owner, Consumer.Path,
-					TEXT("Add the tag to the datastore identity."));
-				continue;
-			}
-
-			if (SchemaEntry->StructType != Config.ExpectedStructType)
-			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ConsumerTypeMismatch"),
-					FString::Printf(TEXT("%s reads tag '%s' as %s, but the schema declares %s."),
-						*Consumer.Path, *Config.EntityDataTag.ToString(),
-						*Config.ExpectedStructType->GetName(),
-						SchemaEntry->StructType ? *SchemaEntry->StructType->GetName() : TEXT("null")),
-					Role, Consumer.Owner, Consumer.Path,
-					TEXT("Bind the type the schema declares, or change the schema entry."));
-			}
-
-			if (Role == EFluxPrimeValidationRole::Client && !SchemaEntry->AvailableOnLocalClient)
-			{
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Datastore.ClientBufferMissing"),
-					FString::Printf(TEXT("%s runs on the client and reads tag '%s', which is not allocated on clients."),
-						*Consumer.Path, *Config.EntityDataTag.ToString()),
-					Role, Consumer.Owner, Consumer.Path,
-					TEXT("Enable AvailableOnLocalClient on the schema entry, or stop the consumer from running on clients."));
-			}
+			ValidateDataConfigAgainstSchema(*Consumer.Config, Consumer.Path, Consumer.Owner,
+				Consumer.bServer, Consumer.bClient, DataStore, Role, Report);
 		}
 	}
 
@@ -1059,50 +1179,42 @@ namespace
 		{
 			if (!IsSystemActiveForRole(Fragment, Role)) continue;
 
-			if (Fragment.GetPtr<FFluxPrimeAnimationSystem>())
+			const FFluxPrimeBaseSystem* BaseSystem = Fragment.GetPtr<FFluxPrimeBaseSystem>();
+			if (!BaseSystem) continue;
+
+			FFluxPrimeSystemFacts Facts;
+			BaseSystem->GetConfigurationFacts(Facts);
+
+			if (!Facts.ProducedNotifyTags.IsEmpty())
 			{
 				bHasProducer = true;
 			}
 
-			const FFluxPrimeBaseAnimationNotifySystem* NotifySystem =
-				Fragment.GetPtr<FFluxPrimeBaseAnimationNotifySystem>();
-			if (!NotifySystem) continue;
-
-			for (const FInstancedStruct& NotifyFragment : NotifySystem->GetNotifyFragments())
+			for (const FFluxPrimeTagFact& Consumed : Facts.ConsumedNotifyTags)
 			{
 				bHasHandler = true;
-				const FFluxPrimeNotifyBase* Notify = NotifyFragment.GetPtr<FFluxPrimeNotifyBase>();
-				if (!Notify)
-				{
-					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Notify.UnsupportedFragment"),
-						FString::Printf(TEXT("Notify fragment %s is not a FFluxPrimeNotifyBase."),
-							NotifyFragment.GetScriptStruct() ? *NotifyFragment.GetScriptStruct()->GetName() : TEXT("null")),
-						Role, Context.SystemsConfiguration, TEXT("SystemFragments"),
-						TEXT("Use a supported notify handler."));
-					continue;
-				}
+				const FString Field = Consumed.Field.IsEmpty() ? TEXT("SystemFragments") : Consumed.Field;
 
-				const FGameplayTag Tag = Notify->GetNotifyTag();
-				if (!Tag.IsValid())
+				if (!Consumed.Tag.IsValid())
 				{
 					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Notify.EmptyTag"),
 						FString::Printf(TEXT("%s has an empty NotifyTag and can match INDEX_NONE."),
-							*NotifyFragment.GetScriptStruct()->GetName()),
-						Role, Context.SystemsConfiguration, TEXT("SystemFragments"),
+							*Consumed.Owner),
+						Role, Context.SystemsConfiguration, Field,
 						TEXT("Assign the VAT notify tag this handler consumes."));
 					continue;
 				}
 
-				if (!Registry.HasNotify(Tag))
+				if (!Registry.HasNotify(Consumed.Tag))
 				{
 					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Notify.UnregisteredTag"),
 						FString::Printf(TEXT("%s consumes notify '%s', which no VAT entry produces."),
-							*NotifyFragment.GetScriptStruct()->GetName(), *Tag.ToString()),
-						Role, Context.SystemsConfiguration, TEXT("SystemFragments"),
+							*Consumed.Owner, *Consumed.Tag.ToString()),
+						Role, Context.SystemsConfiguration, Field,
 						TEXT("Author the notify tag on a VAT entry or remove the handler."));
 				}
 
-				HandlerCounts.FindOrAdd(Tag) += 1;
+				HandlerCounts.FindOrAdd(Consumed.Tag) += 1;
 			}
 		}
 
@@ -1250,9 +1362,15 @@ namespace
 		const TArray<FInstancedStruct>* Systems = GetSystemFragments(Context);
 		if (!Systems) return;
 
-		TArray<int32> InterpolationIndices;
-		TArray<int32> PrerequisiteIndices;
+		struct FActiveSystemEntry
+		{
+			int32 Index = INDEX_NONE;
+			EFluxPrimeOrderClass OrderClass = EFluxPrimeOrderClass::Neutral;
+		};
+
+		TArray<FActiveSystemEntry> ActiveSystems;
 		TArray<int32> SnapshotIndices;
+		TArray<int32> InterpolationIndices;
 		TArray<int32> RenderIndices;
 
 		for (int32 Index = 0; Index < Systems->Num(); ++Index)
@@ -1263,60 +1381,119 @@ namespace
 			const FFluxPrimeBaseSystem* Base = Fragment.GetPtr<FFluxPrimeBaseSystem>();
 			if (!Base) continue;
 
-			switch (Base->GetOrderClass())
+			const EFluxPrimeOrderClass OrderClass = Base->GetOrderClass();
+			ActiveSystems.Add({ Index, OrderClass });
+
+			if (OrderClass == EFluxPrimeOrderClass::Snapshot)
 			{
-			case EFluxPrimeOrderClass::Interpolation:
-				InterpolationIndices.Add(Index);
-				break;
-			case EFluxPrimeOrderClass::Snapshot:
 				SnapshotIndices.Add(Index);
-				break;
-			case EFluxPrimeOrderClass::Render:
+			}
+			else if (OrderClass == EFluxPrimeOrderClass::Interpolation)
+			{
+				InterpolationIndices.Add(Index);
+			}
+			else if (OrderClass == EFluxPrimeOrderClass::Render)
+			{
 				RenderIndices.Add(Index);
-				break;
-			case EFluxPrimeOrderClass::Prerequisite:
-				PrerequisiteIndices.Add(Index);
-				break;
-			default:
-				break;
 			}
 		}
 
-		for (const int32 Interpolation : InterpolationIndices)
+		if (Role == EFluxPrimeValidationRole::Server)
 		{
-			for (const int32 Prerequisite : PrerequisiteIndices)
+			for (const int32 Snapshot : SnapshotIndices)
 			{
-				if (Prerequisite < Interpolation) continue;
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.PrerequisiteAfterInterpolation"),
-					FString::Printf(TEXT("SystemFragments[%d] must run before interpolation at index %d; ")
-						TEXT("interpolation writes the simulation position buffer."),
-						Prerequisite, Interpolation),
-					Role, Context.SystemsConfiguration,
-					FString::Printf(TEXT("SystemFragments[%d]"), Prerequisite),
-					TEXT("Move the prerequisite before the interpolation system."));
+				for (const FActiveSystemEntry& Entry : ActiveSystems)
+				{
+					if (!FluxPrimeCapabilities::MustRunBeforeSnapshot(Entry.OrderClass)) continue;
+					if (Entry.Index < Snapshot) continue;
+
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.SimulationAfterSnapshot"),
+						FString::Printf(TEXT("SystemFragments[%d] must run before snapshot at index %d; ")
+							TEXT("snapshot captures authoritative simulation state."),
+							Entry.Index, Snapshot),
+						Role, Context.SystemsConfiguration,
+						FString::Printf(TEXT("SystemFragments[%d]"), Entry.Index),
+						TEXT("Move the simulation system before the snapshot system."));
+				}
 			}
 
 			for (const int32 Render : RenderIndices)
 			{
-				if (Render > Interpolation) continue;
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.RenderBeforeInterpolation"),
-					FString::Printf(TEXT("Render system at index %d must run after interpolation at index %d."),
-						Render, Interpolation),
-					Role, Context.SystemsConfiguration,
-					FString::Printf(TEXT("SystemFragments[%d]"), Render),
-					TEXT("Move the render system after the interpolation system."));
+				for (const FActiveSystemEntry& Entry : ActiveSystems)
+				{
+					const bool bIsPreRender = FluxPrimeCapabilities::MustRunBeforeSnapshot(Entry.OrderClass)
+						|| Entry.OrderClass == EFluxPrimeOrderClass::Snapshot;
+					if (!bIsPreRender) continue;
+					if (Render > Entry.Index) continue;
+
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.RenderBeforeSimulation"),
+						FString::Printf(TEXT("Render system at index %d must run after simulation system at index %d."),
+							Render, Entry.Index),
+						Role, Context.SystemsConfiguration,
+						FString::Printf(TEXT("SystemFragments[%d]"), Render),
+						TEXT("Move the render system after simulation and snapshot systems."));
+					break;
+				}
+			}
+		}
+		else if (Role == EFluxPrimeValidationRole::Client)
+		{
+			for (const int32 Interpolation : InterpolationIndices)
+			{
+				for (const FActiveSystemEntry& Entry : ActiveSystems)
+				{
+					if (Entry.OrderClass == EFluxPrimeOrderClass::Snapshot)
+					{
+						if (Entry.Index < Interpolation) continue;
+						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.SnapshotAfterInterpolation"),
+							FString::Printf(TEXT("Snapshot system at index %d must run before interpolation at index %d; ")
+								TEXT("interpolation consumes the sample the snapshot publishes."),
+								Entry.Index, Interpolation),
+							Role, Context.SystemsConfiguration,
+							FString::Printf(TEXT("SystemFragments[%d]"), Entry.Index),
+							TEXT("Move the snapshot system before the interpolation system."));
+					}
+					else if (FluxPrimeCapabilities::MustRunBeforeInterpolation(Entry.OrderClass))
+					{
+						if (Entry.Index < Interpolation) continue;
+						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.PrerequisiteAfterInterpolation"),
+							FString::Printf(TEXT("SystemFragments[%d] must run before interpolation at index %d; ")
+								TEXT("interpolation writes the simulation position buffer."),
+								Entry.Index, Interpolation),
+							Role, Context.SystemsConfiguration,
+							FString::Printf(TEXT("SystemFragments[%d]"), Entry.Index),
+							TEXT("Move the system before the interpolation system."));
+					}
+				}
+
+				for (const int32 Render : RenderIndices)
+				{
+					if (Render > Interpolation) continue;
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.RenderBeforeInterpolation"),
+						FString::Printf(TEXT("Render system at index %d must run after interpolation at index %d."),
+							Render, Interpolation),
+						Role, Context.SystemsConfiguration,
+						FString::Printf(TEXT("SystemFragments[%d]"), Render),
+						TEXT("Move the render system after the interpolation system."));
+				}
 			}
 
-			for (const int32 Snapshot : SnapshotIndices)
+			for (const int32 Render : RenderIndices)
 			{
-				if (Snapshot < Interpolation) continue;
-				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.SnapshotAfterInterpolation"),
-					FString::Printf(TEXT("Snapshot system at index %d must run before interpolation at index %d; ")
-						TEXT("interpolation consumes the sample the snapshot publishes."),
-						Snapshot, Interpolation),
-					Role, Context.SystemsConfiguration,
-					FString::Printf(TEXT("SystemFragments[%d]"), Snapshot),
-					TEXT("Move the snapshot system before the interpolation system."));
+				for (const int32 Snapshot : SnapshotIndices)
+				{
+					if (Render > Snapshot) continue;
+					if (FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::Render) >
+						FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::Snapshot))
+					{
+						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("SystemOrder.RenderBeforeSnapshot"),
+							FString::Printf(TEXT("Render system at index %d must run after snapshot at index %d."),
+								Render, Snapshot),
+							Role, Context.SystemsConfiguration,
+							FString::Printf(TEXT("SystemFragments[%d]"), Render),
+							TEXT("Move the render system after the snapshot system."));
+					}
+				}
 			}
 		}
 	}

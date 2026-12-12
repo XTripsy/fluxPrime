@@ -620,7 +620,7 @@ namespace
 			else if (!IsPluginModule(NewParts.Module))
 			{
 				Status = TEXT("unchecked_external");
-				Detail = TEXT("NewName resolves to a module outside fluxPrime/fluxPrimeEditor");
+				Detail = TEXT("NewName resolves to a module outside fluxPrime/fluxPrimeCrowds/fluxPrimeEditor");
 			}
 			else
 			{
