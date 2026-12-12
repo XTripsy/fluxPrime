@@ -3,13 +3,11 @@
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "Generics/Systems/Ability/FluxPrimeBaseAbility.h"
-#include "NiagaraFunctionLibrary.h"
 #include "Niagara/FluxPrimeCrowdsProjectileDiagnostics.h"
 #include "FluxPrimeCrowdsProjectileBatchSubsystem.h"
 #include "Niagara/FluxPrimeCrowdsProjectileTypes.h"
 #include "Engine/World.h"
 #include "Framework/Core/FluxPrimePauseWorldSubsystem.h"
-#include "UObject/Package.h"
 #include "FluxPrimeCrowdsProjectileAbility.generated.h"
 
 USTRUCT(BlueprintType)
@@ -48,10 +46,10 @@ public:
 
 	/**
 	 * Routes shots through the shared projectile system instead of spawning one Niagara system per shot.
-	 * Falls back to the full per-shot system if configuration is missing or submission is rejected.
+	 * A shot rejected by the batch is dropped; this ability owns no per-shot fallback path.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Projectile|Batched")
-	bool bUseBatchedProjectiles = false;
+	bool bUseBatchedProjectiles = true;
 
 	UPROPERTY(EditAnywhere, Category = "Projectile|Batched", meta = (ClampMin = "1"))
 	int32 MaxInFlightShots = 16384;
@@ -76,8 +74,8 @@ public:
 
 private:
 	/**
-	 * Publishes the shot into the shared system. Returns false when batching is off or not configured,
-	 * which leaves the caller on the unchanged per-shot path.
+	 * Publishes the shot into the shared system. Returns false when batching is off, unconfigured, or the batch
+	 * rejects the shot, so the caller can keep diagnostics without spawning a per-shot effect.
 	 */
 	bool TrySubmitBatchedShot(const FVector& location, const FRotator& rotation, float damage)
 	{
@@ -110,7 +108,7 @@ private:
 
 		if (!Batch->SubmitShot(Config, Shot))
 		{
-			// Terminal rejection must not bypass pause/admission through the legacy fallback.
+			// Terminal rejection must not bypass pause/admission.
 			return Batch->GetLastRejection() == EFluxPrimeProjectileRejection::Paused
 				|| Batch->GetLastRejection() == EFluxPrimeProjectileRejection::CapacityExceeded;
 		}

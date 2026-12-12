@@ -56,12 +56,19 @@ public:
 		check(context.getNotifyID);
 		check(context.dataStores);
 		
+		IsAllDataValid = true;
+		NotifyID = INDEX_NONE;
+		
 		int32 countData = context.dataStores->Num();
 		EntityDataRequestNotifyID.Init(0, countData);
 		EntityDataLocationID.Init(0, countData);
 		EntityDataRequestBackToPoolID.Init(0, countData);
 		
 		NotifyID = context.getNotifyID(NotifyTag);
+		if (NotifyID == INDEX_NONE)
+		{
+			IsAllDataValid = false;
+		}
 		
 		int32 indexDataId = 0;
 		for (auto& dataStore : *context.dataStores)
@@ -75,9 +82,13 @@ public:
 	
 	virtual void ExecuteNotify(const uint16 indexDataID, const uint16 indexMember, FFluxPrimeArchetypeDataStore& dataStore) override
 	{
-		if (!IsAllDataValid)
+		if (!IsAllDataValid || NotifyID == INDEX_NONE)
 		{
 			UE_LOG(LogFluxPrime, Verbose, TEXT("NOTIFY DEAD :: data invalid; system skipped"));
+			return;
+		}
+		if (!EntityDataRequestNotifyID.IsValidIndex(indexDataID) || !EntityDataLocationID.IsValidIndex(indexDataID) || !EntityDataRequestBackToPoolID.IsValidIndex(indexDataID) || indexMember >= dataStore.GetActiveEntityCount())
+		{
 			return;
 		}
 		

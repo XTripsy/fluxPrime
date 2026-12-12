@@ -4,8 +4,8 @@
 #include "Niagara/FluxPrimeCrowdsProjectileTypes.h"
 #include "NiagaraDataChannelPublic.h"
 #include "Niagara/FluxPrimeCrowdsProjectileDiagnostics.h"
-#include "Framework/Core/FluxPrimeBaseWorldSubsystem.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "Subsystems/SubsystemCollection.h"
 #include "FluxPrimeCrowdsProjectileBatchSubsystem.generated.h"
 
 class UFluxPrimeCrowdsProjectileDamageHandler;
@@ -20,7 +20,7 @@ class UNiagaraComponent;
  * number of projectiles in flight. Collision and damage stay inside Niagara and its callback.
  */
 UCLASS()
-class FLUXPRIMECROWDS_API UFluxPrimeCrowdsProjectileBatchSubsystem : public UFluxPrimeBaseWorldSubsystem
+class FLUXPRIMECROWDS_API UFluxPrimeCrowdsProjectileBatchSubsystem : public UWorldSubsystem
 {
 	GENERATED_BODY()
 
@@ -38,6 +38,7 @@ public:
 
 	UNiagaraComponent* GetBatchComponent() const { return BatchComponent; }
 
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
 private:

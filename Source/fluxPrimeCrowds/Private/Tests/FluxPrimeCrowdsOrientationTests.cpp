@@ -28,7 +28,7 @@ bool FFluxPrimeCrowdsOrientationTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Aim config pre-sets both expected struct types"),
 		AimDefaults.EntityDataRotationConfig.ExpectedStructType == TBaseStructure<FRotator>::Get()
 		&& AimDefaults.EntityDataTargetLocationConfig.ExpectedStructType == TBaseStructure<FVector>::Get());
-	FFluxPrimeCrowdsMeleAbility Melee;
+	FFluxPrimeCrowdsMeleeAbility Melee;
 	CheckDefault(Melee.StaticStruct(), &Melee, TEXT("TraceForwardDistance"), 200.0f);
 	CheckDefault(Melee.StaticStruct(), &Melee, TEXT("TraceSphereRadius"), 50.0f);
 	CheckDefault(Melee.StaticStruct(), &Melee, TEXT("TraceHeightOffset"), 75.0f);

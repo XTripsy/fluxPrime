@@ -5,7 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "Generics/Systems/Ability/FluxPrimeBaseAbilitySystem.h"
 #include "StructUtils/InstancedStruct.h"
-#include "Systems/Ability/FluxPrimeCrowdsMeleAbility.h"
+#include "Systems/Ability/FluxPrimeCrowdsMeleeAbility.h"
 #include "Systems/Ability/FluxPrimeCrowdsProjectileAbility.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -26,11 +26,15 @@ struct FLUXPRIMECROWDS_API FAbilitySystemDataTagConfig
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataRequestAbilityConfig;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataConditionAliveConfig;
+
 	bool IsValid() const
 	{
 		return EntityDataLocationConfig.EntityDataTag.IsValid() 
 		   && EntityDataRotationConfig.EntityDataTag.IsValid()
-		   && EntityDataRequestAbilityConfig.EntityDataTag.IsValid();
+		   && EntityDataRequestAbilityConfig.EntityDataTag.IsValid()
+		   && EntityDataConditionAliveConfig.EntityDataTag.IsValid();
 	}
 };
 
@@ -59,7 +63,7 @@ public:
 	const FFluxPrimeMeshOrientationConfig* MeshOrientation = &FFluxPrimeMeshOrientationConfig::Default();
 	
 	TArray<float> DamageMapping;
-	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataRequestAbilityID;
+	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataRequestAbilityID, EntityDataConditionAliveID;
 	
 private:
 	void RegisterAbilityExecutors(const FFluxPrimeCrowdsAbilitySystemsContext& context)
@@ -76,8 +80,8 @@ private:
 			int32 index = AbilityFragments.IndexOfByPredicate(
 			[&](const FInstancedStruct& fragment)
 				{
-					if (const FFluxPrimeCrowdsMeleAbility* Mele = fragment.GetPtr<FFluxPrimeCrowdsMeleAbility>())
-						return Mele->Identity == catalogIdentity;
+					if (const FFluxPrimeCrowdsMeleeAbility* Melee = fragment.GetPtr<FFluxPrimeCrowdsMeleeAbility>())
+						return Melee->Identity == catalogIdentity;
 
 					if (const FFluxPrimeCrowdsProjectileAbility* Projectile = fragment.GetPtr<FFluxPrimeCrowdsProjectileAbility>())
 						return Projectile->Identity == catalogIdentity;
@@ -92,17 +96,17 @@ private:
 				continue;
 			}
 			
-			if (AbilityFragments[index].GetPtr<FFluxPrimeCrowdsMeleAbility>() &&
-				AbilityFragments[index].GetPtr<FFluxPrimeCrowdsMeleAbility>()->Identity == catalogIdentity)
+			if (AbilityFragments[index].GetPtr<FFluxPrimeCrowdsMeleeAbility>() &&
+				AbilityFragments[index].GetPtr<FFluxPrimeCrowdsMeleeAbility>()->Identity == catalogIdentity)
 			{
-				const int32 executorIndex = RegisterAbility<FFluxPrimeCrowdsMeleAbility>(AbilityFragments[index]);
+				const int32 executorIndex = RegisterAbility<FFluxPrimeCrowdsMeleeAbility>(AbilityFragments[index]);
 				
-				FFluxPrimeCrowdsMeleAbilitySystemsContext tempContext;
+				FFluxPrimeCrowdsMeleeAbilitySystemsContext tempContext;
 				tempContext.world = context.world;
 
 				FAbilityExecutor& Executor = AbilityExecutors[executorIndex];
-				FFluxPrimeCrowdsMeleAbility& ability = Executor.Data->GetMutable<FFluxPrimeCrowdsMeleAbility>();
-				ability.InitializedMeleAbilitySystems(tempContext);
+				FFluxPrimeCrowdsMeleeAbility& ability = Executor.Data->GetMutable<FFluxPrimeCrowdsMeleeAbility>();
+				ability.InitializedMeleeAbilitySystems(tempContext);
 				continue;
 			}
 			
@@ -131,10 +135,12 @@ public:
 		check(context.catalogAbilityFragmentIdentity);
 		check(context.dataStores);
 		
+		IsAllDataValid = true;
 		int32 countData = context.dataStores->Num();
-		EntityDataLocationID.Init(0, countData);
-		EntityDataRotationID.Init(0, countData);
-		EntityDataRequestAbilityID.Init(0, countData);
+		EntityDataLocationID.Init(INDEX_NONE, countData);
+		EntityDataRotationID.Init(INDEX_NONE, countData);
+		EntityDataRequestAbilityID.Init(INDEX_NONE, countData);
+		EntityDataConditionAliveID.Init(INDEX_NONE, countData);
 
 		DamageMapping = context.damageMapping;
 		
@@ -144,6 +150,7 @@ public:
 			TryInitializedData(dataStore, DataTagConfig.EntityDataLocationConfig, EntityDataLocationID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataRequestAbilityConfig, EntityDataRequestAbilityID[indexDataId]);
+			TryInitializedData(dataStore, DataTagConfig.EntityDataConditionAliveConfig, EntityDataConditionAliveID[indexDataId]);
 			indexDataId++;
 		}
 		
@@ -164,23 +171,11 @@ public:
 
 		for (const FInstancedStruct& AbilityFragment : AbilityFragments)
 		{
-			FGameplayTag Tag;
-			if (const FFluxPrimeCrowdsMeleAbility* Mele = AbilityFragment.GetPtr<FFluxPrimeCrowdsMeleAbility>())
-			{
-				Tag = Mele->Identity;
-			}
-			else if (const FFluxPrimeCrowdsProjectileAbility* Projectile =
-				AbilityFragment.GetPtr<FFluxPrimeCrowdsProjectileAbility>())
-			{
-				Tag = Projectile->Identity;
-			}
-			else
-			{
-				continue;
-			}
+			const FFluxPrimeBaseAbility* Ability = AbilityFragment.GetPtr<FFluxPrimeBaseAbility>();
+			if (!Ability) continue;
 
 			FFluxPrimeTagFact Fact;
-			Fact.Tag = Tag;
+			Fact.Tag = Ability->Identity;
 			Fact.Owner = AbilityFragment.GetScriptStruct() ? AbilityFragment.GetScriptStruct()->GetName() : FString();
 			Fact.Field = TEXT("SystemFragments");
 			Out.AbilityTags.Add(MoveTemp(Fact));
@@ -196,6 +191,15 @@ public:
 			UE_LOG(LogFluxPrime, Verbose, TEXT("ABILITY SYSTEM :: data invalid; system skipped"));
 			return;
 		}
+
+		if (dataStores.Num() != EntityDataLocationID.Num() || dataStores.Num() != EntityDataRotationID.Num()
+			|| dataStores.Num() != EntityDataRequestAbilityID.Num() || dataStores.Num() != EntityDataConditionAliveID.Num())
+		{
+			return;
+		}
+
+		const FFluxPrimeMeshOrientationConfig* orientation = MeshOrientation
+			? MeshOrientation : &FFluxPrimeMeshOrientationConfig::Default();
 		
 		int16 indexDataID = 0;
 		for (auto& dataStore : dataStores)
@@ -203,32 +207,36 @@ public:
 			FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
 			FRotator* entityDataRotation = reinterpret_cast<FRotator*>(dataStore.GetRawBufferData(EntityDataRotationID[indexDataID]));
 			FFluxPrimeWrapperBool* entityDataRequestAbility = reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore.GetRawBufferData(EntityDataRequestAbilityID[indexDataID]));
+			FFluxPrimeWrapperBool* entityDataConditionAlive = reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore.GetRawBufferData(EntityDataConditionAliveID[indexDataID]));
 			
 			check(entityDataLocation);
 			check(entityDataRotation);
 			check(entityDataRequestAbility);
-			
+			check(entityDataConditionAlive);
+
+			const float damage = DamageMapping.IsValidIndex(indexDataID) ? DamageMapping[indexDataID] : 0.0f;
 			FRotator rotationEntity = FRotator::ZeroRotator;
 			
 			for (int i = 0; i < dataStore.GetActiveEntityCount(); ++i)
 			{
+				if (!entityDataConditionAlive[i].ValueBool) continue;
 				if (!entityDataRequestAbility[i].ValueBool) continue;
 
 				TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Ability_Dispatch);
 				entityDataRequestAbility[i].ValueBool = false;
 				
-				check(indexDataID < AbilityExecutors.Num());
+				if (!AbilityExecutors.IsValidIndex(indexDataID)) continue;
 				
 				FAbilityExecutor& executor = AbilityExecutors[indexDataID];
 
-				check(executor.Execute != nullptr);
+				if (executor.Execute == nullptr || executor.Data == nullptr || !executor.Data->IsValid()) continue;
 
-				rotationEntity = FRotator(0, MeshOrientation->ToTravelYaw(entityDataRotation[i].Yaw), 0);
+				rotationEntity = FRotator(0, orientation->ToTravelYaw(entityDataRotation[i].Yaw), 0);
 				executor.Execute(
 					*executor.Data,
 					entityDataLocation[i],
 					rotationEntity,
-					DamageMapping[indexDataID]
+					damage
 				);
 			}
 			

@@ -54,7 +54,7 @@ bool FFluxPrimeModuleDispatchTest::RunTest(const FString& Parameters)
 	TArray<const UScriptStruct*> consumed;
 	manager->GetConsumedPayloadStructs(consumed);
 	TestTrue(TEXT("Spawn action payload is routed"),
-		consumed.Contains(FFluxPrimeCrwodsSpawnActionPayload::StaticStruct()));
+		consumed.Contains(FFluxPrimeCrowdsSpawnActionPayload::StaticStruct()));
 	TestTrue(TEXT("Snapshot payload is routed"),
 		consumed.Contains(FFluxPrimeCrowdsSnapshotDataPayload::StaticStruct()));
 	TestTrue(TEXT("Kill payload is routed"),

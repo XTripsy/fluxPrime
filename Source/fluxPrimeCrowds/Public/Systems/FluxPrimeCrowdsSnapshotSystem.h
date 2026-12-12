@@ -185,6 +185,26 @@ private:
 		return false;
 	}
 
+	/**
+	 * Resolves a buffer a client can run without.
+	 *
+	 * A profile that replicates without interpolation simply omits these tags, so a missing or
+	 * mistyped input leaves the id unset and the system valid instead of disabling replication.
+	 */
+	void TryResolvedOptionalData(FFluxPrimeArchetypeDataStore& dataStore,
+		const FFluxPrimeDataConfig& dataConfig, int16& dataID)
+	{
+		dataID = INDEX_NONE;
+		if (!dataConfig.EntityDataTag.IsValid() || dataConfig.ExpectedStructType == nullptr) return;
+		dataStore.TryResolveTag(dataConfig.EntityDataTag, dataConfig.ExpectedStructType, dataID);
+	}
+
+	/** Buffer id for one archetype, or INDEX_NONE when the profile does not provide it. */
+	static int16 BufferID(const TArray<int16>& IDs, int32 archetype)
+	{
+		return IDs.IsValidIndex(archetype) ? IDs[archetype] : static_cast<int16>(INDEX_NONE);
+	}
+
 	/** Highest row the configured buffers can hold for this archetype. */
 	int32 GetBufferRowLimit(const FFluxPrimeArchetypeDataStore& dataStore, int32 archetype) const
 	{
@@ -232,6 +252,7 @@ protected:
 
 	virtual void OnSnapshotInitialized(const FFluxPrimeSnapshotInitContext& Context) override
 	{
+		IsAllDataValid = true;
 		const int32 archetypeCount = Context.DataStores ? Context.DataStores->Num() : 0;
 
 		EntityDataIdID.Init(INDEX_NONE, archetypeCount);
@@ -269,12 +290,12 @@ protected:
 			TryInitializedData(dataStore, DataTagConfig.EntityDataConditionAliveConfig, EntityDataConditionAliveID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[indexDataId]);
 
-			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotSampleTimeConfig, EntityDataSnapshotSampleTimeID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotTargetRotationConfig, EntityDataSnapshotTargetRotationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotPrevLocationConfig, EntityDataSnapshotPrevLocationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotPrevRotationConfig, EntityDataSnapshotPrevRotationID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotIntervalConfig, EntityDataSnapshotIntervalID[indexDataId]);
-			TryInitializedData(dataStore, DataTagConfig.EntityDataSnapshotConsumedTimeConfig, EntityDataSnapshotConsumedTimeID[indexDataId]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotSampleTimeConfig, EntityDataSnapshotSampleTimeID[indexDataId]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotTargetRotationConfig, EntityDataSnapshotTargetRotationID[indexDataId]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotPrevLocationConfig, EntityDataSnapshotPrevLocationID[indexDataId]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotPrevRotationConfig, EntityDataSnapshotPrevRotationID[indexDataId]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotIntervalConfig, EntityDataSnapshotIntervalID[indexDataId]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotConsumedTimeConfig, EntityDataSnapshotConsumedTimeID[indexDataId]);
 
 			indexDataId++;
 		}
@@ -287,8 +308,8 @@ protected:
 		SpatialGridSystems.UpdateSpatialGridSystem(DataStores);
 
 		CellSize = FMath::Max(SpatialGridSystems.GetCellSize(), KINDA_SMALL_NUMBER);
-		CellWidth = SpatialGridSystems.GetCellWidth();
-		CellHeight = SpatialGridSystems.GetCellHeight();
+		CellWidth = FMath::Max(SpatialGridSystems.GetCellWidth(), 1.0f);
+		CellHeight = FMath::Max(SpatialGridSystems.GetCellHeight(), 1.0f);
 		GridOrigin = SpatialGridSystems.GetOrigin();
 
 		for (int32 archetype = 0; archetype < DataStores.Num() && archetype < ArchetypeViews.Num(); ++archetype)
@@ -392,6 +413,44 @@ protected:
 		return true;
 	}
 
+	/**
+	 * Client snap for a compaction generation change.
+	 *
+	 * Rows are addressed by index, so a swap puts a survivor into the slot the client still holds at
+	 * the dead entity's last position. Clearing the sample timestamp and window for the active prefix
+	 * makes the next apply snap to the authoritative waypoint instead of easing across the map.
+	 */
+	virtual void OnClientCompactionGenerationChanged(TArray<FFluxPrimeArchetypeDataStore>& DataStores,
+		int32 NewGeneration) override
+	{
+		for (int32 archetype = 0; archetype < DataStores.Num(); ++archetype)
+		{
+			FFluxPrimeArchetypeDataStore& dataStore = DataStores[archetype];
+			const int32 activeCount = FMath::Clamp(dataStore.GetActiveEntityCount(), 0,
+				GetBufferRowLimit(dataStore, archetype));
+			if (activeCount <= 0) continue;
+
+			const FVector* waypoints = TryGetVectorBuffer(dataStore, BufferID(EntityDataCurrentWaypointLocationID, archetype));
+			const FRotator* rotations = TryGetRotatorBuffer(dataStore, BufferID(EntityDataRotationID, archetype));
+			FVector* prevLocations = TryGetVectorBuffer(dataStore, BufferID(EntityDataSnapshotPrevLocationID, archetype));
+			FRotator* prevRotations = TryGetRotatorBuffer(dataStore, BufferID(EntityDataSnapshotPrevRotationID, archetype));
+			FRotator* targetRotations = TryGetRotatorBuffer(dataStore, BufferID(EntityDataSnapshotTargetRotationID, archetype));
+			FFluxPrimeWrapperFloat* sampleTimes = TryGetFloatBuffer(dataStore, BufferID(EntityDataSnapshotSampleTimeID, archetype));
+			FFluxPrimeWrapperFloat* intervals = TryGetFloatBuffer(dataStore, BufferID(EntityDataSnapshotIntervalID, archetype));
+			FFluxPrimeWrapperFloat* consumedTimes = TryGetFloatBuffer(dataStore, BufferID(EntityDataSnapshotConsumedTimeID, archetype));
+
+			for (int32 i = 0; i < activeCount; ++i)
+			{
+				if (prevLocations && waypoints) prevLocations[i] = waypoints[i];
+				if (prevRotations && targetRotations) prevRotations[i] = targetRotations[i];
+				if (targetRotations && rotations) targetRotations[i] = rotations[i];
+				if (sampleTimes) sampleTimes[i].ValueFloat = 0.0f;
+				if (intervals) intervals[i].ValueFloat = 0.0f;
+				if (consumedTimes) consumedTimes[i].ValueFloat = 0.0f;
+			}
+		}
+	}
+
 	virtual void OnSnapshotApplied(TArray<FFluxPrimeArchetypeDataStore>& DataStores,
 		const FInstancedStruct& Payload) override
 	{
@@ -401,11 +460,11 @@ protected:
 
 		const TArray<int32>& counts = data->SnapshotActiveEntityCountDatas;
 
-		if (counts.Num() > DataStores.Num())
+		if (counts.Num() != DataStores.Num())
 		{
 			UE_LOG(LogFluxPrime, Error,
-				TEXT("Snapshot system rejected active-count payload of %d stores: more stores than archetypes."),
-				counts.Num());
+				TEXT("Snapshot system rejected active-count payload of %d stores: expected %d archetypes."),
+				counts.Num(), DataStores.Num());
 			return;
 		}
 

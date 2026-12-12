@@ -8,7 +8,7 @@
 #include "Systems/Notify/FluxPrimeCrowdsNotifySpawnVFX.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
-#include "FluxPrimeCrwodsAnimationNotifySystem.generated.h"
+#include "FluxPrimeCrowdsAnimationNotifySystem.generated.h"
 
 USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FFluxPrimeAnimationNotifySystemsContext
@@ -23,7 +23,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeAnimationNotifySystemsContext
 };
 
 USTRUCT(BlueprintType)
-struct FLUXPRIMECROWDS_API FFluxPrimeCrwodsAnimationNotifySystem : public FFluxPrimeBaseAnimationNotifySystem
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsAnimationNotifySystem : public FFluxPrimeBaseAnimationNotifySystem
 {
 	GENERATED_BODY()
 	
@@ -97,6 +97,8 @@ public:
 		check(contex.world);
 		check(contex.getNotifyID);
 		check(contex.dataStores);
+		
+		IsAllDataValid = true;
 		
 		RegisterAbilityExecutors(*contex.dataStores, contex.world, contex.getNotifyID);
 	}

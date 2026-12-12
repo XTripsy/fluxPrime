@@ -53,6 +53,43 @@ struct FLUXPRIMECROWDS_API FSpawnerModuleDataTagConfig
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataIdConfig;
 
+	/**
+	 * Optional row-reuse resets.
+	 *
+	 * A recycled row keeps every buffer it had while it was dead, so a new occupant would inherit the
+	 * previous one's motion, damage and (on clients) interpolation window. Each input is optional: a
+	 * profile that omits it simply does not reset that buffer.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataVelocityConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataAccelerationConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataDamageTakenConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataCellIdConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataSnapshotSampleTimeConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataSnapshotIntervalConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataSnapshotConsumedTimeConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataSnapshotPrevLocationConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataSnapshotPrevRotationConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	FFluxPrimeDataConfig EntityDataSnapshotTargetRotationConfig;
+
 	bool IsValid() const
 	{
 		return EntityDataLocationConfig.EntityDataTag.IsValid()
@@ -100,11 +137,62 @@ public:
 	virtual EFluxPrimeModuleRole GetModuleRole() const override { return EFluxPrimeModuleRole::Spawner; }
 
 private:
-	UPROPERTY(EditAnywhere)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float RandomOffsetPercent = 0.5f;
 	bool HasAuthority = false;
 	bool IsInitialized = false;
 	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataCurrentWaypointLocationID, EntityDataHealthID, EntityDataStateID, EntityDataMaxSpeedID, EntityDataConditionID, EntityDataRequestBackToPoolID, EntityDataRequestAbilityID, EntityDataRequestAnimationNotifyID, EntityDataStartTimeAnimationID, EntityDataPreviousAnimationFrameID, EntityDataTargetIdID, EntityDataLastOptimizeTimeID, EntityDataLastMoveTargetTimeID, EntityDataCountCorridorID, EntityDataRequestNeedReplanID, EntityDataCountWaypointsID, EntityDataIdID;
+	TArray<int16> EntityDataVelocityID, EntityDataAccelerationID, EntityDataDamageTakenID, EntityDataCellIdID;
+	TArray<int16> EntityDataSnapshotSampleTimeID, EntityDataSnapshotIntervalID, EntityDataSnapshotConsumedTimeID,
+		EntityDataSnapshotPrevLocationID, EntityDataSnapshotPrevRotationID, EntityDataSnapshotTargetRotationID;
+
+	/** Resolves a row-reuse buffer. A profile without it keeps the row's stale value, by design. */
+	void TryResolvedOptionalData(FFluxPrimeArchetypeDataStore& dataStore,
+		const FFluxPrimeDataConfig& dataConfig, int16& dataID)
+	{
+		dataID = INDEX_NONE;
+		if (!dataConfig.EntityDataTag.IsValid() || dataConfig.ExpectedStructType == nullptr) return;
+		dataStore.TryResolveTag(dataConfig.EntityDataTag, dataConfig.ExpectedStructType, dataID);
+	}
+
+	static int16 BufferID(const TArray<int16>& IDs, int32 indexDataID)
+	{
+		return IDs.IsValidIndex(indexDataID) ? IDs[indexDataID] : static_cast<int16>(INDEX_NONE);
+	}
+
+	template<typename T>
+	T* TryGetBuffer(FFluxPrimeArchetypeDataStore& dataStore, const TArray<int16>& IDs, int32 indexDataID) const
+	{
+		const int16 bufferID = BufferID(IDs, indexDataID);
+		if (!dataStore.IsValidBufferIndex(bufferID)) return nullptr;
+		return reinterpret_cast<T*>(dataStore.GetRawBufferData(bufferID));
+	}
+
+	/** Zeroes everything a recycled row must not inherit from its previous occupant. */
+	void ResetRowForReuse(FFluxPrimeArchetypeDataStore& dataStore, int32 indexDataID, int32 indexSelected)
+	{
+		if (FVector* velocity = TryGetBuffer<FVector>(dataStore, EntityDataVelocityID, indexDataID))
+			velocity[indexSelected] = FVector::ZeroVector;
+		if (FVector* acceleration = TryGetBuffer<FVector>(dataStore, EntityDataAccelerationID, indexDataID))
+			acceleration[indexSelected] = FVector::ZeroVector;
+		if (FFluxPrimeWrapperInt16* damageTaken = TryGetBuffer<FFluxPrimeWrapperInt16>(dataStore, EntityDataDamageTakenID, indexDataID))
+			damageTaken[indexSelected].ValueInt16 = 0;
+		if (FFluxPrimeWrapperInt32* cellId = TryGetBuffer<FFluxPrimeWrapperInt32>(dataStore, EntityDataCellIdID, indexDataID))
+			cellId[indexSelected].ValueInt32 = 0;
+
+		if (FFluxPrimeWrapperFloat* sampleTime = TryGetBuffer<FFluxPrimeWrapperFloat>(dataStore, EntityDataSnapshotSampleTimeID, indexDataID))
+			sampleTime[indexSelected].ValueFloat = 0.0f;
+		if (FFluxPrimeWrapperFloat* interval = TryGetBuffer<FFluxPrimeWrapperFloat>(dataStore, EntityDataSnapshotIntervalID, indexDataID))
+			interval[indexSelected].ValueFloat = 0.0f;
+		if (FFluxPrimeWrapperFloat* consumedTime = TryGetBuffer<FFluxPrimeWrapperFloat>(dataStore, EntityDataSnapshotConsumedTimeID, indexDataID))
+			consumedTime[indexSelected].ValueFloat = 0.0f;
+		if (FVector* prevLocation = TryGetBuffer<FVector>(dataStore, EntityDataSnapshotPrevLocationID, indexDataID))
+			prevLocation[indexSelected] = FVector::ZeroVector;
+		if (FRotator* prevRotation = TryGetBuffer<FRotator>(dataStore, EntityDataSnapshotPrevRotationID, indexDataID))
+			prevRotation[indexSelected] = FRotator::ZeroRotator;
+		if (FRotator* targetRotation = TryGetBuffer<FRotator>(dataStore, EntityDataSnapshotTargetRotationID, indexDataID))
+			targetRotation[indexSelected] = FRotator::ZeroRotator;
+	}
 
 public:
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const bool hasAuthority = true)
@@ -132,6 +220,16 @@ public:
 		EntityDataRequestNeedReplanID.Init(INDEX_NONE, count);
 		EntityDataCountWaypointsID.Init(INDEX_NONE, count);
 		EntityDataIdID.Init(INDEX_NONE, count);
+		EntityDataVelocityID.Init(INDEX_NONE, count);
+		EntityDataAccelerationID.Init(INDEX_NONE, count);
+		EntityDataDamageTakenID.Init(INDEX_NONE, count);
+		EntityDataCellIdID.Init(INDEX_NONE, count);
+		EntityDataSnapshotSampleTimeID.Init(INDEX_NONE, count);
+		EntityDataSnapshotIntervalID.Init(INDEX_NONE, count);
+		EntityDataSnapshotConsumedTimeID.Init(INDEX_NONE, count);
+		EntityDataSnapshotPrevLocationID.Init(INDEX_NONE, count);
+		EntityDataSnapshotPrevRotationID.Init(INDEX_NONE, count);
+		EntityDataSnapshotTargetRotationID.Init(INDEX_NONE, count);
 		for (int32 i = 0; i < count; ++i)
 		{
 			auto& dataStore = dataStores[i];
@@ -146,6 +244,16 @@ public:
 			TryInitializedData(dataStore, DataTagConfig.EntityDataStartTimeAnimationConfig, EntityDataStartTimeAnimationID[i]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataPreviousAnimationFrameConfig, EntityDataPreviousAnimationFrameID[i]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataIdConfig, EntityDataIdID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataVelocityConfig, EntityDataVelocityID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataAccelerationConfig, EntityDataAccelerationID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataDamageTakenConfig, EntityDataDamageTakenID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataCellIdConfig, EntityDataCellIdID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotSampleTimeConfig, EntityDataSnapshotSampleTimeID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotIntervalConfig, EntityDataSnapshotIntervalID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotConsumedTimeConfig, EntityDataSnapshotConsumedTimeID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotPrevLocationConfig, EntityDataSnapshotPrevLocationID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotPrevRotationConfig, EntityDataSnapshotPrevRotationID[i]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotTargetRotationConfig, EntityDataSnapshotTargetRotationID[i]);
 			if (!HasAuthority) continue;
 			TryInitializedData(dataStore, DataTagConfig.EntityDataHealthConfig, EntityDataHealthID[i]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataMaxSpeedConfig, EntityDataMaxSpeedID[i]);
@@ -190,7 +298,13 @@ private:
 			return nullptr;
 		}
 		auto& dataStore = (*context.dataStores)[*foundIndex];
-		if (dataStore.GetActiveEntityCount() >= dataStore.GetTotalEntityCount()) return nullptr;
+		if (dataStore.GetActiveEntityCount() >= dataStore.GetTotalEntityCount())
+		{
+			UE_LOG(LogFluxPrime, Warning,
+				TEXT("Spawn rejected: archetype '%s' pool is full (%d of %d rows active)."),
+				*context.identity->Identity.ToString(), dataStore.GetActiveEntityCount(), dataStore.GetTotalEntityCount());
+			return nullptr;
+		}
 		outIndexDataID = *foundIndex;
 		return &dataStore;
 	}
@@ -219,27 +333,33 @@ public:
 		auto* dataStore = ResolveSpawnTarget(context, indexDataID);
 		if (!dataStore) return;
 		const int32 indexSelected = dataStore->GetActiveEntityCount();
+		if (indexSelected < 0 || indexSelected >= dataStore->GetElementCount(EntityDataLocationID[indexDataID])) return;
 		WriteSpawnFields(context, *dataStore, indexDataID, indexSelected);
+		ResetRowForReuse(*dataStore, indexDataID, indexSelected);
 		dataStore->SetActiveEntityCount(indexSelected + 1);
 	}
 
-	void SpawnCrowd(FFluxPrimeCrowdsSpawnerComponentContext context)
+	bool SpawnCrowd(FFluxPrimeCrowdsSpawnerComponentContext context)
 	{
 		int32 indexDataID = INDEX_NONE;
 		auto* dataStore = ResolveSpawnTarget(context, indexDataID);
-		if (!dataStore || !HasAuthority) return;
-		const float baseSpeed = context.identity->Speed;
-		const int16 health = context.identity->Health;
+		if (!dataStore || !HasAuthority) return false;
 		const int32 indexSelected = dataStore->GetActiveEntityCount();
+		if (indexSelected < 0 || indexSelected >= dataStore->GetElementCount(EntityDataLocationID[indexDataID])) return false;
+		const float offsetPercent = FMath::Clamp(RandomOffsetPercent, 0.0f, 1.0f);
+		const float baseSpeed = static_cast<float>(context.identity->Speed);
+		const int16 health = static_cast<int16>(FMath::Clamp(context.identity->Health, 1, static_cast<int32>(TNumericLimits<int16>::Max())));
 		WriteSpawnFields(context, *dataStore, indexDataID, indexSelected);
+		ResetRowForReuse(*dataStore, indexDataID, indexSelected);
 		reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore->GetRawBufferData(EntityDataHealthID[indexDataID]))[indexSelected].ValueInt16 = health;
-		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore->GetRawBufferData(EntityDataMaxSpeedID[indexDataID]))[indexSelected].ValueFloat = FMath::FRandRange(baseSpeed * (1.0f - RandomOffsetPercent), baseSpeed * (1.0f + RandomOffsetPercent));
-		reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore->GetRawBufferData(EntityDataTargetIdID[indexDataID]))[indexSelected].ValueInt16 = 0;
+		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore->GetRawBufferData(EntityDataMaxSpeedID[indexDataID]))[indexSelected].ValueFloat = FMath::FRandRange(baseSpeed * (1.0f - offsetPercent), baseSpeed * (1.0f + offsetPercent));
+		reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore->GetRawBufferData(EntityDataTargetIdID[indexDataID]))[indexSelected].ValueInt16 = INDEX_NONE;
 		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore->GetRawBufferData(EntityDataLastOptimizeTimeID[indexDataID]))[indexSelected].ValueFloat = 0.0f;
 		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore->GetRawBufferData(EntityDataLastMoveTargetTimeID[indexDataID]))[indexSelected].ValueFloat = 0.0f;
 		reinterpret_cast<FFluxPrimeWrapperUint8*>(dataStore->GetRawBufferData(EntityDataCountCorridorID[indexDataID]))[indexSelected].ValueUint8 = 0;
 		reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore->GetRawBufferData(EntityDataRequestNeedReplanID[indexDataID]))[indexSelected].ValueBool = true;
 		reinterpret_cast<FFluxPrimeWrapperUint8*>(dataStore->GetRawBufferData(EntityDataCountWaypointsID[indexDataID]))[indexSelected].ValueUint8 = 0;
 		dataStore->SetActiveEntityCount(indexSelected + 1);
+		return true;
 	}
 };

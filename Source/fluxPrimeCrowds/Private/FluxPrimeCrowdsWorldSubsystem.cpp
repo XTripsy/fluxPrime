@@ -9,7 +9,6 @@
 
 AFluxPrimeCrowdsController* UFluxPrimeCrowdsWorldSubsystem::GetCrowdsController() const
 {
-	if (!GetBaseController()) return nullptr;
 	return Cast<AFluxPrimeCrowdsController>(GetBaseController());
 }
 
@@ -22,7 +21,8 @@ void UFluxPrimeCrowdsWorldSubsystem::HandleWorldInitializedActors(const UWorld::
 
 void UFluxPrimeCrowdsWorldSubsystem::RequestAction(const FInstancedStruct& payload)
 {
-	if (!CrowdsController.IsValid())
+	AFluxPrimeCrowdsController* Controller = CrowdsController.IsValid() ? CrowdsController.Get() : GetCrowdsController();
+	if (!Controller)
 	{
 		const UWorld* World = GetWorld();
 		UE_LOG(LogFluxPrime, Warning, TEXT("Cannot dispatch action: crowds controller is not available in world %s"),
@@ -30,7 +30,7 @@ void UFluxPrimeCrowdsWorldSubsystem::RequestAction(const FInstancedStruct& paylo
 		return;
 	}
 	
-	UFluxPrimeCrowdsManager* manager = CrowdsController.Get()->GetCrowdsManager();
+	UFluxPrimeCrowdsManager* manager = Controller->GetCrowdsManager();
 	if (!manager) return;
 	
 	manager->RequestAction(payload);

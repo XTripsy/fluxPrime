@@ -2,7 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Niagara/FluxPrimeCrowdsProjectileTypes.h"
-#include "Systems/Ability/FluxPrimeCrowdsMeleAbility.h"
+#include "Systems/Ability/FluxPrimeCrowdsMeleeAbility.h"
 #include "Systems/Ability/FluxPrimeCrowdsProjectileAbility.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeDebugSeparationTest, "FluxPrime.Debug.NoSystemDebugProperties",
@@ -11,7 +11,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeDebugSeparationTest, "FluxPrime.Debug
 bool FFluxPrimeDebugSeparationTest::RunTest(const FString& Parameters)
 {
 	TestNull(TEXT("Melee ability no longer exposes a debug flag"),
-		FFluxPrimeCrowdsMeleAbility::StaticStruct()->FindPropertyByName(TEXT("IsDebug")));
+		FFluxPrimeCrowdsMeleeAbility::StaticStruct()->FindPropertyByName(TEXT("IsDebug")));
 	TestNull(TEXT("Projectile ability no longer exposes a debug flag"),
 		FFluxPrimeCrowdsProjectileAbility::StaticStruct()->FindPropertyByName(TEXT("IsDebug")));
 	TestNull(TEXT("Projectile shot no longer carries a debug flag"),

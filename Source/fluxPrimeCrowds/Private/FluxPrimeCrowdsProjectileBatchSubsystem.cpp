@@ -84,7 +84,8 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 		FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(Reason);
 		return false;
 	};
-	if (!IsValid(GetWorld())) return Reject(EFluxPrimeProjectileRejection::InvalidWorld);
+	if (!IsValid(GetWorld()) || GetWorld()->bIsTearingDown || IsEngineExitRequested()) return Reject(EFluxPrimeProjectileRejection::InvalidWorld);
+	if (Shot.Location.ContainsNaN() || Shot.Rotation.ContainsNaN() || !FMath::IsFinite(Shot.Damage) || !FMath::IsFinite(Shot.HeightOffset)) return Reject(EFluxPrimeProjectileRejection::InvalidWorld);
 	if (auto* Pause = GetWorld()->GetSubsystem<UFluxPrimePauseWorldSubsystem>()) Pause->DrainPendingWork();
 	if (GetWorld()->IsPaused()) return Reject(EFluxPrimeProjectileRejection::Paused);
 	if (!IsValid(Config.System)) return Reject(EFluxPrimeProjectileRejection::MissingSystem);
@@ -99,13 +100,16 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 	{
 		return Reject(EFluxPrimeProjectileRejection::ConfigurationConflict);
 	}
-	if (!EnsureBatchComponent(Config))
+	if (!EnsureBatchComponent(Config) || !IsValid(DamageHandler))
 	{
 		return Reject(EFluxPrimeProjectileRejection::ComponentUnavailable);
 	}
 
 	if (!DamageHandler->ReserveShot(NextShotId, Config.ReservationLifetimeSeconds, Config.MaxInFlightShots))
+	{
+		NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
 		return Reject(EFluxPrimeProjectileRejection::CapacityExceeded);
+	}
 
 	const FFluxPrimeProjectileSpawnRecord Record = MakeSpawnRecord(
 		Shot.Location, Shot.Rotation, Shot.Damage, Shot.HeightOffset, NextShotId);
@@ -146,6 +150,12 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
 	ActiveChannel = nullptr;
 }
 
+void UFluxPrimeCrowdsProjectileBatchSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Collection.InitializeDependency<UFluxPrimePauseWorldSubsystem>();
+	Super::Initialize(Collection);
+}
+
 void UFluxPrimeCrowdsProjectileBatchSubsystem::Deinitialize()
 {
 	ShutdownBatch();
@@ -154,9 +164,9 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::Deinitialize()
 
 bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxPrimeProjectileBatchConfig& Config)
 {
-	if (IsValid(BatchComponent))
+	if (IsValid(BatchComponent) && BatchComponent->IsRegistered()
+		&& (!IsValid(MuzzleComponent) || MuzzleComponent->IsRegistered()))
 	{
-		if (!BatchComponent->IsRegistered() || (IsValid(MuzzleComponent) && !MuzzleComponent->IsRegistered())) return false;
 		// Completed instances cannot consume another record. Never reset a running instance's live particles.
 		if (BatchComponent->IsComplete())
 		{
@@ -169,6 +179,12 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxP
 			MuzzleComponent->Activate(true);
 		}
 		return true;
+	}
+
+	// An unregistered or half-torn component cannot be reused; rebuild it from scratch.
+	if (IsValid(BatchComponent) || IsValid(MuzzleComponent))
+	{
+		ShutdownBatch();
 	}
 
 	UWorld* World = GetWorld();

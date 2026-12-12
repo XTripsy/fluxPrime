@@ -15,7 +15,7 @@
 #include "Generics/Systems/FluxPrimeHealthSystem.h"
 #include "Systems/FluxPrimeCrowdsCompactSystem.h"
 #include "Systems/FluxPrimeCrowdsAbilitySystem.h"
-#include "Systems/FluxPrimeCrwodsAnimationNotifySystem.h"
+#include "Systems/FluxPrimeCrowdsAnimationNotifySystem.h"
 #include "Systems/State/FluxPrimeCrowdsStateMachineSystem.h"
 #include "Systems/FluxPrimeCrowdsKillEventSystem.h"
 #include "Systems/FluxPrimeCrowdsTargetSystem.h"
@@ -282,11 +282,11 @@ public:
 				system.Initialized(tempContext);
 			}
 			
-			if (auto* pairSystem = fragment.GetPtr<FFluxPrimeCrwodsAnimationNotifySystem>())
+			if (auto* pairSystem = fragment.GetPtr<FFluxPrimeCrowdsAnimationNotifySystem>())
 			{
 				if (!CanRunInCurrentAuthority(pairSystem, context.hasAuthority)) continue;
 				
-				const int32 executorIndex = RegisterSystemFragment<FFluxPrimeCrwodsAnimationNotifySystem>(fragment);
+				const int32 executorIndex = RegisterSystemFragment<FFluxPrimeCrowdsAnimationNotifySystem>(fragment);
 				
 				FFluxPrimeAnimationNotifySystemsContext tempContext;
 				tempContext.world = context.world;
@@ -294,7 +294,7 @@ public:
 				tempContext.dataStores = context.dataStores;
 				
 				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
-				FFluxPrimeCrwodsAnimationNotifySystem& system = Executor.Data->GetMutable<FFluxPrimeCrwodsAnimationNotifySystem>();
+				FFluxPrimeCrowdsAnimationNotifySystem& system = Executor.Data->GetMutable<FFluxPrimeCrowdsAnimationNotifySystem>();
 				system.Initialized(tempContext);
 			}
 			
