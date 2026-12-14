@@ -180,6 +180,21 @@ inline int32 SelectHighestPriorityEntries(FFluxPrimeNavigationQueueEntry* entrie
 	return selected;
 }
 
+/** Lightweight diagnostic counters recorded by ConstrainLocationsToNavMesh. */
+struct FFluxPrimeNavigationConstrainStats
+{
+	uint64 ThresholdSkipCount = 0;
+	uint64 IdentityHitCount = 0;
+	uint64 FullProjectCount = 0;
+
+	void Reset()
+	{
+		ThresholdSkipCount = 0;
+		IdentityHitCount = 0;
+		FullProjectCount = 0;
+	}
+};
+
 USTRUCT(BlueprintType)
 struct FLUXPRIME_API FFluxPrimeNavigationSystem : public FFluxPrimeBaseNavigationSystem
 {
@@ -304,6 +319,7 @@ public:
 		EntityCorridorQueue.Init(FFluxPrimeNavigationQueueEntry(), dataTotalCount);
 		ConstrainPolyCache.Init(INVALID_NAVNODEREF, dataTotalCount);
 		ConstrainPositionCache.Init(FVector::ZeroVector, dataTotalCount);
+		ResetConstrainStats();
 	}
 
 	/**
@@ -435,6 +451,15 @@ public:
 		const int32 CacheIndex = ConstrainCacheOffsets[ArchetypeIndex] + RowIndex;
 		return ConstrainPositionCache.IsValidIndex(CacheIndex) ? ConstrainPositionCache[CacheIndex] : FVector::ZeroVector;
 	}
+
+	const FFluxPrimeNavigationConstrainStats& GetLastConstrainStats() const { return LastConstrainStats; }
+	const FFluxPrimeNavigationConstrainStats& GetTotalConstrainStats() const { return TotalConstrainStats; }
+
+	void ResetConstrainStats()
+	{
+		LastConstrainStats.Reset();
+		TotalConstrainStats.Reset();
+	}
 	
 	void SyncNewTarget(FFluxPrimeArchetypeDataStore& dataStore, int32 indexDataID, int32 indexData, bool newRequestNeedReplan)
 	{
@@ -456,73 +481,23 @@ public:
 	 */
 	void ConstrainLocationsToNavMesh(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
-		SyncCompactionConstrainCaches(dataStores);
-
-		if (!bConstrainToNavMesh || !IsValid(RecastNavMesh)) return;
-
-		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Navigation_Constrain);
-
-		const float ThresholdSquared = FMath::Square(FMath::Max(ConstrainMovementThreshold, 0.0f));
-
-		int32 indexDataID = 0;
-		int32 cacheOffset = 0;
-		for (auto& dataStore : dataStores)
+		if (!IsValid(RecastNavMesh))
 		{
-			FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataCurrentLocationID[indexDataID]));
-			FFluxPrimeWrapperInt16* entityDataSize = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataSizeID[indexDataID]));
-			indexDataID++;
-
-			const int32 entityCount = dataStore.GetTotalEntityCount();
-			const bool bCacheFits = ConstrainPolyCache.Num() >= cacheOffset + entityCount
-				&& ConstrainPositionCache.Num() >= cacheOffset + entityCount;
-			NavNodeRef* polyCache = bCacheFits ? ConstrainPolyCache.GetData() + cacheOffset : nullptr;
-			FVector* positionCache = bCacheFits ? ConstrainPositionCache.GetData() + cacheOffset : nullptr;
-			cacheOffset += entityCount;
-
-			if (!entityDataLocation || !entityDataSize) continue;
-
-			const int32 activeCount = dataStore.GetActiveEntityCount();
-			for (int32 i = 0; i < activeCount; ++i)
-			{
-				const FVector Extent = ComputeNavigationProjectionExtent(entityDataSize[i].ValueInt16, NavMeshProjectionSizeMultiplier);
-
-				if (polyCache)
-				{
-					const bool bWithinBudget = polyCache[i] != INVALID_NAVNODEREF
-						&& IsWithinConstrainThreshold(positionCache[i], entityDataLocation[i], ThresholdSquared);
-
-					// Only an agent that spent its drift budget pays for the poly check, and a
-					// passing check re-anchors the budget instead of leaving the gate shut.
-					if (bWithinBudget && IsProjectionIdentity(polyCache[i], entityDataLocation[i], Extent))
-					{
-						positionCache[i] = entityDataLocation[i];
-						continue;
-					}
-				}
-
-				TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Navigation_ConstrainProject);
-
-				FNavLocation ProjectedLocation;
-				if (!RecastNavMesh->ProjectPoint(entityDataLocation[i], ProjectedLocation, Extent, NavFilter)) continue;
-
-				entityDataLocation[i].X = ProjectedLocation.Location.X;
-				entityDataLocation[i].Y = ProjectedLocation.Location.Y;
-				if (polyCache)
-				{
-					polyCache[i] = ProjectedLocation.NodeRef;
-					positionCache[i] = entityDataLocation[i];
-				}
-			}
-
-			if (polyCache)
-			{
-				for (int32 i = activeCount; i < entityCount; ++i)
-				{
-					polyCache[i] = INVALID_NAVNODEREF;
-					positionCache[i] = FVector::ZeroVector;
-				}
-			}
+			LastConstrainStats.Reset();
+			SyncCompactionConstrainCaches(dataStores);
+			return;
 		}
+
+		ConstrainLocationsToNavMeshWithProbes(
+			dataStores,
+			[this](const NavNodeRef CachedPoly, const FVector& Point, const FVector& Extent)
+			{
+				return IsProjectionIdentity(CachedPoly, Point, Extent);
+			},
+			[this](const FVector& Point, FNavLocation& OutProjected, const FVector& Extent)
+			{
+				return RecastNavMesh->ProjectPoint(Point, OutProjected, Extent, NavFilter);
+			});
 	}
 
 	/** Copies one row into the payload the queue processors expect. */
@@ -736,6 +711,128 @@ public:
 	}
 
 protected:
+	/**
+	 * Executes the 3-stage navmesh constrain gate with injectable identity/projection probes.
+	 * Production calls inline the Detour/Recast probes with zero virtual overhead; test fixtures
+	 * can pass deterministic or Detour-backed probes without a full world.
+	 */
+	template <typename TIdentityProbe, typename TProjectProbe>
+	void ConstrainLocationsToNavMeshWithProbes(
+		TArray<FFluxPrimeArchetypeDataStore>& dataStores,
+		TIdentityProbe&& IdentityProbe,
+		TProjectProbe&& ProjectProbe)
+	{
+		LastConstrainStats.Reset();
+		SyncCompactionConstrainCaches(dataStores);
+
+		if (!bConstrainToNavMesh) return;
+
+		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Navigation_Constrain);
+
+		const float ThresholdSquared = FMath::Square(FMath::Max(ConstrainMovementThreshold, 0.0f));
+		uint64 ThresholdSkipCount = 0;
+		uint64 IdentityHitCount = 0;
+		uint64 FullProjectCount = 0;
+
+		int32 indexDataID = 0;
+		int32 cacheOffset = 0;
+		for (auto& dataStore : dataStores)
+		{
+			if (!EntityDataCurrentLocationID.IsValidIndex(indexDataID) ||
+				!EntityDataSizeID.IsValidIndex(indexDataID))
+			{
+				break;
+			}
+
+			FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataCurrentLocationID[indexDataID]));
+			FFluxPrimeWrapperInt16* entityDataSize = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataSizeID[indexDataID]));
+			indexDataID++;
+
+			const int32 entityCount = dataStore.GetTotalEntityCount();
+			const bool bCacheFits = ConstrainPolyCache.Num() >= cacheOffset + entityCount
+				&& ConstrainPositionCache.Num() >= cacheOffset + entityCount;
+			NavNodeRef* polyCache = bCacheFits ? ConstrainPolyCache.GetData() + cacheOffset : nullptr;
+			FVector* positionCache = bCacheFits ? ConstrainPositionCache.GetData() + cacheOffset : nullptr;
+			cacheOffset += entityCount;
+
+			if (!entityDataLocation || !entityDataSize) continue;
+
+			const int32 activeCount = dataStore.GetActiveEntityCount();
+			for (int32 i = 0; i < activeCount; ++i)
+			{
+				const bool bHasCachedPoly = polyCache && polyCache[i] != INVALID_NAVNODEREF;
+
+				// Stage 1: Within drift budget — skip both navmesh checks without refreshing
+				// positionCache so slow drift cannot accumulate across frames.
+				if (bHasCachedPoly && IsWithinConstrainThreshold(positionCache[i], entityDataLocation[i], ThresholdSquared))
+				{
+					++ThresholdSkipCount;
+					continue;
+				}
+
+				const FVector Extent = ComputeNavigationProjectionExtent(entityDataSize[i].ValueInt16, NavMeshProjectionSizeMultiplier);
+
+				// Stage 2: Budget spent — check cached poly via cheap closestPointOnPoly and
+				// re-anchor positionCache on hit to avoid a full navmesh projection.
+				if (bHasCachedPoly && IdentityProbe(polyCache[i], entityDataLocation[i], Extent))
+				{
+					positionCache[i] = entityDataLocation[i];
+					++IdentityHitCount;
+					continue;
+				}
+
+				// Stage 3: Cold cache or exited cached poly — run full ProjectPoint fallback.
+#if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
+				TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Navigation_ConstrainProject);
+#endif
+				++FullProjectCount;
+
+				FNavLocation ProjectedLocation;
+				if (!ProjectProbe(entityDataLocation[i], ProjectedLocation, Extent)) continue;
+
+				entityDataLocation[i].X = ProjectedLocation.Location.X;
+				entityDataLocation[i].Y = ProjectedLocation.Location.Y;
+				if (polyCache)
+				{
+					polyCache[i] = ProjectedLocation.NodeRef;
+					positionCache[i] = entityDataLocation[i];
+				}
+			}
+
+			if (polyCache)
+			{
+				for (int32 i = activeCount; i < entityCount; ++i)
+				{
+					polyCache[i] = INVALID_NAVNODEREF;
+					positionCache[i] = FVector::ZeroVector;
+				}
+			}
+		}
+
+		LastConstrainStats.ThresholdSkipCount = ThresholdSkipCount;
+		LastConstrainStats.IdentityHitCount = IdentityHitCount;
+		LastConstrainStats.FullProjectCount = FullProjectCount;
+		TotalConstrainStats.ThresholdSkipCount += ThresholdSkipCount;
+		TotalConstrainStats.IdentityHitCount += IdentityHitCount;
+		TotalConstrainStats.FullProjectCount += FullProjectCount;
+	}
+
+	/** Binds minimal location/size buffer IDs; exposed to derived/test fixtures. */
+	void ConfigureConstrainTestBuffers(const TArray<int16>& LocationBufferIDs, const TArray<int16>& SizeBufferIDs)
+	{
+		EntityDataCurrentLocationID = LocationBufferIDs;
+		EntityDataSizeID = SizeBufferIDs;
+	}
+
+	/** Configures constrain settings; exposed to derived/test fixtures. */
+	void ConfigureConstrainSettings(const bool bEnableConstrain, const float MovementThreshold,
+		const float ProjectionSizeMultiplier = 1.5f)
+	{
+		bConstrainToNavMesh = bEnableConstrain;
+		ConstrainMovementThreshold = MovementThreshold;
+		NavMeshProjectionSizeMultiplier = ProjectionSizeMultiplier;
+	}
+
 	/** Seeds one projection cache slot; exposed to derived/test fixtures. */
 	void SetCachedConstrainEntry(const int32 ArchetypeIndex, const int32 RowIndex,
 		const NavNodeRef Poly, const FVector& Position)
@@ -787,4 +884,6 @@ private:
 	TArray<int32> ConstrainCacheOffsets;
 	TArray<int32> ConstrainCacheCapacities;
 	TArray<uint32> ObservedCompactionGenerations;
+	FFluxPrimeNavigationConstrainStats LastConstrainStats;
+	FFluxPrimeNavigationConstrainStats TotalConstrainStats;
 };
