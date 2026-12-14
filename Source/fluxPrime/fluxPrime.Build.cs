@@ -42,6 +42,23 @@ public class fluxPrime : ModuleRules
 				"CoreOnline"
 			}
 			);
+
+		// Compile-gate high-frequency per-entity inner-loop CPU trace scopes off by default.
+		// Propagates to downstream modules (e.g. fluxPrimeCrowds) via public dependency on fluxPrime.
+		// Target.GlobalDefinitions may override with FLUXPRIME_VERBOSE_TRACE=1 for deep profiling.
+		bool bHasVerboseTraceOverride = false;
+		foreach (string Definition in Target.GlobalDefinitions)
+		{
+			if (Definition == "FLUXPRIME_VERBOSE_TRACE" || Definition.StartsWith("FLUXPRIME_VERBOSE_TRACE="))
+			{
+				bHasVerboseTraceOverride = true;
+				break;
+			}
+		}
+		if (!bHasVerboseTraceOverride)
+		{
+			PublicDefinitions.Add("FLUXPRIME_VERBOSE_TRACE=0");
+		}
 			
 		
 		PrivateDependencyModuleNames.AddRange(

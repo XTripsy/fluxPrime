@@ -85,7 +85,9 @@ public:
 
 	void ExecuteStateTransition(int8& currentState, int32 indexDataID, int32 indexEntity, FFluxPrimeArchetypeDataStore& dataStore)
 	{
+#if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_State_Transition_Systems);
+#endif
 		
 		for (auto& pair : Transition)
 		{

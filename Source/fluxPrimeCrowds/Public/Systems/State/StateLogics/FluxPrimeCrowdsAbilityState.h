@@ -4,6 +4,7 @@
 #include "fluxPrime.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseState.h"
 #include "Generics/Data/FluxPrimeMeshOrientationConfig.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UObject/ReflectedTypeAccessors.h"
 #include "FluxPrimeCrowdsAbilityState.generated.h"
 
@@ -12,10 +13,18 @@ struct FLUXPRIMECROWDS_API FAbilityStateDataTagConfig
 {
 	GENERATED_BODY()
 
+public:
 	FAbilityStateDataTagConfig()
 	{
 		EntityDataTargetLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
 		EntityDataRotationConfig.ExpectedStructType = TBaseStructure<FRotator>::Get();
+	}
+
+	bool IsValid() const
+	{
+		// Aim is opt-in: only the hold inputs are required for the state to run.
+		return EntityDataCurrentWaypointLocationConfig.EntityDataTag.IsValid()
+		   && EntityDataLocationConfig.EntityDataTag.IsValid();
 	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
@@ -31,31 +40,12 @@ struct FLUXPRIMECROWDS_API FAbilityStateDataTagConfig
 	/** Optional. See EntityDataTargetLocationConfig. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataRotationConfig;
-
-	bool IsValid() const
-	{
-		// Aim is opt-in: only the hold inputs are required for the state to run.
-		return EntityDataCurrentWaypointLocationConfig.EntityDataTag.IsValid() 
-		   && EntityDataLocationConfig.EntityDataTag.IsValid();
-	}
 };
 
 USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsAbilityState : public FFluxPrimeBaseState
 {
 	GENERATED_BODY()
-	
-public:
-	UPROPERTY(EditAnywhere)
-	FAbilityStateDataTagConfig DataTagConfig;
-
-	/** Degrees per second the entity turns toward its target while attacking. 0 disables. */
-	UPROPERTY(EditAnywhere, Category = "Ability", meta = (ClampMin = "0", Units = "DegreesPerSecond"))
-	float AimTurnRateDegreesPerSecond = 180.0f;
-
-	const FFluxPrimeMeshOrientationConfig* MeshOrientation = &FFluxPrimeMeshOrientationConfig::Default();
-
-	TArray<int16> EntityDataCurrentWaypointLocationID, EntityDataLocationID, EntityDataRotationID, EntityDataTargetLocationID;
 	
 public:
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const FFluxPrimeMeshOrientationConfig* meshOrientation)
@@ -89,7 +79,9 @@ public:
 			return;
 		}
 		
+#if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_State_Ability);
+#endif
 		
 		FVector* entityDataCurrentWaypointLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataCurrentWaypointLocationID[indexDataID]));
 		FVector* entityDataLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]));
@@ -98,7 +90,9 @@ public:
 
 		if (EntityDataRotationID[indexDataID] == INDEX_NONE || EntityDataTargetLocationID[indexDataID] == INDEX_NONE) return;
 
+#if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_State_Ability_Aiming);
+#endif
 		FRotator* entityDataRotation = reinterpret_cast<FRotator*>(dataStore.GetRawBufferData(EntityDataRotationID[indexDataID]));
 		FVector* entityDataTargetLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]));
 
@@ -111,4 +105,15 @@ public:
 		const float maxDelta = FMath::Max(AimTurnRateDegreesPerSecond, 0.0f) * deltaTime;
 		entityDataRotation[indexEntity].Yaw += FMath::Clamp(deltaYaw, -maxDelta, maxDelta);
 	}
+
+	UPROPERTY(EditAnywhere)
+	FAbilityStateDataTagConfig DataTagConfig;
+
+	/** Degrees per second the entity turns toward its target while attacking. 0 disables. */
+	UPROPERTY(EditAnywhere, Category = "Ability", meta = (ClampMin = "0", Units = "DegreesPerSecond"))
+	float AimTurnRateDegreesPerSecond = 180.0f;
+
+	const FFluxPrimeMeshOrientationConfig* MeshOrientation = &FFluxPrimeMeshOrientationConfig::Default();
+
+	TArray<int16> EntityDataCurrentWaypointLocationID, EntityDataLocationID, EntityDataRotationID, EntityDataTargetLocationID;
 };
