@@ -39,9 +39,10 @@ void AFluxPrimeBaseController::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// A non-replicated controller has no transport to bind, and calling a multicast RPC on it
-	// would warn. Managers keep working locally; DispatchPayload simply stays unbound.
-	if (!IsReplicated || !NetManager) return;
+	// A non-replicated controller or standalone session has no remote transport to bind, and
+	// calling a multicast RPC would warn or serialize unused snapshots. Managers keep working
+	// locally; DispatchPayload simply stays unbound.
+	if (!IsReplicated || !NetManager || GetNetMode() == NM_Standalone) return;
 
 	if (HasAuthority())
 	{

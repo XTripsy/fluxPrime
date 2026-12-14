@@ -1,5 +1,6 @@
 #include "Framework/Systems/FluxPrimeSnapshotSystem.h"
 
+#include "Engine/NetDriver.h"
 #include "Engine/World.h"
 
 void FFluxPrimeSnapshotSystem::Initialized(const FFluxPrimeSnapshotInitContext& Context)
@@ -85,7 +86,7 @@ bool FFluxPrimeSnapshotSystem::SyncStoreCompactionGenerations(
 void FFluxPrimeSnapshotSystem::ExecuteSystem(float DeltaTime,
 	TArray<FFluxPrimeArchetypeDataStore>& DataStores)
 {
-	if (!HasAuthority || !IsAllDataValid || !Outbound) return;
+	if (!HasAuthority || !IsAllDataValid || !Outbound || !Outbound->IsBound()) return;
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Snapshot_Systems);
 
@@ -105,6 +106,16 @@ void FFluxPrimeSnapshotSystem::ExecuteSystem(float DeltaTime,
 	bCompactionSyncTick = bPendingCompactionSync || bStoreCompacted;
 	bPendingCompactionSync = false;
 	bExplicitCompactionBumpPending = false;
+
+	if (World && World->GetNetMode() == NM_ListenServer)
+	{
+		const UNetDriver* NetDriver = World->GetNetDriver();
+		if (NetDriver && NetDriver->ClientConnections.IsEmpty())
+		{
+			bCompactionSyncTick = false;
+			return;
+		}
+	}
 
 	OnSnapshotTick(DataStores);
 

@@ -1,6 +1,10 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Engine/DemoNetConnection.h"
+#include "Engine/NetDriver.h"
+#include "FluxPrimeCrowdsController.h"
+#include "Managers/FluxPrimeCrowdsManager.h"
 #include "Systems/FluxPrimeCrowdsSnapshotSystem.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
@@ -26,7 +30,8 @@ namespace
 {
 struct FSnapshotValidationFixture
 {
-	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	UWorld* World = nullptr;
+	bool bOwnsWorld = true;
 	TArray<FFluxPrimeArchetypeDataStore> Stores;
 	FFluxPrimeCrowdsSnapshotSystem System;
 	FOnFluxPrimePayload Outbound;
@@ -44,16 +49,31 @@ struct FSnapshotValidationFixture
 		Store.AddBuffer(Tag, Type, Type->GetStructureSize(), 4);
 	}
 
-	explicit FSnapshotValidationFixture(const bool bHasAuthority = false)
+	explicit FSnapshotValidationFixture(const bool bHasAuthority = false, const bool bBindOutbound = true,
+		UWorld* ExternalWorld = nullptr, FOnFluxPrimePayload* ExternalOutbound = nullptr)
 	{
-		Outbound.BindLambda([this](const FInstancedStruct& Payload)
+		if (ExternalWorld)
 		{
-			if (const FFluxPrimeCrowdsSnapshotDataPayload* Data =
-				Payload.GetPtr<FFluxPrimeCrowdsSnapshotDataPayload>())
+			World = ExternalWorld;
+			bOwnsWorld = false;
+		}
+		else
+		{
+			World = UWorld::CreateWorld(EWorldType::Game, false);
+			bOwnsWorld = true;
+		}
+
+		if (bBindOutbound && !ExternalOutbound)
+		{
+			Outbound.BindLambda([this](const FInstancedStruct& Payload)
 			{
-				Sent.Add(*Data);
-			}
-		});
+				if (const FFluxPrimeCrowdsSnapshotDataPayload* Data =
+					Payload.GetPtr<FFluxPrimeCrowdsSnapshotDataPayload>())
+				{
+					Sent.Add(*Data);
+				}
+			});
+		}
 
 		Stores.SetNum(2);
 
@@ -102,7 +122,7 @@ struct FSnapshotValidationFixture
 
 		FFluxPrimeSnapshotSystemContext Context;
 		Context.world = World;
-		Context.onOutboundPayload = &Outbound;
+		Context.onOutboundPayload = ExternalOutbound ? ExternalOutbound : &Outbound;
 		Context.dataStores = &Stores;
 		Context.hasAuthority = bHasAuthority;
 		System.Initialized(Context);
@@ -120,7 +140,16 @@ struct FSnapshotValidationFixture
 
 	~FSnapshotValidationFixture()
 	{
-		World->DestroyWorld(false);
+		if (bOwnsWorld && World)
+		{
+			World->DestroyWorld(false);
+		}
+	}
+
+	FFluxPrimeWrapperInt32& CellId(int32 Type, int32 Row)
+	{
+		return reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[Type].GetRawBufferData(
+			Stores[Type].GetDataID(TAG_SnapshotValidationCell)))[Row];
 	}
 
 	FVector& Waypoint(int32 Type, int32 Row)
@@ -369,6 +398,205 @@ bool FFluxPrimeSnapshotSendTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(TEXT("Sequence is monotonic across ticks"),
 			Fixture.Sent.Last().Envelope.Sequence > FirstSequence);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSnapshotZeroClientSkipTest, "FluxPrime.High.SnapshotZeroClientSkip",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeSnapshotZeroClientSkipTest::RunTest(const FString& Parameters)
+{
+	FBoolProperty* IsReplicatedProp =
+		FindFProperty<FBoolProperty>(AFluxPrimeBaseController::StaticClass(), TEXT("IsReplicated"));
+	if (!TestNotNull(TEXT("BaseController IsReplicated property exists"), IsReplicatedProp)) return false;
+
+	UClass* IpNetDriverClass = StaticLoadClass(UNetDriver::StaticClass(), nullptr,
+		TEXT("/Script/OnlineSubsystemUtils.IpNetDriver"));
+	if (!TestNotNull(TEXT("IpNetDriver class loaded for listen-server simulation"), IpNetDriverClass)) return false;
+
+	// (a) Standalone replicated controller leaves OutboundPayload unbound and skips all snapshot work.
+	{
+		UWorld* StandaloneWorld = UWorld::CreateWorld(EWorldType::Game, false);
+		if (!TestNotNull(TEXT("Standalone world created"), StandaloneWorld)) return false;
+		TestEqual(TEXT("Standalone world reports NM_Standalone"), StandaloneWorld->GetNetMode(), NM_Standalone);
+
+		AFluxPrimeCrowdsController* Controller = StandaloneWorld->SpawnActorDeferred<AFluxPrimeCrowdsController>(
+			AFluxPrimeCrowdsController::StaticClass(), FTransform::Identity);
+		if (!TestNotNull(TEXT("Standalone crowds controller spawned"), Controller))
+		{
+			StandaloneWorld->DestroyWorld(false);
+			return false;
+		}
+		IsReplicatedProp->SetPropertyValue_InContainer(Controller, true);
+		Controller->FinishSpawning(FTransform::Identity);
+
+		AddExpectedError(TEXT("ManagerConfiguration is not set"), EAutomationExpectedErrorFlags::Contains, 1);
+		if (!Controller->HasActorBegunPlay())
+		{
+			Controller->DispatchBeginPlay();
+		}
+
+		UFluxPrimeCrowdsManager* Manager = Controller->GetCrowdsManager();
+		if (TestNotNull(TEXT("Standalone crowds manager exists"), Manager))
+		{
+			TestFalse(TEXT("Standalone replicated controller does not bind OutboundPayload"),
+				Manager->OutboundPayload.IsBound());
+
+			FSnapshotValidationFixture StandaloneFixture(true, false, StandaloneWorld, &Manager->OutboundPayload);
+			for (int32 Type = 0; Type < StandaloneFixture.Stores.Num(); ++Type)
+			{
+				for (int32 Row = 0; Row < 4; ++Row)
+				{
+					StandaloneFixture.Location(Type, Row) = FVector::ZeroVector;
+					StandaloneFixture.Target(Type, Row) = FVector::ZeroVector;
+					StandaloneFixture.CellId(Type, Row).ValueInt32 = -999;
+				}
+			}
+
+			StandaloneFixture.System.ExecuteSystem(0.2f, StandaloneFixture.Stores);
+			TestEqual(TEXT("Standalone unbound controller flushes zero payloads"),
+				StandaloneFixture.System.GetFlushedPayloadCount(), 0);
+			TestEqual(TEXT("Standalone unbound controller skips SpatialGrid rebuild"),
+				StandaloneFixture.CellId(0, 0).ValueInt32, -999);
+		}
+
+		StandaloneWorld->DestroyWorld(false);
+	}
+
+	// Verify listen-server replicated controller still binds OutboundPayload on authority.
+	{
+		UWorld* ListenControllerWorld = UWorld::CreateWorld(EWorldType::Game, false);
+		if (!TestNotNull(TEXT("Listen controller world created"), ListenControllerWorld)) return false;
+
+		UNetDriver* NetDriver = NewObject<UNetDriver>(GetTransientPackage(), IpNetDriverClass);
+		ListenControllerWorld->SetNetDriver(NetDriver);
+		TestEqual(TEXT("Listen controller world reports NM_ListenServer"),
+			ListenControllerWorld->GetNetMode(), NM_ListenServer);
+
+		AFluxPrimeCrowdsController* Controller = ListenControllerWorld->SpawnActorDeferred<AFluxPrimeCrowdsController>(
+			AFluxPrimeCrowdsController::StaticClass(), FTransform::Identity);
+		if (TestNotNull(TEXT("Listen-server crowds controller spawned"), Controller))
+		{
+			IsReplicatedProp->SetPropertyValue_InContainer(Controller, true);
+			Controller->FinishSpawning(FTransform::Identity);
+
+			AddExpectedError(TEXT("ManagerConfiguration is not set"), EAutomationExpectedErrorFlags::Contains, 1);
+			if (!Controller->HasActorBegunPlay())
+			{
+				Controller->DispatchBeginPlay();
+			}
+
+			UFluxPrimeCrowdsManager* Manager = Controller->GetCrowdsManager();
+			if (TestNotNull(TEXT("Listen-server crowds manager exists"), Manager))
+			{
+				TestTrue(TEXT("Listen-server replicated controller binds OutboundPayload"),
+					Manager->OutboundPayload.IsBound());
+			}
+		}
+
+		ListenControllerWorld->SetNetDriver(nullptr);
+		ListenControllerWorld->DestroyWorld(false);
+	}
+
+	// (c) & (d) Zero-client listen-server syncs CompactionGeneration without flushing or rebuilding the
+	// spatial grid, and delivers the updated generation when a late-joining client connects.
+	{
+		UWorld* ServerWorld = UWorld::CreateWorld(EWorldType::Game, false);
+		if (!TestNotNull(TEXT("Listen-server world created"), ServerWorld)) return false;
+
+		UNetDriver* NetDriver = NewObject<UNetDriver>(GetTransientPackage(), IpNetDriverClass);
+		ServerWorld->SetNetDriver(NetDriver);
+		TestEqual(TEXT("Server world reports NM_ListenServer"), ServerWorld->GetNetMode(), NM_ListenServer);
+		TestTrue(TEXT("Server starts with zero client connections"), NetDriver->ClientConnections.IsEmpty());
+
+		FSnapshotValidationFixture ServerFixture(true, true, ServerWorld);
+		for (int32 Type = 0; Type < ServerFixture.Stores.Num(); ++Type)
+		{
+			for (int32 Row = 0; Row < 4; ++Row)
+			{
+				ServerFixture.Location(Type, Row) = FVector::ZeroVector;
+				ServerFixture.Target(Type, Row) = FVector::ZeroVector;
+				ServerFixture.CellId(Type, Row).ValueInt32 = -999;
+			}
+		}
+
+		// Zero clients, no compaction: no payloads flushed, no SpatialGrid rebuild.
+		ServerFixture.System.ExecuteSystem(0.2f, ServerFixture.Stores);
+		TestEqual(TEXT("Zero-client listen-server flushes zero payloads"),
+			ServerFixture.System.GetFlushedPayloadCount(), 0);
+		TestEqual(TEXT("Zero-client listen-server emits zero outbound messages"), ServerFixture.Sent.Num(), 0);
+		TestEqual(TEXT("Zero-client listen-server keeps generation 0 without compaction"),
+			ServerFixture.System.GetCompactionGeneration(), 0);
+		TestEqual(TEXT("Zero-client listen-server skips SpatialGrid rebuild"),
+			ServerFixture.CellId(0, 0).ValueInt32, -999);
+
+		// Compaction via DataStore swap while zero clients are connected: generation advances without flushing.
+		ServerFixture.Stores[0].SwapManualBuffer(0, 3);
+		ServerFixture.Stores[0].SetActiveEntityCount(3);
+		ServerFixture.System.ExecuteSystem(0.2f, ServerFixture.Stores);
+		TestEqual(TEXT("Zero-client listen-server advances CompactionGeneration on store compaction"),
+			ServerFixture.System.GetCompactionGeneration(), 1);
+		TestEqual(TEXT("Zero-client compaction still flushes zero payloads"),
+			ServerFixture.System.GetFlushedPayloadCount(), 0);
+		TestEqual(TEXT("Zero-client compaction emits zero outbound messages"), ServerFixture.Sent.Num(), 0);
+		TestEqual(TEXT("Zero-client compaction still skips SpatialGrid rebuild"),
+			ServerFixture.CellId(0, 0).ValueInt32, -999);
+		TestFalse(TEXT("Zero-client compaction clears bCompactionSyncTick on early return"),
+			ServerFixture.System.IsCompactionSyncTick());
+
+		// Explicit NotifyCompaction paired with store swap does not double-bump generation.
+		ServerFixture.Stores[0].SwapManualBuffer(0, 2);
+		ServerFixture.Stores[0].SetActiveEntityCount(2);
+		ServerFixture.System.NotifyCompaction(0, 0, 2);
+		ServerFixture.System.ExecuteSystem(0.2f, ServerFixture.Stores);
+		TestEqual(TEXT("Explicit NotifyCompaction plus store swap bumps generation once"),
+			ServerFixture.System.GetCompactionGeneration(), 2);
+		TestEqual(TEXT("Zero-client explicit compaction still flushes zero payloads"),
+			ServerFixture.System.GetFlushedPayloadCount(), 0);
+
+		// Late-joining client connects: next tick flushes snapshots carrying the updated CompactionGeneration.
+		UDemoNetConnection* ClientConn = NewObject<UDemoNetConnection>(GetTransientPackage());
+		NetDriver->ClientConnections.Add(ClientConn);
+
+		ServerFixture.System.ExecuteSystem(0.2f, ServerFixture.Stores);
+		TestTrue(TEXT("Listen-server flushes payloads once a client connects"),
+			ServerFixture.System.GetFlushedPayloadCount() >= 1);
+		TestTrue(TEXT("Listen-server emits outbound payload once a client connects"),
+			!ServerFixture.Sent.IsEmpty());
+		TestNotEqual(TEXT("Listen-server runs SpatialGrid rebuild once a client connects"),
+			ServerFixture.CellId(0, 0).ValueInt32, -999);
+
+		if (!ServerFixture.Sent.IsEmpty())
+		{
+			TestEqual(TEXT("Late-join outbound envelope carries updated CompactionGeneration"),
+				ServerFixture.Sent.Last().Envelope.CompactionGeneration, 2);
+
+			FSnapshotValidationFixture ClientFixture(false);
+			ClientFixture.SampleTime(0, 0).ValueFloat = 5.0f;
+			ClientFixture.Interval(0, 0).ValueFloat = 0.033f;
+
+			bool bObservedGenerationChange = false;
+			for (const FFluxPrimeCrowdsSnapshotDataPayload& OutboundPayload : ServerFixture.Sent)
+			{
+				const bool bApplied = ClientFixture.System.ApplyPayload(
+					ClientFixture.Stores, FInstancedStruct::Make(OutboundPayload));
+				TestTrue(TEXT("Late-joining client applies flushed payload"), bApplied);
+				bObservedGenerationChange |= ClientFixture.System.DidCompactionGenerationChangeOnApply();
+			}
+
+			TestTrue(TEXT("Late-joining client detects CompactionGeneration change on apply"),
+				bObservedGenerationChange);
+			TestEqual(TEXT("Late-joining client records server CompactionGeneration"),
+				ClientFixture.System.GetLastAppliedCompactionGeneration(), 2);
+			TestEqual(TEXT("Late-joining client receives compacted active entity count"),
+				ClientFixture.Stores[0].GetActiveEntityCount(), 2);
+		}
+
+		NetDriver->ClientConnections.Reset();
+		ServerWorld->SetNetDriver(nullptr);
+		ServerWorld->DestroyWorld(false);
 	}
 
 	return true;
