@@ -5,10 +5,13 @@
 #include "Niagara/FluxPrimeCrowdsProjectileDamageHandler.h"
 #include "Niagara/FluxPrimeCrowdsProjectileTypes.h"
 #include "Systems/Ability/FluxPrimeCrowdsProjectileAbility.h"
+#include "Systems/FluxPrimeCrowdsAbilitySystem.h"
 #include "Tests/FluxPrimeCrowdsProjectileTestTarget.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
+#include "NativeGameplayTags.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
 #include "NiagaraDataChannel.h"
@@ -390,6 +393,374 @@ bool FFluxPrimeProjectileGraphDiagnosticsTest::RunTest(const FString& Parameters
 	TestEqual(TEXT("Muzzle bursts are independently observed"), After.Muzzles - Before.Muzzles, uint64(1));
 	FFluxPrimeCrowdsProjectileDiagnostics::RecordGraphCounts(0, 0, 0);
 	TestEqual(TEXT("Zero observations do not invent delivery"), FFluxPrimeCrowdsProjectileDiagnostics::GetGraphCounts().Consumed, After.Consumed);
+	return true;
+}
+
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ProjBatchTestLocation, "FluxPrime.Tests.ProjectileBatch.Location");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ProjBatchTestRotation, "FluxPrime.Tests.ProjectileBatch.Rotation");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ProjBatchTestRequest, "FluxPrime.Tests.ProjectileBatch.RequestAbility");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ProjBatchTestAlive, "FluxPrime.Tests.ProjectileBatch.Alive");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ProjBatchTestAbility, "FluxPrime.Tests.ProjectileBatch.Ability");
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectilePreWarmTest, "FluxPrime.Medium.ProjectileBatch.PreWarm",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectilePreWarmTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = FindProjectileBatchEditorWorld();
+	if (!TestNotNull(TEXT("Editor world available"), World)) return false;
+
+	UNiagaraSystem* BatchSystem = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
+
+	UNiagaraSystem* MuzzleSystem = LoadObject<UNiagaraSystem>(nullptr,
+		TEXT("/Game/ART/VFX/RangedCannon/Niagara/NS_Cannonball_Muzzle.NS_Cannonball_Muzzle"));
+	if (!TestNotNull(TEXT("Muzzle Niagara system available"), MuzzleSystem)) return false;
+
+	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("World projectile batch subsystem available"), Subsystem)) return false;
+
+	Subsystem->ShutdownBatch();
+	const int32 BatchComponentsBefore = CountProjectileBatchComponents(World, BatchSystem);
+	const int32 MuzzleComponentsBefore = CountProjectileBatchComponents(World, MuzzleSystem);
+	const auto DiagBefore = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+
+	// Invalid configs must fail pre-warm cleanly with 0 components and 0 diagnostics.
+	FFluxPrimeProjectileBatchConfig InvalidConfig;
+	TestFalse(TEXT("Missing system fails PreWarm"), Subsystem->PreWarm(InvalidConfig));
+	InvalidConfig.System = BatchSystem;
+	TestFalse(TEXT("Missing channel fails PreWarm"), Subsystem->PreWarm(InvalidConfig));
+	InvalidConfig.SpawnChannel = NewObject<UNiagaraDataChannelAsset>();
+	TestFalse(TEXT("Empty channel fails PreWarm"), Subsystem->PreWarm(InvalidConfig));
+	InvalidConfig.SpawnChannel = MakeProjectileTestChannel(false, true);
+	TestFalse(TEXT("Islands channel fails PreWarm"), Subsystem->PreWarm(InvalidConfig));
+	InvalidConfig.SpawnChannel = MakeProjectileTestChannel(true, false);
+	TestFalse(TEXT("Wrong schema fails PreWarm"), Subsystem->PreWarm(InvalidConfig));
+	TestNull(TEXT("Invalid PreWarm leaves no batch component"), Subsystem->GetBatchComponent());
+	TestNull(TEXT("Invalid PreWarm leaves no muzzle component"), Subsystem->GetMuzzleComponent());
+
+	// Valid config pre-warms both batch and muzzle persistent RF_Transient components with 0 writes.
+	FFluxPrimeProjectileBatchConfig ValidConfig;
+	ValidConfig.System = BatchSystem;
+	ValidConfig.MuzzleSystem = MuzzleSystem;
+	ValidConfig.SpawnChannel = MakeProjectileTestChannel();
+
+	TestTrue(TEXT("Valid config PreWarm succeeds"), Subsystem->PreWarm(ValidConfig));
+	TestEqual(TEXT("PreWarm creates exactly one batch component"),
+		CountProjectileBatchComponents(World, BatchSystem) - BatchComponentsBefore, 1);
+	TestEqual(TEXT("PreWarm creates exactly one muzzle component"),
+		CountProjectileBatchComponents(World, MuzzleSystem) - MuzzleComponentsBefore, 1);
+
+	UNiagaraComponent* PreWarmedBatch = Subsystem->GetBatchComponent();
+	UNiagaraComponent* PreWarmedMuzzle = Subsystem->GetMuzzleComponent();
+	if (TestNotNull(TEXT("Pre-warmed batch component exists"), PreWarmedBatch))
+	{
+		TestTrue(TEXT("Batch component is RF_Transient"), PreWarmedBatch->HasAnyFlags(RF_Transient));
+		TestTrue(TEXT("Batch component is registered"), PreWarmedBatch->IsRegistered());
+		TestTrue(TEXT("Batch component remains anchored at origin"),
+			PreWarmedBatch->GetComponentLocation().Equals(FVector::ZeroVector, 0.001));
+	}
+	if (TestNotNull(TEXT("Pre-warmed muzzle component exists"), PreWarmedMuzzle))
+	{
+		TestTrue(TEXT("Muzzle component is RF_Transient"), PreWarmedMuzzle->HasAnyFlags(RF_Transient));
+		TestTrue(TEXT("Muzzle component is registered"), PreWarmedMuzzle->IsRegistered());
+	}
+
+	// Pre-warm must write 0 NDC records and not increment submission diagnostics.
+	const auto DiagAfterPreWarm = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	TestEqual(TEXT("PreWarm records 0 submissions"), DiagAfterPreWarm.Submitted - DiagBefore.Submitted, uint64(0));
+	TestEqual(TEXT("PreWarm records 0 writes"), DiagAfterPreWarm.Writes - DiagBefore.Writes, uint64(0));
+	TestEqual(TEXT("PreWarm publishes 0 records"), DiagAfterPreWarm.Published - DiagBefore.Published, uint64(0));
+	TestEqual(TEXT("PreWarm leaves 0 elements in NDC"),
+		UNiagaraDataChannelLibrary::GetDataChannelElementCount(World, ValidConfig.SpawnChannel, FNiagaraDataChannelSearchParameters(), false), 0);
+
+	// Idempotent repeat PreWarm reuses components; conflicting config is rejected without destroying them.
+	TestTrue(TEXT("Repeated PreWarm is idempotent"), Subsystem->PreWarm(ValidConfig));
+	TestEqual(TEXT("Repeated PreWarm reuses batch component"), Subsystem->GetBatchComponent(), PreWarmedBatch);
+	TestEqual(TEXT("Repeated PreWarm reuses muzzle component"), Subsystem->GetMuzzleComponent(), PreWarmedMuzzle);
+
+	FFluxPrimeProjectileBatchConfig ConflictConfig = ValidConfig;
+	ConflictConfig.SpawnChannel = MakeProjectileTestChannel();
+	TestFalse(TEXT("Conflicting channel fails PreWarm"), Subsystem->PreWarm(ConflictConfig));
+	TestEqual(TEXT("Conflict preserves pre-warmed batch component"), Subsystem->GetBatchComponent(), PreWarmedBatch);
+
+	// Subsequent shot reuses the pre-warmed component without recreating it.
+	FFluxPrimeProjectileShot Shot;
+	Shot.Location = FVector(100.0, 200.0, 300.0);
+	Shot.Rotation = FRotator(0.0, 45.0, 0.0);
+	Shot.Damage = 15.0f;
+	Shot.HeightOffset = 75.0f;
+	TestTrue(TEXT("First shot after PreWarm succeeds"), Subsystem->SubmitShot(ValidConfig, Shot));
+	TestEqual(TEXT("First shot reuses pre-warmed batch component"), Subsystem->GetBatchComponent(), PreWarmedBatch);
+	TestEqual(TEXT("First shot reuses pre-warmed muzzle component"), Subsystem->GetMuzzleComponent(), PreWarmedMuzzle);
+
+	// Shutdown cleans up both components.
+	Subsystem->ShutdownBatch();
+	TestEqual(TEXT("Shutdown destroys batch component"),
+		CountProjectileBatchComponents(World, BatchSystem) - BatchComponentsBefore, 0);
+	TestEqual(TEXT("Shutdown destroys muzzle component"),
+		CountProjectileBatchComponents(World, MuzzleSystem) - MuzzleComponentsBefore, 0);
+
+	// Ability initialization pre-warms only when bUseBatchedProjectiles is enabled.
+	FFluxPrimeCrowdsProjectileAbilitySystemsContext Context;
+	Context.world = World;
+	FFluxPrimeCrowdsProjectileAbility DisabledAbility;
+	DisabledAbility.bUseBatchedProjectiles = false;
+	DisabledAbility.BatchedProjectileSystem = BatchSystem;
+	DisabledAbility.ProjectileSpawnChannel = MakeProjectileTestChannel();
+	DisabledAbility.InitializedProjectileAbilitySystems(Context);
+	TestNull(TEXT("Disabled batched ability skips PreWarm"), Subsystem->GetBatchComponent());
+
+	FFluxPrimeCrowdsProjectileAbility EnabledAbility;
+	EnabledAbility.bUseBatchedProjectiles = true;
+	EnabledAbility.BatchedProjectileSystem = BatchSystem;
+	EnabledAbility.MuzzleFlashSystem = MuzzleSystem;
+	EnabledAbility.ProjectileSpawnChannel = MakeProjectileTestChannel();
+	EnabledAbility.InitializedProjectileAbilitySystems(Context);
+	TestNotNull(TEXT("Enabled batched ability pre-warms batch component on init"), Subsystem->GetBatchComponent());
+	TestNotNull(TEXT("Enabled batched ability pre-warms muzzle component on init"), Subsystem->GetMuzzleComponent());
+
+	Subsystem->ShutdownBatch();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileFrameBatchAndRollbackTest, "FluxPrime.Medium.ProjectileBatch.FrameBatchAndRollback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileFrameBatchAndRollbackTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = FindProjectileBatchEditorWorld();
+	if (!TestNotNull(TEXT("Editor world available"), World)) return false;
+
+	UNiagaraSystem* BatchSystem = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
+
+	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("World projectile batch subsystem available"), Subsystem)) return false;
+
+	Subsystem->ShutdownBatch();
+
+	FFluxPrimeProjectileBatchConfig Config;
+	Config.System = BatchSystem;
+	Config.SpawnChannel = MakeProjectileTestChannel();
+	Config.MaxInFlightShots = 64;
+	Config.ReservationLifetimeSeconds = 60.0f;
+
+	// 1. Empty batch performs 0 NDC writes.
+	const auto BeforeEmpty = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	Subsystem->BeginFrameBatch();
+	TestTrue(TEXT("Frame batch reports active"), Subsystem->IsFrameBatchActive());
+	TestTrue(TEXT("Empty frame batch flushes cleanly"), Subsystem->FlushPendingShots());
+	TestFalse(TEXT("Frame batch reports inactive after flush"), Subsystem->IsFrameBatchActive());
+	const auto AfterEmpty = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	TestEqual(TEXT("Empty batch performs 0 writes"), AfterEmpty.Writes - BeforeEmpty.Writes, uint64(0));
+	TestEqual(TEXT("Empty batch publishes 0 records"), AfterEmpty.Published - BeforeEmpty.Published, uint64(0));
+
+	// 2. Single-record batch flushes in 1 NDC write and preserves exact payload.
+	const auto BeforeSingle = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	Subsystem->BeginFrameBatch();
+	FFluxPrimeProjectileShot SingleShot;
+	SingleShot.Location = FVector(500.0, 600.0, 100.0);
+	SingleShot.Rotation = FRotator(10.0, 90.0, 30.0);
+	SingleShot.Damage = 33.0f;
+	SingleShot.HeightOffset = 75.0f;
+	TestTrue(TEXT("Single batched shot accepted"), Subsystem->SubmitShot(Config, SingleShot));
+	TestEqual(TEXT("Single shot buffered before flush"), Subsystem->GetPendingShotCount(), 1);
+	TestEqual(TEXT("No NDC write occurs before flush"),
+		FFluxPrimeCrowdsProjectileDiagnostics::Get().Writes - BeforeSingle.Writes, uint64(0));
+	TestTrue(TEXT("Single-record batch flushes cleanly"), Subsystem->FlushPendingShots());
+	TestEqual(TEXT("Pending buffer empty after single flush"), Subsystem->GetPendingShotCount(), 0);
+	const auto AfterSingle = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	TestEqual(TEXT("Single-record batch executes 1 NDC write"), AfterSingle.Writes - BeforeSingle.Writes, uint64(1));
+	TestEqual(TEXT("Single-record batch publishes 1 record"), AfterSingle.Published - BeforeSingle.Published, uint64(1));
+	TestEqual(TEXT("Single-record batch records 1 accepted shot"), AfterSingle.Accepted - BeforeSingle.Accepted, uint64(1));
+
+	// 3. Multi-record batch (25 shots) flushes in exactly 1 NDC write call with intact payload values.
+	Subsystem->ShutdownBatch();
+	Config.SpawnChannel = MakeProjectileTestChannel();
+	const auto BeforeMulti = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	constexpr int32 MultiCount = 25;
+	Subsystem->BeginFrameBatch();
+	for (int32 Index = 0; Index < MultiCount; ++Index)
+	{
+		FFluxPrimeProjectileShot Shot;
+		Shot.Location = FVector(100.0 + Index * 20.0, 200.0, 50.0);
+		Shot.Rotation = FRotator(15.0, Index * 5.0, 45.0);
+		Shot.Damage = 10.0f + Index;
+		Shot.HeightOffset = 75.0f;
+		TestTrue(TEXT("Multi-batch shot queued"), Subsystem->SubmitShot(Config, Shot));
+	}
+	TestEqual(TEXT("All 25 shots buffered before flush"), Subsystem->GetPendingShotCount(), MultiCount);
+	TestEqual(TEXT("Zero NDC writes before multi-batch flush"),
+		FFluxPrimeCrowdsProjectileDiagnostics::Get().Writes - BeforeMulti.Writes, uint64(0));
+	TestTrue(TEXT("Multi-record batch flushes cleanly"), Subsystem->FlushPendingShots());
+	TestEqual(TEXT("Pending buffer empty after multi flush"), Subsystem->GetPendingShotCount(), 0);
+
+	const auto AfterMulti = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	TestEqual(TEXT("25 batched shots perform exactly 1 NDC write call"), AfterMulti.Writes - BeforeMulti.Writes, uint64(1));
+	TestEqual(TEXT("25 batched shots publish 25 records"), AfterMulti.Published - BeforeMulti.Published, uint64(MultiCount));
+	TestEqual(TEXT("25 batched shots record 25 accepted"), AfterMulti.Accepted - BeforeMulti.Accepted, uint64(MultiCount));
+
+	UNiagaraDataChannelHandler* ChannelHandler = UNiagaraDataChannelLibrary::GetNiagaraDataChannel(World, Config.SpawnChannel);
+	if (TestNotNull(TEXT("Global channel handler exists for multi-batch"), ChannelHandler))
+	{
+		FNiagaraDataChannelDataPtr Data = ChannelHandler->FindData(FNiagaraDataChannelSearchParameters(), ENiagaraResourceAccess::ReadOnly);
+		if (TestTrue(TEXT("Global channel data exists for multi-batch"), Data.IsValid()))
+		{
+			Data->ConsumePublishRequests(ChannelHandler, TG_PostUpdateWork);
+			FNiagaraDataBufferRef Buffer = Data->GetCPUData(false);
+			if (TestTrue(TEXT("CPU buffer exists for multi-batch"), Buffer != nullptr))
+			{
+				TestEqual(TEXT("CPU buffer received all 25 records"), Buffer->GetNumInstances(), uint32(MultiCount));
+				const FNiagaraDataSetCompiledData& Layout = Config.SpawnChannel->Get()->GetLayoutInfo()->GetDataSetCompiledData();
+				const auto* Position = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetPositionDef(), TEXT("Position")});
+				const auto* Direction = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetVec3Def(), TEXT("Direction")});
+				const auto* Damage = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("Damage")});
+				const auto* ShotId = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetIntDef(), TEXT("ShotId")});
+				const auto* Orientation = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetQuatDef(), TEXT("Orientation")});
+				if (TestTrue(TEXT("Compiled CPU schema matches for multi-batch"), Position && Direction && Damage && ShotId && Orientation))
+				{
+					const int32 BaseShotId = *Buffer->GetInstancePtrInt32(ShotId->GetInt32ComponentStart(), 0);
+					for (uint32 Index = 0; Index < Buffer->GetNumInstances(); ++Index)
+					{
+						TestEqual(TEXT("Batched Position X"), *Buffer->GetInstancePtrFloat(Position->GetFloatComponentStart(), Index), 100.0f + Index * 20.0f);
+						TestEqual(TEXT("Batched Position Z with offset"), *Buffer->GetInstancePtrFloat(Position->GetFloatComponentStart() + 2, Index), 125.0f);
+						const FRotator ExpectedRot(15.0, Index * 5.0, 45.0);
+						const FVector ExpectedDir = ExpectedRot.Vector();
+						TestTrue(TEXT("Batched Direction X"), FMath::IsNearlyEqual(*Buffer->GetInstancePtrFloat(Direction->GetFloatComponentStart(), Index), float(ExpectedDir.X), 0.0001f));
+						const uint32 Q = Orientation->GetFloatComponentStart();
+						const FQuat ActualQuat(*Buffer->GetInstancePtrFloat(Q, Index), *Buffer->GetInstancePtrFloat(Q + 1, Index),
+							*Buffer->GetInstancePtrFloat(Q + 2, Index), *Buffer->GetInstancePtrFloat(Q + 3, Index));
+						TestTrue(TEXT("Batched Orientation"), ActualQuat.Equals(ExpectedRot.Quaternion(), 0.0001));
+						TestEqual(TEXT("Batched Damage"), *Buffer->GetInstancePtrFloat(Damage->GetFloatComponentStart(), Index), 10.0f + Index);
+						TestEqual(TEXT("Batched sequential ShotId"), *Buffer->GetInstancePtrInt32(ShotId->GetInt32ComponentStart(), Index), BaseShotId + int32(Index));
+					}
+				}
+			}
+		}
+	}
+
+	// 4. Write-failure rollback cancels ALL reserved ShotIds so full capacity is immediately reclaimed.
+	Subsystem->ShutdownBatch();
+	Config.SpawnChannel = MakeProjectileTestChannel();
+	Config.MaxInFlightShots = 4;
+
+	const auto BeforeFail = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	Subsystem->BeginFrameBatch();
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		FFluxPrimeProjectileShot Shot;
+		Shot.Location = FVector(10.0 * Index, 0.0, 0.0);
+		Shot.Damage = 5.0f;
+		TestTrue(TEXT("Shot reserved up to MaxInFlightShots"), Subsystem->SubmitShot(Config, Shot));
+	}
+	// 5th shot must hit CapacityExceeded, proving all 4 slots are currently reserved in DamageHandler.
+	TestFalse(TEXT("5th shot exceeds MaxInFlightShots=4"), Subsystem->SubmitShot(Config, {}));
+	TestEqual(TEXT("Capacity limit rejection recorded"), Subsystem->GetLastRejection(), EFluxPrimeProjectileRejection::CapacityExceeded);
+
+	Subsystem->SetForceNextWriteFailureForTests(true);
+	TestFalse(TEXT("Forced write failure returns false on FlushPendingShots"), Subsystem->FlushPendingShots());
+	TestEqual(TEXT("Write failure sets WriterUnavailable"), Subsystem->GetLastRejection(), EFluxPrimeProjectileRejection::WriterUnavailable);
+	TestEqual(TEXT("Write failure clears PendingRecords"), Subsystem->GetPendingShotCount(), 0);
+
+	const auto AfterFail = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	const uint8 WriterUnavailableIdx = static_cast<uint8>(EFluxPrimeProjectileRejection::WriterUnavailable);
+	TestEqual(TEXT("Failed batch attempted 1 NDC write"), AfterFail.Writes - BeforeFail.Writes, uint64(1));
+	TestEqual(TEXT("Failed batch published 0 records"), AfterFail.Published - BeforeFail.Published, uint64(0));
+	TestEqual(TEXT("Failed batch accepted 0 shots"), AfterFail.Accepted - BeforeFail.Accepted, uint64(0));
+	TestEqual(TEXT("Failed batch recorded WriterUnavailable for all 4 shots"),
+		AfterFail.Rejections[WriterUnavailableIdx] - BeforeFail.Rejections[WriterUnavailableIdx], uint64(4));
+
+	// Immediately reserving 4 fresh shots with MaxInFlightShots=4 succeeds only if all 4 failed ShotIds were cancelled.
+	const auto BeforeRecovery = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	Subsystem->BeginFrameBatch();
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		FFluxPrimeProjectileShot Shot;
+		Shot.Location = FVector(100.0 * Index, 0.0, 0.0);
+		Shot.Damage = 8.0f;
+		TestTrue(TEXT("Rolled-back capacity allows fresh reservation"), Subsystem->SubmitShot(Config, Shot));
+	}
+	TestTrue(TEXT("Recovery batch flushes cleanly"), Subsystem->FlushPendingShots());
+	const auto AfterRecovery = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	TestEqual(TEXT("Recovery batch executes 1 NDC write"), AfterRecovery.Writes - BeforeRecovery.Writes, uint64(1));
+	TestEqual(TEXT("Recovery batch publishes all 4 shots"), AfterRecovery.Published - BeforeRecovery.Published, uint64(4));
+
+	// 5. End-to-end FFluxPrimeCrowdsAbilitySystem::ExecuteSystem flushes multiple entity shots in 1 NDC write.
+	Subsystem->ShutdownBatch();
+	UNiagaraDataChannelAsset* AbilityChannel = MakeProjectileTestChannel();
+
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	Stores.SetNum(1);
+	FFluxPrimeArchetypeDataStore& Store = Stores[0];
+	constexpr int32 EntityCount = 5;
+	Store.SetTotalEntityCount(EntityCount);
+	Store.SetActiveEntityCount(EntityCount);
+	Store.AddBuffer(TAG_ProjBatchTestLocation, TBaseStructure<FVector>::Get(), sizeof(FVector), EntityCount);
+	Store.AddBuffer(TAG_ProjBatchTestRotation, TBaseStructure<FRotator>::Get(), sizeof(FRotator), EntityCount);
+	Store.AddBuffer(TAG_ProjBatchTestRequest, FFluxPrimeWrapperBool::StaticStruct(), sizeof(FFluxPrimeWrapperBool), EntityCount);
+	Store.AddBuffer(TAG_ProjBatchTestAlive, FFluxPrimeWrapperBool::StaticStruct(), sizeof(FFluxPrimeWrapperBool), EntityCount);
+
+	auto* Locations = reinterpret_cast<FVector*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestLocation)));
+	auto* Rotations = reinterpret_cast<FRotator*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestRotation)));
+	auto* Requests = reinterpret_cast<FFluxPrimeWrapperBool*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestRequest)));
+	auto* Alive = reinterpret_cast<FFluxPrimeWrapperBool*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestAlive)));
+	for (int32 Index = 0; Index < EntityCount; ++Index)
+	{
+		Locations[Index] = FVector(Index * 50.0, 10.0, 20.0);
+		Rotations[Index] = FRotator(0.0, Index * 15.0, 0.0);
+		Requests[Index].ValueBool = true;
+		Alive[Index].ValueBool = true;
+	}
+
+	FFluxPrimeCrowdsProjectileAbility ProjectileAbility;
+	ProjectileAbility.Identity = TAG_ProjBatchTestAbility;
+	ProjectileAbility.bUseBatchedProjectiles = true;
+	ProjectileAbility.BatchedProjectileSystem = BatchSystem;
+	ProjectileAbility.ProjectileSpawnChannel = AbilityChannel;
+
+	struct FTestProjectileAbilitySystem : public FFluxPrimeCrowdsAbilitySystem
+	{
+		void AddAbilityFragment(FInstancedStruct&& Fragment)
+		{
+			AbilityFragments.Add(MoveTemp(Fragment));
+		}
+	};
+
+	FTestProjectileAbilitySystem AbilitySystem;
+	AbilitySystem.DataTagConfig.EntityDataLocationConfig.EntityDataTag = TAG_ProjBatchTestLocation;
+	AbilitySystem.DataTagConfig.EntityDataLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+	AbilitySystem.DataTagConfig.EntityDataRotationConfig.EntityDataTag = TAG_ProjBatchTestRotation;
+	AbilitySystem.DataTagConfig.EntityDataRotationConfig.ExpectedStructType = TBaseStructure<FRotator>::Get();
+	AbilitySystem.DataTagConfig.EntityDataRequestAbilityConfig.EntityDataTag = TAG_ProjBatchTestRequest;
+	AbilitySystem.DataTagConfig.EntityDataRequestAbilityConfig.ExpectedStructType = FFluxPrimeWrapperBool::StaticStruct();
+	AbilitySystem.DataTagConfig.EntityDataConditionAliveConfig.EntityDataTag = TAG_ProjBatchTestAlive;
+	AbilitySystem.DataTagConfig.EntityDataConditionAliveConfig.ExpectedStructType = FFluxPrimeWrapperBool::StaticStruct();
+	AbilitySystem.AddAbilityFragment(FInstancedStruct::Make(ProjectileAbility));
+
+	TArray<FGameplayTag> CatalogIdentities = { TAG_ProjBatchTestAbility };
+	FFluxPrimeCrowdsAbilitySystemsContext AbilityContext;
+	AbilityContext.world = World;
+	AbilityContext.catalogAbilityFragmentIdentity = &CatalogIdentities;
+	AbilityContext.dataStores = &Stores;
+	AbilityContext.damageMapping = { 25.0f };
+
+	AbilitySystem.Initialized(AbilityContext);
+	TestNotNull(TEXT("AbilitySystem::Initialized pre-warmed projectile batch component"), Subsystem->GetBatchComponent());
+
+	const auto BeforeAbilityTick = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	AbilitySystem.ExecuteSystem(0.016f, Stores);
+	const auto AfterAbilityTick = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	TestFalse(TEXT("AbilitySystem leaves frame batch closed"), Subsystem->IsFrameBatchActive());
+	TestEqual(TEXT("AbilitySystem leaves 0 pending shots"), Subsystem->GetPendingShotCount(), 0);
+	TestEqual(TEXT("AbilitySystem flushes all 5 entity shots in 1 NDC write"),
+		AfterAbilityTick.Writes - BeforeAbilityTick.Writes, uint64(1));
+	TestEqual(TEXT("AbilitySystem publishes all 5 entity shots"),
+		AfterAbilityTick.Published - BeforeAbilityTick.Published, uint64(EntityCount));
+	TestEqual(TEXT("AbilitySystem accepts all 5 entity shots"),
+		AfterAbilityTick.Accepted - BeforeAbilityTick.Accepted, uint64(EntityCount));
+
+	Subsystem->ShutdownBatch();
 	return true;
 }
 #endif

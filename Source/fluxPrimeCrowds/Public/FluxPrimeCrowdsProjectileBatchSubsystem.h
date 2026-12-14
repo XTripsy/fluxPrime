@@ -10,6 +10,7 @@
 
 class UFluxPrimeCrowdsProjectileDamageHandler;
 class UNiagaraComponent;
+struct FFluxPrimeProjectileNDCWriter;
 
 /**
  * Owns one persistent Niagara component for every projectile in the world.
@@ -29,7 +30,19 @@ public:
 	static FFluxPrimeProjectileSpawnRecord MakeSpawnRecord(const FVector& Location, const FRotator& Rotation,
 		float Damage, float HeightOffset, int32 ShotId);
 
-	/** Returns true only after publishing. On false, the caller must use the legacy path for this shot. */
+	/**
+	 * Pre-creates, registers, and activates the persistent projectile (and optional muzzle) Niagara
+	 * components without publishing any spawn records, eliminating the first-shot compilation hitch.
+	 */
+	bool PreWarm(const FFluxPrimeProjectileBatchConfig& Config);
+
+	/** Begins a per-frame batch scope so accepted shots buffer and flush in one NDC write call. */
+	void BeginFrameBatch();
+
+	/** Flushes all buffered shots from the active frame batch in one NDC write call, rolling back on failure. */
+	bool FlushPendingShots();
+
+	/** Returns true only after accepting the shot (publishing immediately outside a frame batch, or queueing inside one). */
 	bool SubmitShot(const FFluxPrimeProjectileBatchConfig& Config, const FFluxPrimeProjectileShot& Shot);
 
 	EFluxPrimeProjectileRejection GetLastRejection() const { return LastRejection; }
@@ -37,13 +50,21 @@ public:
 	void ShutdownBatch();
 
 	UNiagaraComponent* GetBatchComponent() const { return BatchComponent; }
+	UNiagaraComponent* GetMuzzleComponent() const { return MuzzleComponent; }
+	int32 GetPendingShotCount() const { return PendingRecords.Num(); }
+	bool IsFrameBatchActive() const { return FrameBatchDepth > 0; }
+
+#if WITH_DEV_AUTOMATION_TESTS
+	void SetForceNextWriteFailureForTests(bool bShouldFail) { bForceNextWriteFailureForTests = bShouldFail; }
+#endif
 
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
 private:
-	bool EnsureBatchComponent(const FFluxPrimeProjectileBatchConfig& Config);
-	bool PublishSpawnRecord(const FFluxPrimeProjectileBatchConfig& Config, const FFluxPrimeProjectileSpawnRecord& Record);
+	bool EnsureBatchComponent(const FFluxPrimeProjectileBatchConfig& Config, EFluxPrimeProjectileRejection& OutRejection);
+	bool PublishSpawnRecords(const UNiagaraDataChannelAsset* Channel, TConstArrayView<FFluxPrimeProjectileSpawnRecord> Records);
+	void CancelPendingShots(EFluxPrimeProjectileRejection Reason);
 
 	UPROPERTY()
 	TObjectPtr<UNiagaraComponent> BatchComponent = nullptr;
@@ -57,6 +78,14 @@ private:
 	UPROPERTY()
 	TObjectPtr<UNiagaraDataChannelAsset> ActiveChannel = nullptr;
 
+	TSharedPtr<FFluxPrimeProjectileNDCWriter> BatchWriter;
+	TArray<FFluxPrimeProjectileSpawnRecord> PendingRecords;
 	EFluxPrimeProjectileRejection LastRejection = EFluxPrimeProjectileRejection::None;
 	int32 NextShotId = 0;
+	int32 FrameBatchDepth = 0;
+	bool bActiveChannelSchemaValid = false;
+	bool bShuttingDown = false;
+#if WITH_DEV_AUTOMATION_TESTS
+	bool bForceNextWriteFailureForTests = false;
+#endif
 };

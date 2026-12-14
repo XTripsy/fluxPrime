@@ -23,15 +23,29 @@ USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsProjectileAbility : public FFluxPrimeBaseAbility
 {
 	GENERATED_BODY()
-	
-private:
-	UPROPERTY()
-	TObjectPtr<UWorld> World;
-	
-	UPROPERTY(EditAnywhere, Category = "Projectile", meta = (Units = "cm"))
-	float TraceHeightOffset = 75.0f;
-	
+
 public:
+	void InitializedProjectileAbilitySystems(FFluxPrimeCrowdsProjectileAbilitySystemsContext context)
+	{
+		check(context.world);
+
+		World = context.world;
+
+		if (bUseBatchedProjectiles && IsValid(World))
+		{
+			if (UFluxPrimeCrowdsProjectileBatchSubsystem* Batch = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>())
+			{
+				Batch->PreWarm(BuildBatchConfig());
+			}
+		}
+	}
+
+	virtual void Execute(FVector location, FRotator rotation, float damage) override
+	{
+		if (UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return;
+		if (!TrySubmitBatchedShot(location, rotation, damage)) UE_LOG(LogFluxPrime, Verbose, TEXT("PROJECTILE ABILITY :: FAIL TRY BATCHED SHOT"));
+	}
+
 	/** Persistent system that renders every projectile at once. Required when bUseBatchedProjectiles is on. */
 	UPROPERTY(EditAnywhere, Category = "Projectile|Batched")
 	TObjectPtr<UNiagaraSystem> BatchedProjectileSystem = nullptr;
@@ -57,22 +71,19 @@ public:
 	/** Set above the asset's maximum lifetime plus callback latency. */
 	UPROPERTY(EditAnywhere, Category = "Projectile|Batched", meta = (ClampMin = "0.1"))
 	float ReservationLifetimeSeconds = 60.0f;
-	
-public:
-	void InitializedProjectileAbilitySystems(FFluxPrimeCrowdsProjectileAbilitySystemsContext context)
-	{
-		check(context.world);
-		
-		World = context.world;
-	}
-	
-	virtual void Execute(FVector location, FRotator rotation, float damage) override
-	{
-		if (UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return;
-		if (!TrySubmitBatchedShot(location, rotation, damage)) UE_LOG(LogFluxPrime, Verbose, TEXT("PROJECTILE ABILITY :: FAIL TRY BATCHED SHOT"));
-	}
 
 private:
+	FFluxPrimeProjectileBatchConfig BuildBatchConfig() const
+	{
+		FFluxPrimeProjectileBatchConfig Config;
+		Config.System = BatchedProjectileSystem;
+		Config.MuzzleSystem = MuzzleFlashSystem;
+		Config.SpawnChannel = ProjectileSpawnChannel;
+		Config.MaxInFlightShots = MaxInFlightShots;
+		Config.ReservationLifetimeSeconds = ReservationLifetimeSeconds;
+		return Config;
+	}
+
 	/**
 	 * Publishes the shot into the shared system. Returns false when batching is off, unconfigured, or the batch
 	 * rejects the shot, so the caller can keep diagnostics without spawning a per-shot effect.
@@ -93,20 +104,13 @@ private:
 			return false;
 		}
 
-		FFluxPrimeProjectileBatchConfig Config;
-		Config.System = BatchedProjectileSystem;
-		Config.MuzzleSystem = MuzzleFlashSystem;
-		Config.SpawnChannel = ProjectileSpawnChannel;
-		Config.MaxInFlightShots = MaxInFlightShots;
-		Config.ReservationLifetimeSeconds = ReservationLifetimeSeconds;
-
 		FFluxPrimeProjectileShot Shot;
 		Shot.Location = location;
 		Shot.Rotation = rotation;
 		Shot.Damage = damage;
 		Shot.HeightOffset = TraceHeightOffset;
 
-		if (!Batch->SubmitShot(Config, Shot))
+		if (!Batch->SubmitShot(BuildBatchConfig(), Shot))
 		{
 			// Terminal rejection must not bypass pause/admission.
 			return Batch->GetLastRejection() == EFluxPrimeProjectileRejection::Paused
@@ -115,4 +119,10 @@ private:
 
 		return true;
 	}
+
+	UPROPERTY()
+	TObjectPtr<UWorld> World;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile", meta = (Units = "cm"))
+	float TraceHeightOffset = 75.0f;
 };

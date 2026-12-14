@@ -13,6 +13,15 @@
 
 TRACE_DECLARE_INT_COUNTER(FluxProjectileBatchComponents, TEXT("FluxPrime/Projectile/LivePersistentComponents"));
 
+struct FFluxPrimeProjectileNDCWriter : public FNDCWriterBase
+{
+	NDCVarWriter(FNiagaraPosition, Position);
+	NDCVarWriter(FVector, Direction);
+	NDCVarWriter(double, Damage);
+	NDCVarWriter(int32, ShotId);
+	NDCVarWriter(FQuat, Orientation);
+};
+
 namespace FluxPrimeProjectileBatchLocal
 {
 	static const FName PositionVarName(TEXT("Position"));
@@ -73,6 +82,99 @@ FFluxPrimeProjectileSpawnRecord UFluxPrimeCrowdsProjectileBatchSubsystem::MakeSp
 	return Record;
 }
 
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::PreWarm(const FFluxPrimeProjectileBatchConfig& Config)
+{
+	check(IsInGameThread());
+	UWorld* World = GetWorld();
+	if (bShuttingDown || !IsValid(World) || World->bIsTearingDown || IsEngineExitRequested())
+	{
+		return false;
+	}
+	if (!IsValid(Config.System) || !IsValid(Config.SpawnChannel) || !IsValid(Config.SpawnChannel->Get()))
+	{
+		return false;
+	}
+	if (!Config.SpawnChannel->Get()->IsA<UNiagaraDataChannel_Global>())
+	{
+		return false;
+	}
+
+	UNiagaraSystem* SeparateMuzzle = Config.MuzzleSystem != Config.System ? Config.MuzzleSystem.Get() : nullptr;
+	if (IsValid(BatchComponent) && (BatchComponent->GetAsset() != Config.System || ActiveChannel != Config.SpawnChannel
+		|| (IsValid(MuzzleComponent) ? MuzzleComponent->GetAsset() : nullptr) != SeparateMuzzle))
+	{
+		return false;
+	}
+
+	EFluxPrimeProjectileRejection Rejection = EFluxPrimeProjectileRejection::None;
+	return EnsureBatchComponent(Config, Rejection) && IsValid(DamageHandler);
+}
+
+void UFluxPrimeCrowdsProjectileBatchSubsystem::BeginFrameBatch()
+{
+	check(IsInGameThread());
+	if (FrameBatchDepth == 0)
+	{
+		if (UWorld* World = GetWorld(); IsValid(World) && !World->bIsTearingDown && !IsEngineExitRequested())
+		{
+			if (auto* Pause = World->GetSubsystem<UFluxPrimePauseWorldSubsystem>())
+			{
+				Pause->DrainPendingWork();
+			}
+		}
+	}
+	++FrameBatchDepth;
+}
+
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::FlushPendingShots()
+{
+	check(IsInGameThread());
+	if (FrameBatchDepth > 0)
+	{
+		--FrameBatchDepth;
+	}
+	if (FrameBatchDepth > 0)
+	{
+		return true;
+	}
+	if (PendingRecords.IsEmpty())
+	{
+		return true;
+	}
+
+	UWorld* World = GetWorld();
+	if (bShuttingDown || !IsValid(World) || World->bIsTearingDown || IsEngineExitRequested())
+	{
+		CancelPendingShots(EFluxPrimeProjectileRejection::InvalidWorld);
+		return false;
+	}
+	if (World->IsPaused())
+	{
+		CancelPendingShots(EFluxPrimeProjectileRejection::Paused);
+		return false;
+	}
+	if (!IsValid(ActiveChannel) || !IsValid(DamageHandler))
+	{
+		CancelPendingShots(EFluxPrimeProjectileRejection::WriterUnavailable);
+		return false;
+	}
+
+	if (!PublishSpawnRecords(ActiveChannel, PendingRecords))
+	{
+		CancelPendingShots(EFluxPrimeProjectileRejection::WriterUnavailable);
+		return false;
+	}
+
+	LastRejection = EFluxPrimeProjectileRejection::None;
+	for (int32 Index = 0; Index < PendingRecords.Num(); ++Index)
+	{
+		FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(EFluxPrimeProjectileRejection::None);
+	}
+	DamageHandler->Initialize(World);
+	PendingRecords.Reset();
+	return true;
+}
+
 bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjectileBatchConfig& Config,
 	const FFluxPrimeProjectileShot& Shot)
 {
@@ -84,15 +186,18 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 		FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(Reason);
 		return false;
 	};
-	if (!IsValid(GetWorld()) || GetWorld()->bIsTearingDown || IsEngineExitRequested()) return Reject(EFluxPrimeProjectileRejection::InvalidWorld);
+	UWorld* World = GetWorld();
+	if (bShuttingDown || !IsValid(World) || World->bIsTearingDown || IsEngineExitRequested()) return Reject(EFluxPrimeProjectileRejection::InvalidWorld);
 	if (Shot.Location.ContainsNaN() || Shot.Rotation.ContainsNaN() || !FMath::IsFinite(Shot.Damage) || !FMath::IsFinite(Shot.HeightOffset)) return Reject(EFluxPrimeProjectileRejection::InvalidWorld);
-	if (auto* Pause = GetWorld()->GetSubsystem<UFluxPrimePauseWorldSubsystem>()) Pause->DrainPendingWork();
-	if (GetWorld()->IsPaused()) return Reject(EFluxPrimeProjectileRejection::Paused);
+	if (FrameBatchDepth == 0)
+	{
+		if (auto* Pause = World->GetSubsystem<UFluxPrimePauseWorldSubsystem>()) Pause->DrainPendingWork();
+	}
+	if (World->IsPaused()) return Reject(EFluxPrimeProjectileRejection::Paused);
 	if (!IsValid(Config.System)) return Reject(EFluxPrimeProjectileRejection::MissingSystem);
 	if (!IsValid(Config.SpawnChannel)) return Reject(EFluxPrimeProjectileRejection::MissingChannel);
 	if (!IsValid(Config.SpawnChannel->Get())) return Reject(EFluxPrimeProjectileRejection::InvalidChannel);
 	if (!Config.SpawnChannel->Get()->IsA<UNiagaraDataChannel_Global>()) return Reject(EFluxPrimeProjectileRejection::NonGlobalChannel);
-	if (!FluxPrimeProjectileBatchLocal::HasSpawnSchema(Config.SpawnChannel)) return Reject(EFluxPrimeProjectileRejection::InvalidSchema);
 
 	UNiagaraSystem* SeparateMuzzle = Config.MuzzleSystem != Config.System ? Config.MuzzleSystem.Get() : nullptr;
 	if (IsValid(BatchComponent) && (BatchComponent->GetAsset() != Config.System || ActiveChannel != Config.SpawnChannel
@@ -100,27 +205,40 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 	{
 		return Reject(EFluxPrimeProjectileRejection::ConfigurationConflict);
 	}
-	if (!EnsureBatchComponent(Config) || !IsValid(DamageHandler))
+
+	EFluxPrimeProjectileRejection EnsureRejection = EFluxPrimeProjectileRejection::None;
+	if (!EnsureBatchComponent(Config, EnsureRejection) || !IsValid(DamageHandler))
 	{
-		return Reject(EFluxPrimeProjectileRejection::ComponentUnavailable);
+		return Reject(EnsureRejection != EFluxPrimeProjectileRejection::None
+			? EnsureRejection
+			: EFluxPrimeProjectileRejection::ComponentUnavailable);
 	}
 
-	if (!DamageHandler->ReserveShot(NextShotId, Config.ReservationLifetimeSeconds, Config.MaxInFlightShots))
+	const int32 ReservedShotId = NextShotId;
+	if (!DamageHandler->ReserveShot(ReservedShotId, Config.ReservationLifetimeSeconds, Config.MaxInFlightShots))
 	{
 		NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
 		return Reject(EFluxPrimeProjectileRejection::CapacityExceeded);
 	}
 
 	const FFluxPrimeProjectileSpawnRecord Record = MakeSpawnRecord(
-		Shot.Location, Shot.Rotation, Shot.Damage, Shot.HeightOffset, NextShotId);
-	if (!PublishSpawnRecord(Config, Record))
+		Shot.Location, Shot.Rotation, Shot.Damage, Shot.HeightOffset, ReservedShotId);
+
+	if (FrameBatchDepth > 0)
 	{
-		DamageHandler->CancelShot(NextShotId);
+		PendingRecords.Add(Record);
+		NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
+		return true;
+	}
+
+	if (!PublishSpawnRecords(Config.SpawnChannel, MakeArrayView(&Record, 1)))
+	{
+		DamageHandler->CancelShot(ReservedShotId);
 		return Reject(EFluxPrimeProjectileRejection::WriterUnavailable);
 	}
 	LastRejection = EFluxPrimeProjectileRejection::None;
 	FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(LastRejection);
-	DamageHandler->Initialize(GetWorld());
+	DamageHandler->Initialize(World);
 	NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
 	return true;
 }
@@ -128,6 +246,16 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
 {
 	check(IsInGameThread());
+	if (IsValid(DamageHandler))
+	{
+		for (const FFluxPrimeProjectileSpawnRecord& Record : PendingRecords)
+		{
+			DamageHandler->CancelShot(Record.ShotId);
+		}
+	}
+	PendingRecords.Reset();
+	FrameBatchDepth = 0;
+
 	if (auto* Pause = GetWorld() ? GetWorld()->GetSubsystem<UFluxPrimePauseWorldSubsystem>() : nullptr)
 	{
 		Pause->UnregisterNiagaraComponent(BatchComponent);
@@ -148,6 +276,8 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
 	if (DamageHandler) DamageHandler->Shutdown();
 	DamageHandler = nullptr;
 	ActiveChannel = nullptr;
+	bActiveChannelSchemaValid = false;
+	BatchWriter.Reset();
 }
 
 void UFluxPrimeCrowdsProjectileBatchSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -158,12 +288,26 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::Initialize(FSubsystemCollectionBa
 
 void UFluxPrimeCrowdsProjectileBatchSubsystem::Deinitialize()
 {
+	bShuttingDown = true;
 	ShutdownBatch();
 	Super::Deinitialize();
 }
 
-bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxPrimeProjectileBatchConfig& Config)
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxPrimeProjectileBatchConfig& Config,
+	EFluxPrimeProjectileRejection& OutRejection)
 {
+	OutRejection = EFluxPrimeProjectileRejection::None;
+
+	if (ActiveChannel != Config.SpawnChannel || !bActiveChannelSchemaValid)
+	{
+		if (!FluxPrimeProjectileBatchLocal::HasSpawnSchema(Config.SpawnChannel))
+		{
+			OutRejection = EFluxPrimeProjectileRejection::InvalidSchema;
+			return false;
+		}
+		bActiveChannelSchemaValid = true;
+	}
+
 	if (IsValid(BatchComponent) && BatchComponent->IsRegistered()
 		&& (!IsValid(MuzzleComponent) || MuzzleComponent->IsRegistered()))
 	{
@@ -184,7 +328,10 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxP
 	// An unregistered or half-torn component cannot be reused; rebuild it from scratch.
 	if (IsValid(BatchComponent) || IsValid(MuzzleComponent))
 	{
+		const int32 PreservedBatchDepth = FrameBatchDepth;
 		ShutdownBatch();
+		FrameBatchDepth = PreservedBatchDepth;
+		bActiveChannelSchemaValid = true;
 	}
 
 	UWorld* World = GetWorld();
@@ -197,10 +344,12 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxP
 	if (!BatchComponent->IsRegistered())
 	{
 		ShutdownBatch();
+		OutRejection = EFluxPrimeProjectileRejection::ComponentUnavailable;
 		return false;
 	}
 
 	ActiveChannel = Config.SpawnChannel;
+	bActiveChannelSchemaValid = true;
 	DamageHandler = NewObject<UFluxPrimeCrowdsProjectileDamageHandler>(this);
 	DamageHandler->Initialize(World);
 	BatchComponent->SetVariableObject(FluxPrimeProjectileBatchLocal::CallbackParameterName, DamageHandler);
@@ -217,6 +366,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxP
 		if (!MuzzleComponent->IsRegistered())
 		{
 			ShutdownBatch();
+			OutRejection = EFluxPrimeProjectileRejection::ComponentUnavailable;
 			return false;
 		}
 		if (auto* Pause = World->GetSubsystem<UFluxPrimePauseWorldSubsystem>()) Pause->RegisterNiagaraComponent(MuzzleComponent);
@@ -225,25 +375,66 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxP
 	return true;
 }
 
-bool UFluxPrimeCrowdsProjectileBatchSubsystem::PublishSpawnRecord(const FFluxPrimeProjectileBatchConfig& Config,
-	const FFluxPrimeProjectileSpawnRecord& Record)
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::PublishSpawnRecords(const UNiagaraDataChannelAsset* Channel,
+	TConstArrayView<FFluxPrimeProjectileSpawnRecord> Records)
 {
+	if (Records.IsEmpty())
+	{
+		return true;
+	}
+
 	TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Projectile_NDCWrite);
 	FFluxPrimeCrowdsProjectileDiagnostics::RecordWrite(false);
-	FNiagaraDataChannelSearchParameters SearchParameters;
-	SearchParameters.Location = Record.Position;
-	UNiagaraDataChannelWriter* Writer = UNiagaraDataChannelLibrary::WriteToNiagaraDataChannel(
-		GetWorld(), Config.SpawnChannel, SearchParameters, 1, false, true, false, TEXT("FluxPrimeProjectileBatch"));
-	if (Writer == nullptr)
+
+#if WITH_DEV_AUTOMATION_TESTS
+	if (bForceNextWriteFailureForTests)
+	{
+		bForceNextWriteFailureForTests = false;
+		return false;
+	}
+#endif
+
+	if (!IsValid(Channel) || !IsValid(Channel->Get()))
 	{
 		return false;
 	}
 
-	Writer->WritePosition(FluxPrimeProjectileBatchLocal::PositionVarName, 0, Record.Position);
-	Writer->WriteVector(FluxPrimeProjectileBatchLocal::DirectionVarName, 0, Record.Direction);
-	Writer->WriteFloat(FluxPrimeProjectileBatchLocal::DamageVarName, 0, Record.Damage);
-	Writer->WriteInt(FluxPrimeProjectileBatchLocal::ShotIdVarName, 0, Record.ShotId);
-	Writer->WriteQuat(FluxPrimeProjectileBatchLocal::OrientationVarName, 0, Record.Orientation);
-	FFluxPrimeCrowdsProjectileDiagnostics::RecordWrite(true);
+	if (!BatchWriter.IsValid())
+	{
+		BatchWriter = MakeShared<FFluxPrimeProjectileNDCWriter>();
+		BatchWriter->DebugSource = TEXT("FluxPrimeProjectileBatch");
+	}
+
+	FNDCScopedWriter<FFluxPrimeProjectileNDCWriter> ScopedWriter(*BatchWriter);
+	const FNiagaraDataChannelSearchParameters SearchParameters(Records[0].Position);
+	if (!ScopedWriter->BeginWrite(GetWorld(), Channel->Get(), SearchParameters, Records.Num(), false, true, false))
+	{
+		return false;
+	}
+
+	for (int32 Index = 0; Index < Records.Num(); ++Index)
+	{
+		const FFluxPrimeProjectileSpawnRecord& Record = Records[Index];
+		ScopedWriter->WritePosition(Index, Record.Position);
+		ScopedWriter->WriteDirection(Index, Record.Direction);
+		ScopedWriter->WriteDamage(Index, static_cast<double>(Record.Damage));
+		ScopedWriter->WriteShotId(Index, Record.ShotId);
+		ScopedWriter->WriteOrientation(Index, Record.Orientation);
+		FFluxPrimeCrowdsProjectileDiagnostics::RecordWrite(true);
+	}
 	return true;
+}
+
+void UFluxPrimeCrowdsProjectileBatchSubsystem::CancelPendingShots(EFluxPrimeProjectileRejection Reason)
+{
+	LastRejection = Reason;
+	for (const FFluxPrimeProjectileSpawnRecord& Record : PendingRecords)
+	{
+		if (IsValid(DamageHandler))
+		{
+			DamageHandler->CancelShot(Record.ShotId);
+		}
+		FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(Reason);
+	}
+	PendingRecords.Reset();
 }
