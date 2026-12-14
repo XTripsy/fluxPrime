@@ -39,31 +39,29 @@ UNiagaraComponent* UFluxPrimeCrowdsVFXSubsystem::FindListener(const UNiagaraData
 	return nullptr;
 }
 
-bool UFluxPrimeCrowdsVFXSubsystem::Publish(UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel,
-	FName PositionVariable, const FVector& Position)
+UNiagaraComponent* UFluxPrimeCrowdsVFXSubsystem::EnsureListener(UNiagaraSystem* System,
+	UNiagaraDataChannelAsset* Channel, FName PositionVariable)
 {
 	check(IsInGameThread());
 	UWorld* World = GetWorld();
 	if (bShuttingDown || !IsValid(World) || World->bIsTearingDown || World->GetNetMode() == NM_DedicatedServer
-		|| UFluxPrimePauseWorldSubsystem::IsWorldPaused(World) || Position.ContainsNaN()
-		|| !IsConfigurationValid(System, Channel, PositionVariable)) return false;
+		|| !IsConfigurationValid(System, Channel, PositionVariable))
+	{
+		return nullptr;
+	}
 
 	FFluxPrimeCrowdsVFXListener* Entry = Listeners.FindByPredicate(
 		[Channel](const auto& Listener) { return Listener.Channel == Channel; });
 	if (Entry && IsValid(Entry->Component)
-		&& (Entry->Component->GetAsset() != System || Entry->PositionVariable != PositionVariable)) return false;
-
-	if (!Entry)
+		&& (Entry->Component->GetAsset() != System || Entry->PositionVariable != PositionVariable))
 	{
-		Entry = &Listeners.AddDefaulted_GetRef();
-		Entry->Channel = Channel;
+		return nullptr;
 	}
-	UNiagaraComponent* Component = Entry->Component;
+
+	UNiagaraComponent* Component = Entry ? Entry->Component.Get() : nullptr;
 	if (!IsValid(Component))
 	{
 		Component = NewObject<UNiagaraComponent>(World, NAME_None, RF_Transient);
-		Entry->Component = Component;
-		Entry->PositionVariable = PositionVariable;
 		Component->SetAsset(System);
 		Component->SetAutoDestroy(false);
 		Component->SetAutoActivate(false);
@@ -72,25 +70,54 @@ bool UFluxPrimeCrowdsVFXSubsystem::Publish(UNiagaraSystem* System, UNiagaraDataC
 		if (!Component->IsRegistered())
 		{
 			Component->DestroyComponent();
-			Entry->Component = nullptr;
-			return false;
+			if (Entry) Entry->Component = nullptr;
+			return nullptr;
 		}
+		if (!Entry)
+		{
+			Entry = &Listeners.AddDefaulted_GetRef();
+			Entry->Channel = Channel;
+		}
+		Entry->Component = Component;
+		Entry->PositionVariable = PositionVariable;
+		if (auto* Pause = World->GetSubsystem<UFluxPrimePauseWorldSubsystem>()) Pause->RegisterNiagaraComponent(Component);
 		Component->Activate(true);
 	}
 	else
 	{
-		if (!Component->IsRegistered()) return false;
+		if (!Component->IsRegistered()) return nullptr;
+		if (auto* Pause = World->GetSubsystem<UFluxPrimePauseWorldSubsystem>()) Pause->RegisterNiagaraComponent(Component);
 		// Do not reset live particles when subsequent notifies arrive.
 		if (Component->IsComplete()) Component->Activate(true);
 	}
-	if (auto* Pause = World->GetSubsystem<UFluxPrimePauseWorldSubsystem>()) Pause->RegisterNiagaraComponent(Component);
-	if (Component->IsPaused()) return false;
+	return Component;
+}
+
+bool UFluxPrimeCrowdsVFXSubsystem::PreWarmListener(UNiagaraSystem* System,
+	UNiagaraDataChannelAsset* Channel, FName PositionVariable)
+{
+	return EnsureListener(System, Channel, PositionVariable) != nullptr;
+}
+
+bool UFluxPrimeCrowdsVFXSubsystem::Publish(UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel,
+	FName PositionVariable, const FVector& Position)
+{
+	check(IsInGameThread());
+	UWorld* World = GetWorld();
+	if (!IsValid(World) || UFluxPrimePauseWorldSubsystem::IsWorldPaused(World) || Position.ContainsNaN())
+	{
+		return false;
+	}
+
+	UNiagaraComponent* Component = EnsureListener(System, Channel, PositionVariable);
+	if (!IsValid(Component) || Component->IsPaused()) return false;
 
 	UNiagaraDataChannelWriter* Writer = UNiagaraDataChannelLibrary::WriteToNiagaraDataChannel(
 		World, Channel, FNiagaraDataChannelSearchParameters(Position), 1,
 		false, true, true, TEXT("FluxPrime.NotifySpawnVFX"));
 	if (!Writer) return false;
 	Writer->WritePosition(PositionVariable, 0, Position);
+	++PublishCount;
 	return true;
 }
 

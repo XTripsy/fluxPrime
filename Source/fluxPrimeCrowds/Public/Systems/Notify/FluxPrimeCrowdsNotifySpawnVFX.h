@@ -50,35 +50,6 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifySpawnVFX : public FFluxPrimeNot
 	GENERATED_BODY()
 	
 public:
-	UPROPERTY(EditAnywhere)
-	FNotifySpawnVfxDataTagConfig DataTagConfig;
-	
-	/** Persistent NDC listener, not a per-notify burst system. Must read DataChannel. */
-	UPROPERTY(EditAnywhere, Category = "VFX")
-	TObjectPtr<UNiagaraSystem> VFXSystem = nullptr;
-
-	/** Global channel with a Position-typed variable. Owned listener is shared across notifies. */
-	UPROPERTY(EditAnywhere, Category = "VFX")
-	TObjectPtr<UNiagaraDataChannelAsset> DataChannel = nullptr;
-
-	UPROPERTY(EditAnywhere, Category = "VFX")
-	FName PositionVariable = TEXT("Position");
-	
-	UPROPERTY()
-	TObjectPtr<UWorld> World = nullptr;
-	
-	UPROPERTY(EditAnywhere, Category = "VFX", meta = (Units = "cm"))
-	float TraceHeightOffset = 150.0f;
-
-	TArray<int16> EntityDataRequestNotifyID, EntityDataLocationID;
-	
-private:
-	bool HasValidChannelSchema() const
-	{
-		return UFluxPrimeCrowdsVFXSubsystem::IsConfigurationValid(VFXSystem, DataChannel, PositionVariable);
-	}
-
-public:
 	void Initialized(FFluxPrimeCrowdsNotifySpawnVFXContext context)
 	{
 		check(context.world);
@@ -110,6 +81,13 @@ public:
 		if (!HasValidChannelSchema())
 		{
 			UE_LOG(LogFluxPrime, Warning, TEXT("NOTIFY SPAWN VFX :: assign an NDC listener VFXSystem and a Global Data Channel with one Position-typed '%s' variable."), *PositionVariable.ToString());
+		}
+		else if (IsValid(World))
+		{
+			if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
+			{
+				VFX->PreWarmListener(VFXSystem, DataChannel, PositionVariable);
+			}
 		}
 	}
 	
@@ -145,5 +123,33 @@ public:
 			if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
 				VFX->Publish(VFXSystem, DataChannel, PositionVariable, Position);
 		}
+	}
+
+	UPROPERTY(EditAnywhere)
+	FNotifySpawnVfxDataTagConfig DataTagConfig;
+	
+	/** Persistent NDC listener, not a per-notify burst system. Must read DataChannel. */
+	UPROPERTY(EditAnywhere, Category = "VFX")
+	TObjectPtr<UNiagaraSystem> VFXSystem = nullptr;
+
+	/** Global channel with a Position-typed variable. Owned listener is shared across notifies. */
+	UPROPERTY(EditAnywhere, Category = "VFX")
+	TObjectPtr<UNiagaraDataChannelAsset> DataChannel = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "VFX")
+	FName PositionVariable = TEXT("Position");
+	
+	UPROPERTY()
+	TObjectPtr<UWorld> World = nullptr;
+	
+	UPROPERTY(EditAnywhere, Category = "VFX", meta = (Units = "cm"))
+	float TraceHeightOffset = 150.0f;
+
+	TArray<int16> EntityDataRequestNotifyID, EntityDataLocationID;
+
+private:
+	bool HasValidChannelSchema() const
+	{
+		return UFluxPrimeCrowdsVFXSubsystem::IsConfigurationValid(VFXSystem, DataChannel, PositionVariable);
 	}
 };
