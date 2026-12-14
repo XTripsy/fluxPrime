@@ -13,6 +13,16 @@ USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FDataModuleDataTagConfig
 {
 	GENERATED_BODY()
+
+public:
+	bool IsValid() const
+	{
+		return EntityDataLocationConfig.EntityDataTag.IsValid()
+			&& EntityDataRotationConfig.EntityDataTag.IsValid()
+			&& EntityDataIdConfig.EntityDataTag.IsValid()
+			&& EntityDataSizeConfig.EntityDataTag.IsValid();
+	}
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataLocationConfig;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
@@ -21,14 +31,6 @@ struct FLUXPRIMECROWDS_API FDataModuleDataTagConfig
 	FFluxPrimeDataConfig EntityDataIdConfig;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataSizeConfig;
-
-	bool IsValid() const
-	{
-		return EntityDataLocationConfig.EntityDataTag.IsValid()
-			&& EntityDataRotationConfig.EntityDataTag.IsValid()
-			&& EntityDataIdConfig.EntityDataTag.IsValid()
-			&& EntityDataSizeConfig.EntityDataTag.IsValid();
-	}
 };
 
 struct FFluxPrimeCrowdsDataModuleContext
@@ -43,12 +45,9 @@ USTRUCT()
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsDataModule : public FFluxPrimeBaseDataModule
 {
 	GENERATED_BODY()
+
 public:
 	virtual FName GetDomainName() const override { return FName(TEXT("Crowds")); }
-
-	UPROPERTY(EditAnywhere)
-	FDataModuleDataTagConfig DataTagConfig;
-	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataIdID, EntityDataSizeID;
 
 	void Initialized(FFluxPrimeCrowdsDataModuleContext context)
 	{
@@ -115,7 +114,7 @@ public:
 		if (!IsAllDataValid) return;
 		dataStores = MoveTemp(pendingStores);
 		FTransform tempTransform;
-		tempTransform.SetLocation(FVector::DownVector * 1000.0f);
+		tempTransform.SetLocation(FVector::One() * -100000.0f);
 		for (int32 i = 0; i < count; ++i)
 		{
 			auto& dataStore = dataStores[i];
@@ -133,4 +132,8 @@ public:
 			}
 		}
 	}
+
+	UPROPERTY(EditAnywhere)
+	FDataModuleDataTagConfig DataTagConfig;
+	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataIdID, EntityDataSizeID;
 };
