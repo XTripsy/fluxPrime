@@ -14,10 +14,36 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "FluxPrimeAnimationSystem.generated.h"
 
+namespace FluxPrimeRelocatorBatch
+{
+	inline constexpr int32 Begin = MIN_int32 + 1;
+	inline constexpr int32 End = MIN_int32 + 2;
+}
+
+struct FLUXPRIME_API FFluxPrimePresentationRelocatorStats
+{
+	int64 RelocatedRowCount = 0;
+	int64 MarkRenderStateDirtyCallCount = 0;
+	int64 BatchFlushCount = 0;
+};
+
 USTRUCT(BlueprintType)
 struct FLUXPRIME_API FAnimationSystemDataTagConfig
 {
 	GENERATED_BODY()
+
+public:
+	bool IsValid() const
+	{
+		return EntityDataIdConfig.EntityDataTag.IsValid()
+		   && EntityDataStateConfig.EntityDataTag.IsValid() 
+		   && EntityDataAnimStateConfig.EntityDataTag.IsValid() 
+		   && EntityDataStartTimeAnimConfig.EntityDataTag.IsValid() 
+		   && EntityDataPreviousFrameAnimConfig.EntityDataTag.IsValid() 
+		   && EntityDataCellIdConfig.EntityDataTag.IsValid() 
+		   && EntityDataTargetLocationConfig.EntityDataTag.IsValid() 
+		   && EntityDataRequestAnimationNotifyConfig.EntityDataTag.IsValid();
+	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataIdConfig;
@@ -42,18 +68,6 @@ struct FLUXPRIME_API FAnimationSystemDataTagConfig
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataRequestAnimationNotifyConfig;
-
-	bool IsValid() const
-	{
-		return EntityDataIdConfig.EntityDataTag.IsValid()
-		   && EntityDataStateConfig.EntityDataTag.IsValid() 
-		   && EntityDataAnimStateConfig.EntityDataTag.IsValid() 
-		   && EntityDataStartTimeAnimConfig.EntityDataTag.IsValid() 
-		   && EntityDataPreviousFrameAnimConfig.EntityDataTag.IsValid() 
-		   && EntityDataCellIdConfig.EntityDataTag.IsValid() 
-		   && EntityDataTargetLocationConfig.EntityDataTag.IsValid() 
-		   && EntityDataRequestAnimationNotifyConfig.EntityDataTag.IsValid();
-	}
 };
 
 USTRUCT(BlueprintType)
@@ -87,25 +101,120 @@ public:
 	/** Copies presentation only; datastore relocation already preserves playback and notify phase. */
 	TFunction<void(int32, int32, int32)> CreatePresentationRelocator() const
 	{
+		return CreatePresentationRelocator(nullptr);
+	}
+
+	/** Overload exposing lightweight relocation/dirty-flush diagnostics to callers and tests. */
+	TFunction<void(int32, int32, int32)> CreatePresentationRelocator(
+		const TSharedPtr<FFluxPrimePresentationRelocatorStats>& ExternalStats) const
+	{
+		struct FRelocatorBatchState
+		{
+			FRelocatorBatchState(int32 NumArchetypes, const TSharedRef<FFluxPrimePresentationRelocatorStats>& InStats)
+				: Stats(InStats)
+			{
+				DirtyArchetypes.Init(false, NumArchetypes);
+			}
+
+			TBitArray<> DirtyArchetypes;
+			TSharedRef<FFluxPrimePresentationRelocatorStats> Stats;
+			int32 BatchDepth = 0;
+		};
+
 		TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Components;
 		if (ComponentsISMC)
 		{
-			for (const auto& Component : *ComponentsISMC) Components.Add(Component.Get());
+			Components.Reserve(ComponentsISMC->Num());
+			for (const auto& Component : *ComponentsISMC)
+			{
+				Components.Add(Component.Get());
+			}
 		}
+
+		TSharedRef<FFluxPrimePresentationRelocatorStats> StatsRef = ExternalStats.IsValid()
+			? ExternalStats.ToSharedRef()
+			: MakeShared<FFluxPrimePresentationRelocatorStats>();
+		LastRelocatorStats = StatsRef;
+
+		TSharedRef<FRelocatorBatchState> BatchState = MakeShared<FRelocatorBatchState>(Components.Num(), StatsRef);
+
 		// No system/module address survives FInstancedStruct copies or teardown.
-		return [Components = MoveTemp(Components)](int32 Archetype, int32 Source, int32 Destination)
+		return [Components = MoveTemp(Components), BatchState](int32 Archetype, int32 Source, int32 Destination)
 		{
+			if (Archetype == INDEX_NONE)
+			{
+				if (Source == FluxPrimeRelocatorBatch::Begin)
+				{
+					if (BatchState->BatchDepth == 0 && BatchState->DirtyArchetypes.Num() > 0)
+					{
+						BatchState->DirtyArchetypes.SetRange(0, BatchState->DirtyArchetypes.Num(), false);
+					}
+					++BatchState->BatchDepth;
+				}
+				else if (Source == FluxPrimeRelocatorBatch::End)
+				{
+					if (BatchState->BatchDepth <= 0)
+					{
+						return;
+					}
+					--BatchState->BatchDepth;
+					if (BatchState->BatchDepth == 0)
+					{
+						bool bFlushedAny = false;
+						for (TConstSetBitIterator<> It(BatchState->DirtyArchetypes); It; ++It)
+						{
+							bFlushedAny = true;
+							const int32 DirtyArchetype = It.GetIndex();
+							if (Components.IsValidIndex(DirtyArchetype))
+							{
+								if (UInstancedStaticMeshComponent* Component = Components[DirtyArchetype].Get())
+								{
+									Component->MarkRenderStateDirty();
+									++BatchState->Stats->MarkRenderStateDirtyCallCount;
+								}
+							}
+						}
+						if (bFlushedAny)
+						{
+							BatchState->DirtyArchetypes.SetRange(0, BatchState->DirtyArchetypes.Num(), false);
+						}
+						++BatchState->Stats->BatchFlushCount;
+					}
+				}
+				return;
+			}
+
 			if (Source == Destination || !Components.IsValidIndex(Archetype)) return;
 			UInstancedStaticMeshComponent* Component = Components[Archetype].Get();
 			if (!Component || Component->NumCustomDataFloats < 6 || Source < 0 || Destination < 0 ||
 				Source >= Component->GetInstanceCount() || Destination >= Component->GetInstanceCount()) return;
+
+			const int32 Stride = Component->NumCustomDataFloats;
+			if (Source * Stride + 6 > Component->PerInstanceSMCustomData.Num()) return;
+
 			for (int32 Field = 0; Field < 6; ++Field)
 			{
 				Component->SetCustomDataValue(Destination, Field,
-					Component->PerInstanceSMCustomData[Source * Component->NumCustomDataFloats + Field], false);
+					Component->PerInstanceSMCustomData[Source * Stride + Field], false);
 			}
-			Component->MarkRenderStateDirty();
+
+			++BatchState->Stats->RelocatedRowCount;
+			if (BatchState->BatchDepth > 0)
+			{
+				BatchState->DirtyArchetypes[Archetype] = true;
+			}
+			else
+			{
+				Component->MarkRenderStateDirty();
+				++BatchState->Stats->MarkRenderStateDirtyCallCount;
+			}
 		};
+	}
+
+	/** Diagnostic counters from the most recently created presentation relocator. */
+	FFluxPrimePresentationRelocatorStats GetLastRelocatorStats() const
+	{
+		return LastRelocatorStats.IsValid() ? *LastRelocatorStats : FFluxPrimePresentationRelocatorStats();
 	}
 
 	/** Builds per-archetype runtime mappings indexed by the manager's global state ids. */
@@ -353,7 +462,9 @@ private:
 	void PlayAnimation(int8& animationState, float& startTimeAnimation, 
 		int8& crowdType, float& previousFrameAnimation, int32& requestAnimationNotify, float realTime)
 	{
+#if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_PlayAnimation);
+#endif
 		
 		if (!IsValidAnimationState(crowdType, animationState)) return;
 
@@ -373,7 +484,9 @@ private:
 	void PlayAnimationNotify(const FFluxPrimeRuntimeNotifyRange& Range, int32& requestAnimationNotify,
 		float currentFrame, float previousFrame)
 	{
+#if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_PlayNotifyAnimation);
+#endif
 
 		const bool bWrapped = currentFrame < previousFrame;
 		const int32 EndIndex = Range.Start + Range.Count;
@@ -401,7 +514,9 @@ private:
 	void UpdateAnimation(int16& instanceIndexEntity, int8& type, int8& state, 
 		int8& animationState, float& startTimeAnimation, float& previousFrameAnimation, float realTime)
 	{
+#if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_UpdateAnimation);
+#endif
 		
 		if (!IsValidAnimationState(type, animationState) || !IsValidAnimationState(type, state)) return;
 
@@ -509,4 +624,6 @@ private:
 	float SourceFrameRate = 30.0f;
 	
 	TArray<int16> EntityDataIdID, EntityDataStateID, EntityDataAnimStateID, EntityDataStartTimeAnimID, EntityDataPreviousFrameAnimID, EntityDataCellIdID, EntityDataTargetLocationID, EntityDataRequestAnimationNotifyID;
+
+	mutable TSharedPtr<FFluxPrimePresentationRelocatorStats> LastRelocatorStats;
 };

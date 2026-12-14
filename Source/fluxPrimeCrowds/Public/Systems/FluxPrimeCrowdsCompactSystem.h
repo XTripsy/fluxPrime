@@ -4,6 +4,8 @@
 #include "fluxPrime.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
+#include "Misc/ScopeExit.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "FluxPrimeCrowdsCompactSystem.generated.h"
 
@@ -11,6 +13,14 @@ USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FCompactSystemDataTagConfig
 {
 	GENERATED_BODY()
+
+public:
+	bool IsValid() const
+	{
+		return EntityDataConditionAliveConfig.EntityDataTag.IsValid() 
+		   && EntityDataRequestBackToPoolConfig.EntityDataTag.IsValid()
+		   && EntityDataIdConfig.EntityDataTag.IsValid();
+	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataIdConfig;
@@ -20,39 +30,14 @@ struct FLUXPRIMECROWDS_API FCompactSystemDataTagConfig
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataRequestBackToPoolConfig;
-
-	bool IsValid() const
-	{
-		return EntityDataConditionAliveConfig.EntityDataTag.IsValid() 
-		   && EntityDataRequestBackToPoolConfig.EntityDataTag.IsValid()
-		   && EntityDataIdConfig.EntityDataTag.IsValid();
-	}
 };
 
 USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsCompactSystem : public FFluxPrimeBaseSystem
 {
 	GENERATED_BODY()
-	
-private:
-	UPROPERTY(EditAnywhere)
-	FCompactSystemDataTagConfig DataTagConfig;
-	
-	TArray<int16> EntityDataConditionAliveID, EntityDataRequestBackToPoolID, EntityDataIdID;
-	
-private:
-	void SwapCrowdsData(FFluxPrimeArchetypeDataStore& dataStore, int32 currentIndex, int32 lastIndex)
-	{
-		if (currentIndex < 0 || lastIndex < 0) return;
-		if (currentIndex == lastIndex) return;
-	
-		dataStore.SwapManualBuffer(currentIndex, lastIndex);
-	}
-	
-public:
-	/** Called synchronously after a row move: archetype, source row, destination row. */
-	TFunction<void(int32, int32, int32)> RelocatePresentation;
 
+public:
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
 		IsAllDataValid = true;
@@ -87,6 +72,19 @@ public:
 			return;
 		}
 
+		const bool bHasRelocator = static_cast<bool>(RelocatePresentation);
+		if (bHasRelocator)
+		{
+			RelocatePresentation(INDEX_NONE, FluxPrimeRelocatorBatch::Begin, 0);
+		}
+		ON_SCOPE_EXIT
+		{
+			if (bHasRelocator && RelocatePresentation)
+			{
+				RelocatePresentation(INDEX_NONE, FluxPrimeRelocatorBatch::End, 0);
+			}
+		};
+
 		int32 indexDataID = 0;
 		for (auto& dataStore : dataStores)
 		{
@@ -117,4 +115,21 @@ public:
 			indexDataID++;
 		}
 	}
+
+	/** Called synchronously after a row move: archetype, source row, destination row. */
+	TFunction<void(int32, int32, int32)> RelocatePresentation;
+
+private:
+	void SwapCrowdsData(FFluxPrimeArchetypeDataStore& dataStore, int32 currentIndex, int32 lastIndex)
+	{
+		if (currentIndex < 0 || lastIndex < 0) return;
+		if (currentIndex == lastIndex) return;
+	
+		dataStore.SwapManualBuffer(currentIndex, lastIndex);
+	}
+
+	UPROPERTY(EditAnywhere)
+	FCompactSystemDataTagConfig DataTagConfig;
+	
+	TArray<int16> EntityDataConditionAliveID, EntityDataRequestBackToPoolID, EntityDataIdID;
 };
