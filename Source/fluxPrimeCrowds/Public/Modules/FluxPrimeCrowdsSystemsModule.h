@@ -23,6 +23,7 @@
 #include "Systems/FluxPrimeCrowdsSnapshotSystem.h"
 #include "Generics/Systems/FluxPrimeVisualInterpolationSystem.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "UObject/UnrealType.h"
 #include "FluxPrimeCrowdsSystemsModule.generated.h"
 
 USTRUCT()
@@ -60,34 +61,6 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSystemsModule : public FFluxPrimeBase
 public:
 	virtual FName GetDomainName() const override { return FName(TEXT("Crowds")); }
 
-private:
-	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeBaseSystem", ExcludeBaseStruct, AllowPrivateAccess = true))
-	TObjectPtr<UFluxPrimeSystemsConfiguration> SystemsConfiguration;
-	
-	UPROPERTY()
-	TArray<FInstancedStruct> SystemFragments;
-
-	/** Executor indices per system type, in registration (asset) order. Duplicate types are supported. */
-	TMap<const UScriptStruct*, TArray<int32>> SystemFragmentsIndex;
-		
-private:
-	template <typename T>
-	bool CanRunInCurrentAuthority(const T* SystemConfig, bool bIsAuthority) 
-	{
-		if (!SystemConfig) return false;
-		return (bIsAuthority && SystemConfig->AvailableOnLocalServer) || 
-			   (!bIsAuthority && SystemConfig->AvailableOnLocalClient);
-	}
-	
-	template<typename T>
-	int32 RegisterSystemFragment(FInstancedStruct& fragment)
-	{
-		const int32 executorIndex = RegisterSystem<T>(fragment);
-		SystemFragmentsIndex.FindOrAdd(T::StaticStruct()).Add(executorIndex);
-		return executorIndex;
-	}
-	
-public:
 	/** Read-only access for editor validation; the serialized property stays private. */
 	const UFluxPrimeSystemsConfiguration* GetSystemsConfiguration() const override { return SystemsConfiguration; }
 
@@ -475,9 +448,111 @@ public:
 				: TFunction<void(int32, int32, int32)>();
 		}
 
+		BindSharedPreMovementSpatialGrid();
 		ValidateSystemOrder();
 
 		IsAllDataValid = true;
 		EndInitializedSystem();
 	}
+
+private:
+	template <typename T>
+	bool CanRunInCurrentAuthority(const T* SystemConfig, bool bIsAuthority)
+	{
+		if (!SystemConfig) return false;
+		return (bIsAuthority && SystemConfig->AvailableOnLocalServer) ||
+			   (!bIsAuthority && SystemConfig->AvailableOnLocalClient);
+	}
+
+	template<typename T>
+	int32 RegisterSystemFragment(FInstancedStruct& fragment)
+	{
+		const int32 executorIndex = RegisterSystem<T>(fragment);
+		SystemFragmentsIndex.FindOrAdd(T::StaticStruct()).Add(executorIndex);
+		return executorIndex;
+	}
+
+	static FFluxPrimeSpatialGridSystem* FindSpatialGridProperty(const UScriptStruct* SystemStruct, void* SystemInstance)
+	{
+		if (!SystemStruct || !SystemInstance) return nullptr;
+		FStructProperty* GridProperty = FindFProperty<FStructProperty>(SystemStruct, TEXT("SpatialGridSystem"));
+		if (!GridProperty || GridProperty->Struct != FFluxPrimeSpatialGridSystem::StaticStruct())
+		{
+			return nullptr;
+		}
+		return GridProperty->ContainerPtrToValuePtr<FFluxPrimeSpatialGridSystem>(SystemInstance);
+	}
+
+	/**
+	 * Shares one pre-Movement spatial grid between Navigation and Boids when Navigation runs before
+	 * Boids and both run before Movement (and VisualInterpolation), with identical grid config.
+	 * Resolved once at init via reflection so Navigation/Boids headers stay untouched and tick cost is zero.
+	 */
+	void BindSharedPreMovementSpatialGrid()
+	{
+		const int32 FirstMovementOrder = GetSystemOrder<FFluxPrimeMovementSystem>();
+		if (FirstMovementOrder == INDEX_NONE) return;
+
+		const int32 FirstInterpolationOrder = GetSystemOrder<FFluxPrimeVisualInterpolationSystem>();
+		const int32 PreMovementCutoff = (FirstInterpolationOrder != INDEX_NONE)
+			? FMath::Min(FirstMovementOrder, FirstInterpolationOrder)
+			: FirstMovementOrder;
+
+		const TArray<int32>* NavigationOrders = SystemFragmentsIndex.Find(FFluxPrimeNavigationSystem::StaticStruct());
+		const TArray<int32>* BoidsOrders = SystemFragmentsIndex.Find(FFluxPrimeBoidsSystem::StaticStruct());
+		if (!NavigationOrders || NavigationOrders->IsEmpty() || !BoidsOrders || BoidsOrders->IsEmpty())
+		{
+			return;
+		}
+
+		TMap<int32, TSharedPtr<FFluxPrimeSharedSpatialGridState>> NavSharedStates;
+
+		for (const int32 BoidsOrder : *BoidsOrders)
+		{
+			if (BoidsOrder >= PreMovementCutoff) continue;
+
+			int32 PrecedingNavOrder = INDEX_NONE;
+			for (const int32 NavOrder : *NavigationOrders)
+			{
+				if (NavOrder < BoidsOrder)
+				{
+					PrecedingNavOrder = NavOrder;
+				}
+				else
+				{
+					break;
+				}
+			}
+
+			if (PrecedingNavOrder == INDEX_NONE) continue;
+
+			FFluxPrimeNavigationSystem* Navigation = GetSystemExecutor(PrecedingNavOrder).Data->GetMutablePtr<FFluxPrimeNavigationSystem>();
+			FFluxPrimeBoidsSystem* Boids = GetSystemExecutor(BoidsOrder).Data->GetMutablePtr<FFluxPrimeBoidsSystem>();
+			if (!Navigation || !Boids || !Navigation->IsAllDataValid || !Boids->IsAllDataValid) continue;
+
+			FFluxPrimeSpatialGridSystem* NavGrid = FindSpatialGridProperty(FFluxPrimeNavigationSystem::StaticStruct(), Navigation);
+			FFluxPrimeSpatialGridSystem* BoidsGrid = FindSpatialGridProperty(FFluxPrimeBoidsSystem::StaticStruct(), Boids);
+			if (!NavGrid || !BoidsGrid || !NavGrid->IsDataValid() || !BoidsGrid->IsDataValid()) continue;
+
+			if (!NavGrid->HasMatchingConfig(*BoidsGrid)) continue;
+
+			TSharedPtr<FFluxPrimeSharedSpatialGridState>& SharedState = NavSharedStates.FindOrAdd(PrecedingNavOrder);
+			if (!SharedState.IsValid())
+			{
+				SharedState = MakeShared<FFluxPrimeSharedSpatialGridState>();
+				NavGrid->BindSharedGrid(SharedState, true);
+			}
+
+			BoidsGrid->BindSharedGrid(SharedState, false);
+		}
+	}
+
+	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeBaseSystem", ExcludeBaseStruct, AllowPrivateAccess = true))
+	TObjectPtr<UFluxPrimeSystemsConfiguration> SystemsConfiguration;
+
+	UPROPERTY()
+	TArray<FInstancedStruct> SystemFragments;
+
+	/** Executor indices per system type, in registration (asset) order. Duplicate types are supported. */
+	TMap<const UScriptStruct*, TArray<int32>> SystemFragmentsIndex;
 };

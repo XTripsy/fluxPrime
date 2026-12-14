@@ -3,12 +3,16 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
+#include "Generics/Systems/FluxPrimeBoidsSystem.h"
 #include "Generics/Systems/FluxPrimeSpatialGridSystem.h"
+#include "Generics/Systems/Navigation/FluxPrimeNavigationSystem.h"
+#include "Misc/ScopeExit.h"
 #include "NativeGameplayTags.h"
 #include "UObject/UnrealType.h"
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpatialGridTestLocation, "FluxPrime.Tests.SpatialGrid.Location");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpatialGridTestCellId, "FluxPrime.Tests.SpatialGrid.CellId");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpatialGridTestAltLocation, "FluxPrime.Tests.SpatialGrid.AltLocation");
 
 namespace
 {
@@ -83,10 +87,14 @@ bool FFluxPrimeSpatialGridLayoutTest::RunTest(const FString& Parameters)
 	Config->EntityDataCellIdConfig.ExpectedStructType = FFluxPrimeWrapperInt32::StaticStruct();
 
 	Grid.Initialized(Stores);
-	TestEqual(TEXT("Grid allocates one count per cell"),
-		Grid.GetGridCounts().Num(), TestCellWidth * TestCellWidth);
-	TestEqual(TEXT("Grid allocates one offset per cell"),
-		Grid.GetGridOffsets().Num(), TestCellWidth * TestCellWidth);
+	TestEqual(TEXT("Grid records TotalCells on Initialized"),
+		Grid.GetTotalCells(), TestCellWidth * TestCellWidth);
+	TestEqual(TEXT("Grid defers GridCounts allocation until first full build"),
+		Grid.GetGridCounts().Num(), 0);
+	TestEqual(TEXT("Grid defers GridOffsets allocation until first full build"),
+		Grid.GetGridOffsets().Num(), 0);
+	TestEqual(TEXT("Grid allocates zero local buffer elements on Initialized"),
+		Grid.GetLocalGridBufferElementCount(), 0);
 
 	// Three rows of the first archetype plus all of the second share one cell; the fourth
 	// row of the first archetype sits in the next cell along.
@@ -101,6 +109,11 @@ bool FFluxPrimeSpatialGridLayoutTest::RunTest(const FString& Parameters)
 	const int32 SecondCell = ExpectedCellId(FVector(150.0, 0.0, 0.0));
 
 	Grid.UpdateSpatialGridSystem(Stores);
+
+	TestEqual(TEXT("Grid allocates one count per cell on first full build"),
+		Grid.GetGridCounts().Num(), TestCellWidth * TestCellWidth);
+	TestEqual(TEXT("Grid allocates one offset per cell on first full build"),
+		Grid.GetGridOffsets().Num(), TestCellWidth * TestCellWidth);
 
 	TestEqual(TEXT("Shared cell id is the expected one"), SharedCell, 20100);
 	TestEqual(TEXT("Second cell id is the expected one"), SecondCell, 20101);
@@ -227,6 +240,314 @@ bool FFluxPrimeSpatialGridOccupiedCellsTest::RunTest(const FString& Parameters)
 	Grid.UpdateSpatialGridSystem(Stores);
 
 	TestEqual(TEXT("An empty world reports no occupied cell"), Occupied.Num(), 0);
+	return true;
+}
+
+namespace
+{
+bool ConfigureDefaultTestGrid(FFluxPrimeSpatialGridSystem& Grid)
+{
+	FSpatialGridSystemDataTagConfig* Config = GetTagConfig(Grid);
+	if (!Config) return false;
+
+	Config->EntityDataLocationConfig.EntityDataTag = TAG_SpatialGridTestLocation;
+	Config->EntityDataLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+	Config->EntityDataCellIdConfig.EntityDataTag = TAG_SpatialGridTestCellId;
+	Config->EntityDataCellIdConfig.ExpectedStructType = FFluxPrimeWrapperInt32::StaticStruct();
+	return true;
+}
+
+bool VerifyGridParity(FAutomationTestBase& Test, const TCHAR* Context,
+	FFluxPrimeSpatialGridSystem& Actual, FFluxPrimeSpatialGridSystem& Reference,
+	const int32 ActiveTotal)
+{
+	const TArray<int32>& ActualOccupied = Actual.GetOccupiedCells();
+	const TArray<int32>& ReferenceOccupied = Reference.GetOccupiedCells();
+	if (!Test.TestEqual(FString::Printf(TEXT("%s: occupied cell count matches reference"), Context),
+		ActualOccupied.Num(), ReferenceOccupied.Num()))
+	{
+		return false;
+	}
+
+	const TArray<int32>& ActualCounts = Actual.GetGridCounts();
+	const TArray<int32>& ReferenceCounts = Reference.GetGridCounts();
+	const TArray<int32>& ActualOffsets = Actual.GetGridOffsets();
+	const TArray<int32>& ReferenceOffsets = Reference.GetGridOffsets();
+	for (int32 Index = 0; Index < ReferenceOccupied.Num(); ++Index)
+	{
+		const int32 CellId = ReferenceOccupied[Index];
+		Test.TestEqual(FString::Printf(TEXT("%s: occupied cell[%d] matches"), Context, Index),
+			ActualOccupied[Index], CellId);
+		Test.TestEqual(FString::Printf(TEXT("%s: cell %d count matches"), Context, CellId),
+			ActualCounts[CellId], ReferenceCounts[CellId]);
+		Test.TestEqual(FString::Printf(TEXT("%s: cell %d offset matches"), Context, CellId),
+			ActualOffsets[CellId], ReferenceOffsets[CellId]);
+	}
+
+	const TArray<FFluxPrimeGridMemberData>& ActualMembers = Actual.GetGridMembers();
+	const TArray<FFluxPrimeGridMemberData>& ReferenceMembers = Reference.GetGridMembers();
+	if (!Test.TestTrue(FString::Printf(TEXT("%s: member buffer covers active rows"), Context),
+		ActualMembers.Num() >= ActiveTotal && ReferenceMembers.Num() >= ActiveTotal))
+	{
+		return false;
+	}
+
+	for (int32 Index = 0; Index < ActiveTotal; ++Index)
+	{
+		Test.TestEqual(FString::Printf(TEXT("%s: member[%d] type matches"), Context, Index),
+			ActualMembers[Index].EntityType, ReferenceMembers[Index].EntityType);
+		Test.TestEqual(FString::Printf(TEXT("%s: member[%d] index matches"), Context, Index),
+			ActualMembers[Index].EntityIndex, ReferenceMembers[Index].EntityIndex);
+		Test.TestTrue(FString::Printf(TEXT("%s: member[%d] X matches"), Context, Index),
+			FMath::IsNearlyEqual(ActualMembers[Index].LocationX, ReferenceMembers[Index].LocationX, 0.001f));
+		Test.TestTrue(FString::Printf(TEXT("%s: member[%d] Y matches"), Context, Index),
+			FMath::IsNearlyEqual(ActualMembers[Index].LocationY, ReferenceMembers[Index].LocationY, 0.001f));
+	}
+
+	return true;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSpatialGridLazyAndSharedTest, "FluxPrime.High.SpatialGridLazyAndShared",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/**
+ * Verifies CARD-19 (C7):
+ * 1. Lazy allocation keeps cell-id-only consumers (Navigation/Animation) at 0 grid-buffer elements.
+ * 2. Reflection locates SpatialGridSystem on Navigation/Boids and HasMatchingConfig rejects mismatches.
+ * 3. Shared pre-Movement grid lets producer UpdateCellIds build once and consumer UpdateSpatialGridSystem
+ *    skip rebuilding in O(archetypes) while serving exact parity with an unbound standalone grid.
+ * 4. CompactionGeneration changes, ActiveEntityCount changes, and frame advances automatically rebuild.
+ * 5. Unbinding falls back cleanly to local buffers with standalone parity.
+ */
+bool FFluxPrimeSpatialGridLazyAndSharedTest::RunTest(const FString& Parameters)
+{
+	const uint64 SavedFrameCounter = GFrameCounter;
+	ON_SCOPE_EXIT
+	{
+		GFrameCounter = SavedFrameCounter;
+	};
+
+	// 1. Lazy allocation on a cell-id-only consumer (e.g., Animation or unbound Navigation).
+	{
+		TArray<FFluxPrimeArchetypeDataStore> Stores;
+		TestTrue(TEXT("Lazy store 0 created"), AddGridStore(Stores, 3));
+		TestTrue(TEXT("Lazy store 1 created"), AddGridStore(Stores, 2));
+
+		LocationsOf(Stores[0])[0] = FVector(0.0, 0.0, 0.0);
+		LocationsOf(Stores[0])[1] = FVector(150.0, 0.0, 0.0);
+		LocationsOf(Stores[0])[2] = FVector(-500.0, 250.0, 0.0);
+		LocationsOf(Stores[1])[0] = FVector(150.0, 0.0, 0.0);
+		LocationsOf(Stores[1])[1] = FVector(2000.0, -1000.0, 0.0);
+
+		FFluxPrimeSpatialGridSystem CellIdOnlyGrid;
+		if (!TestTrue(TEXT("CellIdOnlyGrid configured"), ConfigureDefaultTestGrid(CellIdOnlyGrid))) return false;
+
+		CellIdOnlyGrid.Initialized(Stores);
+		TestEqual(TEXT("CellIdOnlyGrid reports expected TotalCells"),
+			CellIdOnlyGrid.GetTotalCells(), TestCellWidth * TestCellWidth);
+		TestEqual(TEXT("CellIdOnlyGrid allocates zero local buffers on Initialized"),
+			CellIdOnlyGrid.GetLocalGridBufferElementCount(), 0);
+
+		CellIdOnlyGrid.UpdateCellIds(Stores);
+		TestEqual(TEXT("UpdateCellIds writes store 0 row 0 cell id"),
+			CellIdsOf(Stores[0])[0].ValueInt32, ExpectedCellId(FVector(0.0, 0.0, 0.0)));
+		TestEqual(TEXT("UpdateCellIds writes store 0 row 2 cell id"),
+			CellIdsOf(Stores[0])[2].ValueInt32, ExpectedCellId(FVector(-500.0, 250.0, 0.0)));
+		TestEqual(TEXT("UpdateCellIds writes store 1 row 1 cell id"),
+			CellIdsOf(Stores[1])[1].ValueInt32, ExpectedCellId(FVector(2000.0, -1000.0, 0.0)));
+		TestEqual(TEXT("UpdateCellIds keeps GridCounts empty (lazy)"),
+			CellIdOnlyGrid.GetGridCounts().Num(), 0);
+		TestEqual(TEXT("UpdateCellIds keeps GridOffsets empty (lazy)"),
+			CellIdOnlyGrid.GetGridOffsets().Num(), 0);
+		TestEqual(TEXT("UpdateCellIds keeps OccupiedCells empty"),
+			CellIdOnlyGrid.GetOccupiedCells().Num(), 0);
+		TestEqual(TEXT("UpdateCellIds allocates zero local grid buffers"),
+			CellIdOnlyGrid.GetLocalGridBufferElementCount(), 0);
+
+		// Calling full build allocates lazily; re-initializing resets back to zero local buffers.
+		CellIdOnlyGrid.UpdateSpatialGridSystem(Stores);
+		TestEqual(TEXT("Full build allocates GridCounts lazily"),
+			CellIdOnlyGrid.GetGridCounts().Num(), TestCellWidth * TestCellWidth);
+		CellIdOnlyGrid.Initialized(Stores);
+		TestEqual(TEXT("Re-init resets local grid buffers back to lazy empty"),
+			CellIdOnlyGrid.GetLocalGridBufferElementCount(), 0);
+	}
+
+	// 2. Reflection property lookup & HasMatchingConfig checks.
+	{
+		FStructProperty* NavGridProp = FindFProperty<FStructProperty>(
+			FFluxPrimeNavigationSystem::StaticStruct(), TEXT("SpatialGridSystem"));
+		FStructProperty* BoidsGridProp = FindFProperty<FStructProperty>(
+			FFluxPrimeBoidsSystem::StaticStruct(), TEXT("SpatialGridSystem"));
+
+		TestNotNull(TEXT("Navigation exposes reflected SpatialGridSystem property"), NavGridProp);
+		TestNotNull(TEXT("Boids exposes reflected SpatialGridSystem property"), BoidsGridProp);
+		if (NavGridProp && BoidsGridProp)
+		{
+			TestEqual(TEXT("Navigation SpatialGridSystem property type matches"),
+				NavGridProp->Struct.Get(), FFluxPrimeSpatialGridSystem::StaticStruct());
+			TestEqual(TEXT("Boids SpatialGridSystem property type matches"),
+				BoidsGridProp->Struct.Get(), FFluxPrimeSpatialGridSystem::StaticStruct());
+		}
+
+		FFluxPrimeSpatialGridSystem GridA;
+		FFluxPrimeSpatialGridSystem GridB;
+		if (!TestTrue(TEXT("GridA configured"), ConfigureDefaultTestGrid(GridA))) return false;
+		if (!TestTrue(TEXT("GridB configured"), ConfigureDefaultTestGrid(GridB))) return false;
+		TestTrue(TEXT("Identical grid configs match"), GridA.HasMatchingConfig(GridB));
+
+		FFluxPrimeSpatialGridSystem DiffCellSize = GridB;
+		FindFProperty<FFloatProperty>(FFluxPrimeSpatialGridSystem::StaticStruct(), TEXT("CellSize"))
+			->SetPropertyValue_InContainer(&DiffCellSize, 150.0f);
+		TestFalse(TEXT("Different CellSize fails HasMatchingConfig"), GridA.HasMatchingConfig(DiffCellSize));
+
+		FFluxPrimeSpatialGridSystem DiffOrigin = GridB;
+		*FindFProperty<FStructProperty>(FFluxPrimeSpatialGridSystem::StaticStruct(), TEXT("Origin"))
+			->ContainerPtrToValuePtr<FVector>(&DiffOrigin) = FVector(-5000.0, -10000.0, 0.0);
+		TestFalse(TEXT("Different Origin fails HasMatchingConfig"), GridA.HasMatchingConfig(DiffOrigin));
+
+		FFluxPrimeSpatialGridSystem DiffWidth = GridB;
+		FindFProperty<FIntProperty>(FFluxPrimeSpatialGridSystem::StaticStruct(), TEXT("CellWidth"))
+			->SetPropertyValue_InContainer(&DiffWidth, 100);
+		TestFalse(TEXT("Different CellWidth fails HasMatchingConfig"), GridA.HasMatchingConfig(DiffWidth));
+
+		FFluxPrimeSpatialGridSystem DiffHeight = GridB;
+		FindFProperty<FIntProperty>(FFluxPrimeSpatialGridSystem::StaticStruct(), TEXT("CellHeight"))
+			->SetPropertyValue_InContainer(&DiffHeight, 100);
+		TestFalse(TEXT("Different CellHeight fails HasMatchingConfig"), GridA.HasMatchingConfig(DiffHeight));
+
+		FFluxPrimeSpatialGridSystem DiffTag = GridB;
+		GetTagConfig(DiffTag)->EntityDataLocationConfig.EntityDataTag = TAG_SpatialGridTestAltLocation;
+		TestFalse(TEXT("Different DataTagConfig fails HasMatchingConfig"), GridA.HasMatchingConfig(DiffTag));
+	}
+
+	// 3, 4 & 5. Shared pre-Movement build, consumer skip, automatic invalidation rebuilds, and unbind parity.
+	{
+		TArray<FFluxPrimeArchetypeDataStore> SharedStores;
+		TArray<FFluxPrimeArchetypeDataStore> RefStores;
+		TestTrue(TEXT("Shared store 0 created"), AddGridStore(SharedStores, 4));
+		TestTrue(TEXT("Shared store 1 created"), AddGridStore(SharedStores, 2));
+		TestTrue(TEXT("Ref store 0 created"), AddGridStore(RefStores, 4));
+		TestTrue(TEXT("Ref store 1 created"), AddGridStore(RefStores, 2));
+
+		auto SyncRefFromShared = [&]()
+		{
+			for (int32 StoreIdx = 0; StoreIdx < SharedStores.Num(); ++StoreIdx)
+			{
+				const int32 Active = SharedStores[StoreIdx].GetActiveEntityCount();
+				RefStores[StoreIdx].SetActiveEntityCount(Active);
+				FVector* SrcLoc = LocationsOf(SharedStores[StoreIdx]);
+				FVector* DstLoc = LocationsOf(RefStores[StoreIdx]);
+				for (int32 Row = 0; Row < SharedStores[StoreIdx].GetTotalEntityCount(); ++Row)
+				{
+					DstLoc[Row] = SrcLoc[Row];
+				}
+			}
+		};
+
+		LocationsOf(SharedStores[0])[0] = FVector(0.0, 0.0, 0.0);
+		LocationsOf(SharedStores[0])[1] = FVector(25.0, 10.0, 0.0);
+		LocationsOf(SharedStores[0])[2] = FVector(150.0, 0.0, 0.0);
+		LocationsOf(SharedStores[0])[3] = FVector(800.0, -400.0, 0.0);
+		LocationsOf(SharedStores[1])[0] = FVector(15.0, 5.0, 0.0);
+		LocationsOf(SharedStores[1])[1] = FVector(800.0, -400.0, 0.0);
+		SyncRefFromShared();
+
+		FFluxPrimeSpatialGridSystem NavGrid;
+		FFluxPrimeSpatialGridSystem BoidsGrid;
+		FFluxPrimeSpatialGridSystem StandaloneGrid;
+		if (!TestTrue(TEXT("NavGrid configured"), ConfigureDefaultTestGrid(NavGrid))) return false;
+		if (!TestTrue(TEXT("BoidsGrid configured"), ConfigureDefaultTestGrid(BoidsGrid))) return false;
+		if (!TestTrue(TEXT("StandaloneGrid configured"), ConfigureDefaultTestGrid(StandaloneGrid))) return false;
+
+		NavGrid.Initialized(SharedStores);
+		BoidsGrid.Initialized(SharedStores);
+		StandaloneGrid.Initialized(RefStores);
+
+		TSharedPtr<FFluxPrimeSharedSpatialGridState> SharedState = MakeShared<FFluxPrimeSharedSpatialGridState>();
+		NavGrid.BindSharedGrid(SharedState, true);
+		BoidsGrid.BindSharedGrid(SharedState, false);
+
+		TestTrue(TEXT("NavGrid reports shared state"), NavGrid.IsUsingSharedGrid() && NavGrid.DoesPromoteCellIdsToFullBuild());
+		TestTrue(TEXT("BoidsGrid reports shared consumer state"), BoidsGrid.IsUsingSharedGrid() && !BoidsGrid.DoesPromoteCellIdsToFullBuild());
+		TestEqual(TEXT("Shared state defers allocation before first build"), SharedState->GridCounts.Num(), 0);
+		TestEqual(TEXT("NavGrid local buffers stay empty"), NavGrid.GetLocalGridBufferElementCount(), 0);
+		TestEqual(TEXT("BoidsGrid local buffers stay empty"), BoidsGrid.GetLocalGridBufferElementCount(), 0);
+
+		// Frame N: Navigation calls UpdateCellIds -> promoted to full shared build; Boids skips rebuild.
+		GFrameCounter = 1000;
+		NavGrid.UpdateCellIds(SharedStores);
+		TestEqual(TEXT("Promoted UpdateCellIds runs 1 shared build"), SharedState->BuildCount, uint64(1));
+		TestEqual(TEXT("Promoted UpdateCellIds records 0 skips"), SharedState->SharedSkipCount, uint64(0));
+		TestEqual(TEXT("Promoted UpdateCellIds writes EntityDataCellId"),
+			CellIdsOf(SharedStores[0])[3].ValueInt32, ExpectedCellId(FVector(800.0, -400.0, 0.0)));
+		TestEqual(TEXT("NavGrid keeps zero local buffers after promoted build"),
+			NavGrid.GetLocalGridBufferElementCount(), 0);
+
+		BoidsGrid.UpdateSpatialGridSystem(SharedStores);
+		TestEqual(TEXT("Boids consumer skips redundant rebuild on matching frame/counts/generation"),
+			SharedState->BuildCount, uint64(1));
+		TestEqual(TEXT("Boids consumer increments SharedSkipCount"), SharedState->SharedSkipCount, uint64(1));
+		TestEqual(TEXT("BoidsGrid keeps zero local buffers after shared skip"),
+			BoidsGrid.GetLocalGridBufferElementCount(), 0);
+
+		StandaloneGrid.UpdateSpatialGridSystem(RefStores);
+		VerifyGridParity(*this, TEXT("Shared skip frame 1000"), BoidsGrid, StandaloneGrid, 6);
+
+		// Compaction trigger on same frame: CompactionGeneration bumps -> Boids automatically rebuilds.
+		SharedStores[0].SwapManualBuffer(0, 3);
+		SyncRefFromShared();
+		BoidsGrid.UpdateSpatialGridSystem(SharedStores);
+		TestEqual(TEXT("CompactionGeneration change forces automatic rebuild"), SharedState->BuildCount, uint64(2));
+		TestEqual(TEXT("Compaction rebuild does not increment skip count"), SharedState->SharedSkipCount, uint64(1));
+		StandaloneGrid.UpdateSpatialGridSystem(RefStores);
+		VerifyGridParity(*this, TEXT("After compaction rebuild"), BoidsGrid, StandaloneGrid, 6);
+
+		// Active-count trigger on same frame (despawn/spawn without compaction): Boids automatically rebuilds.
+		SharedStores[0].SetActiveEntityCount(3);
+		SyncRefFromShared();
+		BoidsGrid.UpdateSpatialGridSystem(SharedStores);
+		TestEqual(TEXT("ActiveEntityCount change forces automatic rebuild"), SharedState->BuildCount, uint64(3));
+		TestEqual(TEXT("ActiveEntityCount rebuild does not increment skip count"), SharedState->SharedSkipCount, uint64(1));
+		StandaloneGrid.UpdateSpatialGridSystem(RefStores);
+		VerifyGridParity(*this, TEXT("After active count change"), BoidsGrid, StandaloneGrid, 5);
+
+		// Frame advance without Navigation running: Boids detects stale GFrameCounter and rebuilds.
+		GFrameCounter = 1001;
+		LocationsOf(SharedStores[0])[1] = FVector(3200.0, 1400.0, 0.0);
+		SyncRefFromShared();
+		BoidsGrid.UpdateSpatialGridSystem(SharedStores);
+		TestEqual(TEXT("Frame advance without producer forces consumer rebuild"), SharedState->BuildCount, uint64(4));
+		TestEqual(TEXT("Consumer rebuild updates CellId buffer too"),
+			CellIdsOf(SharedStores[0])[1].ValueInt32, ExpectedCellId(FVector(3200.0, 1400.0, 0.0)));
+		StandaloneGrid.UpdateSpatialGridSystem(RefStores);
+		VerifyGridParity(*this, TEXT("Frame 1001 consumer fallback rebuild"), BoidsGrid, StandaloneGrid, 5);
+
+		// Next frame with Navigation running first: producer rebuilds once, consumer skips again.
+		GFrameCounter = 1002;
+		LocationsOf(SharedStores[1])[0] = FVector(-2500.0, 3100.0, 0.0);
+		SyncRefFromShared();
+		NavGrid.UpdateCellIds(SharedStores);
+		BoidsGrid.UpdateSpatialGridSystem(SharedStores);
+		TestEqual(TEXT("Frame 1002 producer builds once"), SharedState->BuildCount, uint64(5));
+		TestEqual(TEXT("Frame 1002 consumer skips rebuild"), SharedState->SharedSkipCount, uint64(2));
+		StandaloneGrid.UpdateSpatialGridSystem(RefStores);
+		VerifyGridParity(*this, TEXT("Frame 1002 shared skip"), BoidsGrid, StandaloneGrid, 5);
+
+		// Unbind fallback: BoidsGrid falls back to local buffers and matches standalone parity.
+		BoidsGrid.UnbindSharedGrid();
+		TestFalse(TEXT("BoidsGrid reports unbound after UnbindSharedGrid"), BoidsGrid.IsUsingSharedGrid());
+		LocationsOf(SharedStores[0])[0] = FVector(4100.0, -2900.0, 0.0);
+		SyncRefFromShared();
+		BoidsGrid.UpdateSpatialGridSystem(SharedStores);
+		TestEqual(TEXT("Unbound BoidsGrid does not increment shared BuildCount"), SharedState->BuildCount, uint64(5));
+		TestTrue(TEXT("Unbound BoidsGrid lazily allocates local buffers"),
+			BoidsGrid.GetLocalGridBufferElementCount() > 0);
+		StandaloneGrid.UpdateSpatialGridSystem(RefStores);
+		VerifyGridParity(*this, TEXT("Unbound standalone parity"), BoidsGrid, StandaloneGrid, 5);
+	}
+
 	return true;
 }
 #endif
