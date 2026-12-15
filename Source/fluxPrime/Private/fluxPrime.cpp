@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "fluxPrime.h"
+#include "Framework/Systems/Debug/FluxPrimeDebugSystemRegistry.h"
 
 DEFINE_LOG_CATEGORY(LogFluxPrime);
 
@@ -15,6 +16,9 @@ void FfluxPrimeModule::ShutdownModule()
 {
 	// This function may be called during shutdown to clean up your module.  For modules that support dynamic reloading,
 	// we call this function before unloading the module.
+#if !UE_BUILD_SHIPPING
+	FFluxPrimeDebugSystemRegistry::Get().UnregisterOwner(FName(TEXT("fluxPrime")));
+#endif
 }
 
 #undef LOCTEXT_NAMESPACE
