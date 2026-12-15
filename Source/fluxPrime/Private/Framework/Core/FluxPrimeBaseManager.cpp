@@ -4,6 +4,7 @@
 #include "Framework/Core/FluxPrimeBaseManager.h"
 #include "Engine/World.h"
 #include "Framework/Core/FluxPrimePauseWorldSubsystem.h"
+#include "Templates/UnrealTemplate.h"
 
 UFluxPrimeBaseManager::UFluxPrimeBaseManager()
 {
@@ -66,9 +67,13 @@ void UFluxPrimeBaseManager::ExecuteModules(float deltaTime, TArray<FFluxPrimeArc
 
 	if (!ModuleExecutors.IsEmpty())
 	{
+		TGuardValue<bool> ExecutingGuard(bIsExecutingModules, true);
 		for (auto& pair : ModuleExecutors)
 		{
-			pair.Execute(*pair.Data, deltaTime, dataStores);
+			if (pair.Execute && pair.Data)
+			{
+				pair.Execute(*pair.Data, deltaTime, dataStores);
+			}
 		}
 	}
 }

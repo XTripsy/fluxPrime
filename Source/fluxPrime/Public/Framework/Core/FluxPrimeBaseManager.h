@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "FluxPrimeDataStore.h"
 #include "GameplayTagContainer.h"
 #include "Components/ActorComponent.h"
@@ -11,6 +12,7 @@
 #include "StructUtils/InstancedStruct.h"
 #include "Framework/Core/FluxPrimeDebugReadView.h"
 #include "Framework/Data/FluxPrimeDebugData.h"
+#include "Framework/Data/FluxPrimeStateData.h"
 #include "FluxPrimeBaseManager.generated.h"
 
 class UFluxPrimeModuleConfiguration;
@@ -36,41 +38,25 @@ class FLUXPRIME_API UFluxPrimeBaseManager : public UActorComponent
 {
 	GENERATED_BODY()
 
-private:
-	UPROPERTY()
-	TArray<FModuleExecutor> ModuleExecutors;
-	
-	UPROPERTY()
-	TArray<FGameplayTag> StateID;
-
-protected:
-	UPROPERTY(EditAnywhere, Category = "Entity Manager | Configuration", meta = (AllowPrivateAccess = true))
-	TObjectPtr<UFluxPrimeModuleConfiguration> ManagerConfiguration;
-	
-	UPROPERTY(EditAnywhere, Category = "Entity Manager | Catalogs", meta = (AllowPrivateAccess = true))
-	TObjectPtr<UFluxPrimeEntityCatalogConfiguration> EntityCatalogIdentity;
-	
-	TArray<FFluxPrimeArchetypeDataStore> DataStores;
-
-private:
-	template<typename T>
-	static void ExecuteModule(FInstancedStruct& data, const float deltatime,
-		TArray<FFluxPrimeArchetypeDataStore>& dataStore)
-	{
-		T& module = data.GetMutable<T>();
-		module.ExecuteModule(deltatime, dataStore);
-	}
-	
 public:
+	UFluxPrimeBaseManager();
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	/** Read-only access for editor context resolution; the serialized properties stay protected. */
 	const UFluxPrimeModuleConfiguration* GetManagerConfiguration() const { return ManagerConfiguration; }
 	const UFluxPrimeEntityCatalogConfiguration* GetEntityCatalogIdentity() const { return EntityCatalogIdentity; }
 
-	/**
-	 * Server-side sink. The controller binds this to the net manager, so a manager never needs to
-	 * know which transport carries its payloads.
-	 */
-	FOnFluxPrimeManagerPayload OutboundPayload;
+	/** Read-only access to the manager's global state and notify tables. */
+	const FFluxPrimeGlobalStateTable& GetStateTable() const { return StateTable; }
+	const TArray<FGameplayTag>& GetNotifyTags() const { return NotifyTags; }
+
+	/** Read-only and mutable access to runtime archetype SoA stores. */
+	const TArray<FFluxPrimeArchetypeDataStore>& GetDataStores() const { return DataStores; }
+	TArray<FFluxPrimeArchetypeDataStore>& GetMutableDataStores() { return DataStores; }
+
+	/** True while ExecuteModules is actively ticking modules; guards re-entrant structural mutations. */
+	bool IsExecutingModules() const { return bIsExecutingModules; }
 
 	/** Sends a payload through the bound transport. No-op when unbound (single-player). */
 	void DispatchPayload(const FInstancedStruct& Payload) { OutboundPayload.ExecuteIfBound(Payload); }
@@ -103,12 +89,12 @@ public:
 
 	FFluxPrimeDebugReadView CreateDebugReadView() const { return FFluxPrimeDebugReadView(DataStores); }
 	virtual TConstArrayView<FFluxPrimeDebugArchetypeMeta> GetDebugArchetypeMeta() { return {}; }
-	UFluxPrimeBaseManager();
-	virtual void BeginPlay() override;
-	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-private:
-	TMap<const UScriptStruct*, FFluxPrimePayloadHandler> PayloadHandlers;
+	/**
+	 * Server-side sink. The controller binds this to the net manager, so a manager never needs to
+	 * know which transport carries its payloads.
+	 */
+	FOnFluxPrimeManagerPayload OutboundPayload;
 
 protected:
 	template<typename T>
@@ -131,23 +117,82 @@ protected:
 	
 	inline void RegisterStateID(FGameplayTag identity)
 	{
-		if (GetStateID(identity) != INDEX_NONE) return;
-
-		StateID.Add(identity);
+		StateTable.RegisterState(identity);
 	}
 	
 	inline int32 GetStateID(FGameplayTag identity) const
 	{
-		int32 index = 0;
-		for (const auto& pair : StateID)
+		return StateTable.FindStateID(identity);
+	}
+
+	/** Number of globally registered state ids, including sparse gaps in per-archetype assets. */
+	inline int32 GetStateCount() const { return StateTable.Num(); }
+
+	inline void ResetStateTable() { StateTable.Reset(); }
+
+	inline int32 RegisterNotifyTag(FGameplayTag identity)
+	{
+		if (!identity.IsValid())
 		{
-			if (pair == identity) return index;
-			index++;
+			return INDEX_NONE;
+		}
+
+		const int32 Existing = FindNotifyTagID(identity);
+		if (Existing != INDEX_NONE)
+		{
+			return Existing;
+		}
+
+		return NotifyTags.Add(identity);
+	}
+
+	inline int32 FindNotifyTagID(FGameplayTag identity) const
+	{
+		if (!identity.IsValid())
+		{
+			return INDEX_NONE;
+		}
+
+		for (int32 Index = 0; Index < NotifyTags.Num(); ++Index)
+		{
+			if (NotifyTags[Index] == identity)
+			{
+				return Index;
+			}
 		}
 
 		return INDEX_NONE;
 	}
 
-	/** Number of globally registered state ids, including sparse gaps in per-archetype assets. */
-	inline int32 GetStateCount() const { return StateID.Num(); }
+	inline void ResetNotifyTags() { NotifyTags.Reset(); }
+
+	UPROPERTY(EditAnywhere, Category = "Entity Manager | Configuration", meta = (AllowPrivateAccess = true))
+	TObjectPtr<UFluxPrimeModuleConfiguration> ManagerConfiguration;
+	
+	UPROPERTY(EditAnywhere, Category = "Entity Manager | Catalogs", meta = (AllowPrivateAccess = true))
+	TObjectPtr<UFluxPrimeEntityCatalogConfiguration> EntityCatalogIdentity;
+	
+	TArray<FFluxPrimeArchetypeDataStore> DataStores;
+
+private:
+	template<typename T>
+	static void ExecuteModule(FInstancedStruct& data, const float deltatime,
+		TArray<FFluxPrimeArchetypeDataStore>& dataStore)
+	{
+		T& module = data.GetMutable<T>();
+		module.ExecuteModule(deltatime, dataStore);
+	}
+
+	UPROPERTY()
+	TArray<FModuleExecutor> ModuleExecutors;
+	
+	UPROPERTY()
+	FFluxPrimeGlobalStateTable StateTable;
+
+	UPROPERTY()
+	TArray<FGameplayTag> NotifyTags;
+
+	TMap<const UScriptStruct*, FFluxPrimePayloadHandler> PayloadHandlers;
+
+	bool bIsExecutingModules = false;
 };

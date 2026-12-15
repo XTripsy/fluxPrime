@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "fluxPrime.h"
 #include "GameplayTagContainer.h"
 #include "StructUtils/InstancedStruct.h"
@@ -101,16 +102,48 @@ public:
 	}
 
 protected:
-	/** Registers one fragment whose condition thunk comes from FFluxPrimeStateMachineRegistry. */
+	/** Registers one fragment using a global state tag view (preferred, DLL-safe, zero lambda overhead). */
+	int32 RegisterTransition(const FFluxPrimeTransitionConditionExecute Condition,
+		TConstArrayView<FGameplayTag> GlobalStateTags,
+		FInstancedStruct& source, FGameplayTag fromState, FGameplayTag newState)
+	{
+		check(Condition);
+
+		const int32 idFromState = FFluxPrimeGlobalStateTable::FindStateID(GlobalStateTags, fromState);
+		const int32 idNewState = FFluxPrimeGlobalStateTable::FindStateID(GlobalStateTags, newState);
+		return RegisterTransitionResolved(Condition, idFromState, idNewState, source, fromState, newState);
+	}
+
+	/** Convenience overload accepting FFluxPrimeGlobalStateTable directly. */
+	int32 RegisterTransition(const FFluxPrimeTransitionConditionExecute Condition,
+		const FFluxPrimeGlobalStateTable& StateTable,
+		FInstancedStruct& source, FGameplayTag fromState, FGameplayTag newState)
+	{
+		return RegisterTransition(Condition, StateTable.View(), source, fromState, newState);
+	}
+
+	/** Legacy overload retained for unmigrated callers using FGetStateID callbacks. */
 	int32 RegisterTransition(const FFluxPrimeTransitionConditionExecute Condition, const FGetStateID getStateID,
 		FInstancedStruct& source, FGameplayTag fromState, FGameplayTag newState)
 	{
 		check(Condition);
 		check(getStateID);
+
+		const int32 idFromState = getStateID(fromState);
+		const int32 idNewState = getStateID(newState);
+		return RegisterTransitionResolved(Condition, idFromState, idNewState, source, fromState, newState);
+	}
+
+	UPROPERTY(EditAnywhere)
+	TArray<FFluxPrimeTransitionFragment> TransitionFragments;
+	
+	TArray<FFluxPrimeStateTransitionExecutor> Transition;
 		
-		int32 idFromState = getStateID(fromState);
-		int32 idNewState = getStateID(newState);
-		
+private:
+	int32 RegisterTransitionResolved(const FFluxPrimeTransitionConditionExecute Condition,
+		const int32 idFromState, const int32 idNewState,
+		FInstancedStruct& source, FGameplayTag fromState, FGameplayTag newState)
+	{
 		if (idFromState == INDEX_NONE || idNewState == INDEX_NONE ||
 			idFromState < 0 || idFromState > TNumericLimits<int8>::Max() ||
 			idNewState < 0 || idNewState > TNumericLimits<int8>::Max())
@@ -130,12 +163,6 @@ protected:
 		return Transition.Add(MoveTemp(executor));
 	}
 
-	UPROPERTY(EditAnywhere)
-	TArray<FFluxPrimeTransitionFragment> TransitionFragments;
-	
-	TArray<FFluxPrimeStateTransitionExecutor> Transition;
-		
-private:
 	void ChangeState(int8& fromState, const int8& newState)
 	{
 		fromState = newState;
