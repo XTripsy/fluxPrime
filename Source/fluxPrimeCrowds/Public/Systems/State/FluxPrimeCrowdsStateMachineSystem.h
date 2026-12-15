@@ -1,25 +1,35 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Data/FluxPrimeStateData.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateMachineSystem.h"
+#include "Framework/Systems/StateMachine/FluxPrimeStateMachineCompile.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Generics/Data/FluxPrimeMeshOrientationConfig.h"
 #include "FluxPrimeCrowdsStateMachineSystem.generated.h"
+
+class UWorld;
 
 USTRUCT()
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsStateMachineSystemContext
 {
 	GENERATED_BODY()
 	
+	/** Preferred borrowed state tag table (index == runtime int8 state ID). */
+	TConstArrayView<FGameplayTag> GlobalStateTags;
+
 	FGetStateID getStateID = nullptr;
-	/** Size of the manager's global state table. Executor arrays are indexed by it. */
+	/** Size of the manager's global state table. Executor arrays are indexed by it (inferred from GlobalStateTags when non-empty). */
 	int32 globalStateCount = 0;
 	TArray<FFluxPrimeArchetypeEntityCatalog>* entityCatalog = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
 	/** Shared mesh yaw source. States fall back to the config default when null. */
 	const FFluxPrimeMeshOrientationConfig* meshOrientation = nullptr;
+
+	UPROPERTY()
+	TObjectPtr<UWorld> world = nullptr;
 };
 
 USTRUCT()
@@ -36,19 +46,134 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsStateMachineSystem : public FFluxPrim
 {
 	GENERATED_BODY()
 	
+public:
+	void Initialized(FFluxPrimeCrowdsStateMachineSystemContext context)
+	{
+		check(context.entityCatalog);
+		check(context.dataStores);
+
+		IsAllDataValid = true;
+		EntityDataStateID.Reset();
+		// Executors point into RuntimeStateData; drop both together so a failed rebuild cannot leave stale pointers.
+		RuntimeDataStateMachine.Reset();
+		RuntimeStateData.Reset();
+
+		if (!context.GlobalStateTags.IsEmpty())
+		{
+			TArray<const UFluxPrimeStateConfiguration*> ArchetypeStates;
+			ArchetypeStates.Reserve(context.entityCatalog->Num());
+			for (const FFluxPrimeArchetypeEntityCatalog& Entry : *context.entityCatalog)
+			{
+				const UFluxPrimeBaseEntityConfiguration* BaseIdentity = Entry.EntityIdentity;
+				ArchetypeStates.Add(BaseIdentity ? BaseIdentity->StateIdentity.Get() : nullptr);
+			}
+
+			TArray<TArray<int32>> SlotMappings;
+			const FFluxPrimeStateMachineCompileResult CompileResult =
+				FluxPrimeStateMachineCompile::CompileArchetypeMappings<FFluxPrimeRuntimeArchetypeStateData>(
+					ArchetypeStates, context.GlobalStateTags, RuntimeStateData, SlotMappings);
+			if (!CompileResult.bSuccess)
+			{
+				for (const FFluxPrimeStateMachineCompileError& Error : CompileResult.Errors)
+				{
+					UE_LOG(LogFluxPrime, Error, TEXT("%s"), *Error.Message);
+				}
+				IsAllDataValid = false;
+				return;
+			}
+
+			if (context.dataStores->Num() != context.entityCatalog->Num())
+			{
+				UE_LOG(LogFluxPrime, Warning,
+					TEXT("State machine system cannot initialize: %d data stores do not match %d catalog archetypes; ")
+					TEXT("state ids and runtime executors would be indexed inconsistently."),
+					context.dataStores->Num(), context.entityCatalog->Num());
+				RuntimeStateData.Reset();
+				IsAllDataValid = false;
+				return;
+			}
+
+			if (!InitializeStateDataBufferIDs(*context.dataStores))
+			{
+				RuntimeStateData.Reset();
+				return;
+			}
+
+			RegisterCompiledStateData(*context.dataStores, context.GlobalStateTags, SlotMappings,
+				context.meshOrientation, context.world);
+			return;
+		}
+
+		if (!context.getStateID)
+		{
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("State machine system cannot register states: the global state table is empty."));
+			IsAllDataValid = false;
+			return;
+		}
+
+		if (!BuildRuntimeStateData(*context.entityCatalog))
+		{
+			IsAllDataValid = false;
+			return;
+		}
+
+		if (context.dataStores->Num() != context.entityCatalog->Num())
+		{
+			UE_LOG(LogFluxPrime, Warning,
+				TEXT("State machine system cannot initialize: %d data stores do not match %d catalog archetypes; ")
+				TEXT("state ids and runtime executors would be indexed inconsistently."),
+				context.dataStores->Num(), context.entityCatalog->Num());
+			RuntimeStateData.Reset();
+			IsAllDataValid = false;
+			return;
+		}
+
+		if (!InitializeStateDataBufferIDs(*context.dataStores))
+		{
+			RuntimeStateData.Reset();
+			return;
+		}
+
+		if (!RegisterStateDataLegacy(*context.dataStores, context.getStateID, context.globalStateCount,
+			context.meshOrientation, context.world))
+		{
+			IsAllDataValid = false;
+		}
+	}
+
+	/** Runtime copies of the authored state data, one entry per archetype. */
+	const TArray<FFluxPrimeRuntimeArchetypeStateData>& GetRuntimeStateData() const { return RuntimeStateData; }
+
+	/** Runtime executor tables, indexed by archetype and then by global state id. */
+	const TArray<FFluxPrimeRuntimeDataStateMapping>& GetRuntimeDataStateMachine() const { return RuntimeDataStateMachine; }
+
 private:
-	/** Per-archetype deep copies of the asset's state data. Executors point only into these copies. */
-	UPROPERTY()
-	TArray<FFluxPrimeRuntimeArchetypeStateData> RuntimeStateData;
+	bool InitializeStateDataBufferIDs(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	{
+		EntityDataStateID.Init(INDEX_NONE, dataStores.Num());
+
+		int32 indexDataId = 0;
+		for (auto& dataStore : dataStores)
+		{
+			TryInitializedData(dataStore, DataTagConfig.EntityDataStateConfig, EntityDataStateID[indexDataId]);
+			indexDataId++;
+		}
+
+		return IsAllDataValid;
+	}
 
 	void InitializedStateData(TArray<FFluxPrimeArchetypeDataStore>& dataStores, int32 indexData, int32 targetState,
-		FInstancedStruct& sourceState, const FFluxPrimeMeshOrientationConfig* meshOrientation)
+		FInstancedStruct& sourceState, const FFluxPrimeMeshOrientationConfig* meshOrientation, UWorld* world,
+		TConstArrayView<FGameplayTag> GlobalStateTags)
 	{
 		if (!sourceState.IsValid()) return;
 
 		FFluxPrimeStateInitContext Context;
 		Context.DataStores = &dataStores;
 		Context.MeshOrientation = meshOrientation;
+		Context.World = world;
+		Context.GlobalStateTags = GlobalStateTags;
 
 		bool bRegistered = false;
 		for (const FFluxPrimeRegisteredStateType& Entry : FFluxPrimeStateMachineRegistry::Get().GetStateTypes())
@@ -71,7 +196,7 @@ private:
 	}
 	 
 	void InitializedTransitionData(TArray<FFluxPrimeArchetypeDataStore>& dataStores, int32 indexData, int32 targetState,
-		FInstancedStruct& sourceTransition, const FGetStateID getStateID)
+		FInstancedStruct& sourceTransition, TConstArrayView<FGameplayTag> GlobalStateTags, const FGetStateID& getStateID)
 	{
 		if (!sourceTransition.IsValid()) return;
 
@@ -92,12 +217,42 @@ private:
 
 		FFluxPrimeTransitionInitContext Context;
 		Context.DataStores = &dataStores;
-		Context.GetStateID = getStateID;
+		Context.GlobalStateTags = GlobalStateTags;
+		if (GlobalStateTags.IsEmpty())
+		{
+			Context.GetStateID = getStateID;
+		}
 		Entry->Init(sourceTransition, Context);
 	}
+
+	void RegisterCompiledStateData(TArray<FFluxPrimeArchetypeDataStore>& dataStores,
+		TConstArrayView<FGameplayTag> GlobalStateTags, const TArray<TArray<int32>>& SlotMappings,
+		const FFluxPrimeMeshOrientationConfig* meshOrientation, UWorld* world)
+	{
+		const int32 globalStateCount = GlobalStateTags.Num();
+		const int32 entityCatalogCount = RuntimeStateData.Num();
+		RuntimeDataStateMachine.Init(FFluxPrimeRuntimeDataStateMapping(), entityCatalogCount);
+
+		for (int32 indexCatalog = 0; indexCatalog < entityCatalogCount; ++indexCatalog)
+		{
+			TArray<FFluxPrimeStateDataEditor>& tempData = RuntimeStateData[indexCatalog].StateData;
+			const TArray<int32>& archetypeSlots = SlotMappings[indexCatalog];
+			RuntimeDataStateMachine[indexCatalog].State.SetNum(globalStateCount);
+			RuntimeDataStateMachine[indexCatalog].Transition.SetNum(globalStateCount);
+
+			for (int32 slotIndex = 0; slotIndex < tempData.Num(); ++slotIndex)
+			{
+				const int32 targetState = archetypeSlots[slotIndex];
+				InitializedStateData(dataStores, indexCatalog, targetState, tempData[slotIndex].State,
+					meshOrientation, world, GlobalStateTags);
+				InitializedTransitionData(dataStores, indexCatalog, targetState, tempData[slotIndex].Transition,
+					GlobalStateTags, FGetStateID());
+			}
+		}
+	}
 	
-	bool RegisterStateData(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const FGetStateID getStateID,
-		int32 globalStateCount, const FFluxPrimeMeshOrientationConfig* meshOrientation)
+	bool RegisterStateDataLegacy(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const FGetStateID& getStateID,
+		int32 globalStateCount, const FFluxPrimeMeshOrientationConfig* meshOrientation, UWorld* world)
 	{
 		if (globalStateCount <= 0)
 		{
@@ -130,7 +285,7 @@ private:
 			for (auto& pair : tempData)
 			{
 				const int32 targetState = getStateID(pair.IdentityState);
-				if (targetState == INDEX_NONE || targetState >= globalStateCount)
+				if (targetState == INDEX_NONE || targetState < 0 || targetState >= globalStateCount)
 				{
 					UE_LOG(LogFluxPrime, Error,
 						TEXT("State machine system cannot initialize archetype %d: state tag '%s' is not registered ")
@@ -152,8 +307,10 @@ private:
 
 				stateAssigned[targetState] = true;
 
-				InitializedStateData(dataStores, indexCatalog, targetState, pair.State, meshOrientation);
-				InitializedTransitionData(dataStores, indexCatalog, targetState, pair.Transition, getStateID);
+				InitializedStateData(dataStores, indexCatalog, targetState, pair.State, meshOrientation, world,
+					TConstArrayView<FGameplayTag>());
+				InitializedTransitionData(dataStores, indexCatalog, targetState, pair.Transition,
+					TConstArrayView<FGameplayTag>(), getStateID);
 			}
 		}
 
@@ -183,55 +340,8 @@ private:
 
 		return true;
 	}
-	
-public:
-	void Initialized(FFluxPrimeCrowdsStateMachineSystemContext context)
-	{
-		check(context.getStateID);
-		check(context.entityCatalog);
-		check(context.dataStores);
 
-		IsAllDataValid = true;
-		EntityDataStateID.Reset();
-		// Executors point into RuntimeStateData; drop both together so a failed rebuild cannot leave stale pointers.
-		RuntimeDataStateMachine.Reset();
-
-		if (!BuildRuntimeStateData(*context.entityCatalog))
-		{
-			IsAllDataValid = false;
-			return;
-		}
-
-		if (context.dataStores->Num() != context.entityCatalog->Num())
-		{
-			UE_LOG(LogFluxPrime, Warning,
-				TEXT("State machine system cannot initialize: %d data stores do not match %d catalog archetypes; ")
-				TEXT("state ids and runtime executors would be indexed inconsistently."),
-				context.dataStores->Num(), context.entityCatalog->Num());
-			IsAllDataValid = false;
-			return;
-		}
-		
-		EntityDataStateID.Init(INDEX_NONE, context.dataStores->Num());
-
-		int32 indexDataId = 0;
-		for (auto& dataStore : *context.dataStores)
-		{
-			TryInitializedData(dataStore, DataTagConfig.EntityDataStateConfig, EntityDataStateID[indexDataId]);
-			indexDataId++;
-		}
-
-		if (!IsAllDataValid) return;
-
-		if (!RegisterStateData(*context.dataStores, context.getStateID, context.globalStateCount, context.meshOrientation))
-		{
-			IsAllDataValid = false;
-		}
-	}
-
-	/** Runtime copies of the authored state data, one entry per archetype. */
-	const TArray<FFluxPrimeRuntimeArchetypeStateData>& GetRuntimeStateData() const { return RuntimeStateData; }
-
-	/** Runtime executor tables, indexed by archetype and then by global state id. */
-	const TArray<FFluxPrimeRuntimeDataStateMapping>& GetRuntimeDataStateMachine() const { return RuntimeDataStateMachine; }
+	/** Per-archetype deep copies of the asset's state data. Executors point only into these copies. */
+	UPROPERTY()
+	TArray<FFluxPrimeRuntimeArchetypeStateData> RuntimeStateData;
 };

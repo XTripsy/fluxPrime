@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "fluxPrime.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "Generics/Systems/Animation/FluxPrimeNotifyBase.h"
@@ -13,17 +14,17 @@ struct FLUXPRIMECROWDS_API FNotifyAbilityDataTagConfig
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataRequestNotifyConfig;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataRequestAbilityConfig;
-
 	bool IsValid() const
 	{
 		return EntityDataRequestNotifyConfig.EntityDataTag.IsValid() 
 		   && EntityDataRequestAbilityConfig.EntityDataTag.IsValid();
 	}
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataRequestNotifyConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataRequestAbilityConfig;
 };
 
 USTRUCT()
@@ -31,7 +32,10 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifyAbilityContext
 {
 	GENERATED_BODY()
 	
-	FGetNotifyID getNotifyID;
+	/** Preferred borrowed notify tag table (index == runtime int32 notify ID). */
+	TConstArrayView<FGameplayTag> GlobalNotifyTags;
+
+	FGetNotifyID getNotifyID = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
 };
 
@@ -41,27 +45,29 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifyAbility : public FFluxPrimeNoti
 	GENERATED_BODY()
 	
 public:
-	UPROPERTY(EditAnywhere)
-	FNotifyAbilityDataTagConfig DataTagConfig;
-
-	TArray<int16> EntityDataRequestNotifyID, EntityDataRequestAbilityID;
-	
-public:
 	void Initialized(FFluxPrimeCrowdsNotifyAbilityContext context)
 	{
-		check(context.getNotifyID);
 		check(context.dataStores);
 		
 		IsAllDataValid = true;
 		NotifyID = INDEX_NONE;
 		
-		int32 countData = context.dataStores->Num();
+		const int32 countData = context.dataStores->Num();
 		EntityDataRequestNotifyID.Init(0, countData);
 		EntityDataRequestAbilityID.Init(0, countData);
 		
-		NotifyID = context.getNotifyID(NotifyTag);
-		if (NotifyID == INDEX_NONE)
+		if (!context.GlobalNotifyTags.IsEmpty())
 		{
+			NotifyID = FFluxPrimeGlobalNotifyTable::FindNotifyID(context.GlobalNotifyTags, NotifyTag);
+		}
+		else if (context.getNotifyID)
+		{
+			NotifyID = context.getNotifyID(NotifyTag);
+		}
+
+		if (NotifyID < 0)
+		{
+			NotifyID = INDEX_NONE;
 			IsAllDataValid = false;
 		}
 		
@@ -97,4 +103,9 @@ public:
 		entityDataRequestAbility[indexMember].ValueBool = true;
 		entityDataRequestNotify[indexMember].ValueInt32 = INDEX_NONE;
 	}
+
+	UPROPERTY(EditAnywhere)
+	FNotifyAbilityDataTagConfig DataTagConfig;
+
+	TArray<int16> EntityDataRequestNotifyID, EntityDataRequestAbilityID;
 };

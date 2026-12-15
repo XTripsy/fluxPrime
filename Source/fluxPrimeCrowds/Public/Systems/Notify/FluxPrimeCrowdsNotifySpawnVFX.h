@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "fluxPrime.h"
 #include "NiagaraDataChannel.h"
 #include "FluxPrimeCrowdsVFXSubsystem.h"
@@ -19,17 +20,17 @@ struct FLUXPRIMECROWDS_API FNotifySpawnVfxDataTagConfig
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataRequestNotifyConfig;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataLocationConfig;
-	
 	bool IsValid() const
 	{
 		return EntityDataRequestNotifyConfig.EntityDataTag.IsValid()
 			&& EntityDataLocationConfig.EntityDataTag.IsValid();
 	}
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataRequestNotifyConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataLocationConfig;
 };
 
 USTRUCT()
@@ -40,6 +41,9 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifySpawnVFXContext
 	UPROPERTY()
 	TObjectPtr<UWorld> world = nullptr;
 	
+	/** Preferred borrowed notify tag table (index == runtime int32 notify ID). */
+	TConstArrayView<FGameplayTag> GlobalNotifyTags;
+
 	FGetNotifyID getNotifyID = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
 };
@@ -53,20 +57,28 @@ public:
 	void Initialized(FFluxPrimeCrowdsNotifySpawnVFXContext context)
 	{
 		check(context.world);
-		check(context.getNotifyID);
 		check(context.dataStores);
 		
 		IsAllDataValid = true;
 		NotifyID = INDEX_NONE;
 		
-		int32 countData = context.dataStores->Num();
+		const int32 countData = context.dataStores->Num();
 		EntityDataLocationID.Init(0, countData);
 		EntityDataRequestNotifyID.Init(0, countData);
 		
 		World = context.world;
-		NotifyID = context.getNotifyID(NotifyTag);
-		if (NotifyID == INDEX_NONE)
+		if (!context.GlobalNotifyTags.IsEmpty())
 		{
+			NotifyID = FFluxPrimeGlobalNotifyTable::FindNotifyID(context.GlobalNotifyTags, NotifyTag);
+		}
+		else if (context.getNotifyID)
+		{
+			NotifyID = context.getNotifyID(NotifyTag);
+		}
+
+		if (NotifyID < 0)
+		{
+			NotifyID = INDEX_NONE;
 			IsAllDataValid = false;
 		}
 

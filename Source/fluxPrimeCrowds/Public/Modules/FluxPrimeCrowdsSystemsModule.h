@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "fluxPrime.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
@@ -48,6 +49,10 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSystemsModuleContext
 	bool hasAuthority = false;
 	/** Size of the manager's global state table, shared by animation and state-machine registration. */
 	int32 globalStateCount = 0;
+
+	/** Preferred borrowed tag tables (index == runtime state/notify ID). */
+	TConstArrayView<FGameplayTag> GlobalStateTags;
+	TConstArrayView<FGameplayTag> GlobalNotifyTags;
 	
 	FGetStateID getStateID = nullptr;
 	FGetNotifyID getNotifyID = nullptr;
@@ -109,47 +114,89 @@ public:
 		return (*executorIndices)[0];
 	}
 
+	/** Number of registered child systems whose IsAllDataValid was false on the last InitializeSystems call. */
+	int32 GetFailedSystemInitCount() const { return FailedSystemInitCount; }
+
+	/** True when at least one registered child system failed initialization on the last InitializeSystems call. */
+	bool HasFailedSystemInit() const { return FailedSystemInitCount > 0; }
+
 	/**
 	 * Visual interpolation currently writes the simulation position buffer, so its order is part of
 	 * gameplay behavior. See Docs/DECISIONS/REF-032-visual-interpolation.md.
 	 */
 	void ValidateSystemOrder() const
 	{
-		const int32 InterpolationOrder = GetSystemOrder<FFluxPrimeVisualInterpolationSystem>();
-		if (InterpolationOrder == INDEX_NONE) return;
-
-		auto RequireBefore = [this, InterpolationOrder](int32 PrerequisiteOrder, const TCHAR* Name)
+		TArray<int32> InterpolationIndices;
+		for (int32 ExecutorIndex = 0; ExecutorIndex < RegisteredSystemFragments.Num(); ++ExecutorIndex)
 		{
-			if (PrerequisiteOrder == INDEX_NONE || PrerequisiteOrder < InterpolationOrder) return;
+			const FInstancedStruct* Fragment = RegisteredSystemFragments[ExecutorIndex];
+			const FFluxPrimeBaseSystem* BaseSystem = Fragment ? Fragment->GetPtr<FFluxPrimeBaseSystem>() : nullptr;
+			if (BaseSystem && BaseSystem->GetOrderClass() == EFluxPrimeOrderClass::Interpolation)
+			{
+				InterpolationIndices.Add(ExecutorIndex);
+			}
+		}
 
-			UE_LOG(LogFluxPrime, Error,
-				TEXT("System order: %s (index %d) must run before FFluxPrimeVisualInterpolationSystem (index %d). ")
-				TEXT("Interpolation writes the simulation position buffer, so this order changes gameplay. ")
-				TEXT("See Docs/DECISIONS/REF-032-visual-interpolation.md."),
-				Name, PrerequisiteOrder, InterpolationOrder);
-		};
-
-		RequireBefore(GetSystemOrder<FFluxPrimeMovementSystem>(), TEXT("FFluxPrimeMovementSystem"));
-		RequireBefore(GetSystemOrder<FFluxPrimeGroundHeightSystem>(), TEXT("FFluxPrimeGroundHeightSystem"));
-		RequireBefore(GetSystemOrder<FFluxPrimeRaycastSystem>(), TEXT("FFluxPrimeRaycastSystem"));
-		RequireBefore(GetSystemOrder<FFluxPrimeCrowdsTargetSystem>(), TEXT("FFluxPrimeCrowdsTargetSystem"));
-		RequireBefore(GetSystemOrder<FFluxPrimeCrowdsSnapshotSystem>(), TEXT("FFluxPrimeCrowdsSnapshotSystem"));
-
-		const int32 RenderOrder = GetSystemOrder<FFluxPrimeRenderSystem>();
-		if (RenderOrder != INDEX_NONE && RenderOrder < InterpolationOrder)
+		if (InterpolationIndices.IsEmpty())
 		{
-			UE_LOG(LogFluxPrime, Error,
-				TEXT("System order: FFluxPrimeRenderSystem (index %d) must run after FFluxPrimeVisualInterpolationSystem (index %d). ")
-				TEXT("Otherwise rendering is one frame behind the interpolated position."),
-				RenderOrder, InterpolationOrder);
+			return;
+		}
+
+		for (const int32 InterpolationOrder : InterpolationIndices)
+		{
+			const FInstancedStruct* InterpFragment = RegisteredSystemFragments[InterpolationOrder];
+			const FString InterpName = (InterpFragment && InterpFragment->GetScriptStruct())
+				? InterpFragment->GetScriptStruct()->GetStructCPPName()
+				: TEXT("FFluxPrimeVisualInterpolationSystem");
+
+			for (int32 ExecutorIndex = 0; ExecutorIndex < RegisteredSystemFragments.Num(); ++ExecutorIndex)
+			{
+				if (ExecutorIndex == InterpolationOrder)
+				{
+					continue;
+				}
+
+				const FInstancedStruct* Fragment = RegisteredSystemFragments[ExecutorIndex];
+				const FFluxPrimeBaseSystem* BaseSystem = Fragment ? Fragment->GetPtr<FFluxPrimeBaseSystem>() : nullptr;
+				if (!BaseSystem)
+				{
+					continue;
+				}
+
+				const EFluxPrimeOrderClass OrderClass = BaseSystem->GetOrderClass();
+				const FString SystemName = Fragment->GetScriptStruct()
+					? Fragment->GetScriptStruct()->GetStructCPPName()
+					: TEXT("UnknownSystem");
+
+				if (FluxPrimeCapabilities::MustRunBeforeInterpolation(OrderClass))
+				{
+					if (ExecutorIndex > InterpolationOrder)
+					{
+						UE_LOG(LogFluxPrime, Error,
+							TEXT("System order: %s (index %d) must run before %s (index %d). ")
+							TEXT("Interpolation writes the simulation position buffer, so this order changes gameplay. ")
+							TEXT("See Docs/DECISIONS/REF-032-visual-interpolation.md."),
+							*SystemName, ExecutorIndex, *InterpName, InterpolationOrder);
+					}
+				}
+				else if (OrderClass == EFluxPrimeOrderClass::Render && ExecutorIndex < InterpolationOrder)
+				{
+					UE_LOG(LogFluxPrime, Error,
+						TEXT("System order: %s (index %d) must run after %s (index %d). ")
+						TEXT("Otherwise rendering is one frame behind the interpolated position."),
+						*SystemName, ExecutorIndex, *InterpName, InterpolationOrder);
+				}
+			}
 		}
 	}
 	
 	void InitializeSystems(FFluxPrimeCrowdsSystemsModuleContext context)
 	{
 		IsAllDataValid = false;
+		FailedSystemInitCount = 0;
 		StartInitializedSystem(0);
 		SystemFragmentsIndex.Reset();
+		RegisteredSystemFragments.Reset();
 		if (!SystemsConfiguration)
 		{
 			UE_LOG(LogFluxPrime, Error, TEXT("Crowds systems module cannot initialize: SystemsConfiguration is not set."));
@@ -175,6 +222,8 @@ public:
 		SystemFragments = SystemsConfiguration->SystemFragments;
 		
 		SystemFragmentsIndex.Reset();
+		RegisteredSystemFragments.Reset();
+		RegisteredSystemFragments.Reserve(SystemFragments.Num());
 		StartInitializedSystem(SystemFragments.Num());
 		
 		for (int i = 0; i < SystemFragments.Num(); ++i)
@@ -245,9 +294,18 @@ public:
 				tempContext.world = context.world;
 				tempContext.componentsISMC = context.crowdsComponents;
 				tempContext.resolvedAnimationData = context.resolvedAnimationData;
-				tempContext.getStateID = context.getStateID;
-				tempContext.getNotifyID = context.getNotifyID;
-				tempContext.globalStateCount = context.globalStateCount;
+				tempContext.GlobalStateTags = context.GlobalStateTags;
+				tempContext.GlobalNotifyTags = context.GlobalNotifyTags;
+				if (context.GlobalStateTags.IsEmpty())
+				{
+					tempContext.getStateID = context.getStateID;
+					tempContext.getNotifyID = context.getNotifyID;
+					tempContext.globalStateCount = context.globalStateCount;
+				}
+				else
+				{
+					tempContext.globalStateCount = context.GlobalStateTags.Num();
+				}
 				tempContext.dataStores = context.dataStores;
 				
 				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
@@ -263,7 +321,11 @@ public:
 				
 				FFluxPrimeAnimationNotifySystemsContext tempContext;
 				tempContext.world = context.world;
-				tempContext.getNotifyID = context.getNotifyID;
+				tempContext.GlobalNotifyTags = context.GlobalNotifyTags;
+				if (context.GlobalNotifyTags.IsEmpty())
+				{
+					tempContext.getNotifyID = context.getNotifyID;
+				}
 				tempContext.dataStores = context.dataStores;
 				
 				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
@@ -353,8 +415,17 @@ public:
 				const int32 executorIndex = RegisterSystemFragment<FFluxPrimeCrowdsStateMachineSystem>(fragment);
 				
 				FFluxPrimeCrowdsStateMachineSystemContext tempContext;
-				tempContext.getStateID = context.getStateID;
-				tempContext.globalStateCount = context.globalStateCount;
+				tempContext.world = context.world;
+				tempContext.GlobalStateTags = context.GlobalStateTags;
+				if (context.GlobalStateTags.IsEmpty())
+				{
+					tempContext.getStateID = context.getStateID;
+					tempContext.globalStateCount = context.globalStateCount;
+				}
+				else
+				{
+					tempContext.globalStateCount = context.GlobalStateTags.Num();
+				}
 				tempContext.entityCatalog = context.entityCatalog;
 				tempContext.dataStores = context.dataStores;
 				tempContext.meshOrientation = &SystemsConfiguration->MeshOrientation;
@@ -451,8 +522,49 @@ public:
 		BindSharedPreMovementSpatialGrid();
 		ValidateSystemOrder();
 
+		FailedSystemInitCount = 0;
+		for (int32 ExecutorIndex = 0; ExecutorIndex < RegisteredSystemFragments.Num(); ++ExecutorIndex)
+		{
+			const FInstancedStruct* Fragment = RegisteredSystemFragments[ExecutorIndex];
+			const FFluxPrimeBaseSystem* BaseSystem = Fragment ? Fragment->GetPtr<FFluxPrimeBaseSystem>() : nullptr;
+			if (!BaseSystem || BaseSystem->IsAllDataValid)
+			{
+				continue;
+			}
+
+			++FailedSystemInitCount;
+			const FString SystemName = Fragment->GetScriptStruct()
+				? Fragment->GetScriptStruct()->GetStructCPPName()
+				: TEXT("UnknownSystem");
+			UE_LOG(LogFluxPrime, Warning,
+				TEXT("Crowds systems module: child system %s (executor index %d) failed initialization ")
+				TEXT("(IsAllDataValid == false) and will skip execution."),
+				*SystemName, ExecutorIndex);
+		}
+
+		if (FailedSystemInitCount > 0)
+		{
+			UE_LOG(LogFluxPrime, Warning,
+				TEXT("Crowds systems module initialized with %d of %d registered child system(s) invalid."),
+				FailedSystemInitCount, RegisteredSystemFragments.Num());
+		}
+
 		IsAllDataValid = true;
 		EndInitializedSystem();
+	}
+
+protected:
+	template<typename T>
+	int32 RegisterSystemFragment(FInstancedStruct& fragment)
+	{
+		const int32 executorIndex = RegisterSystem<T>(fragment);
+		SystemFragmentsIndex.FindOrAdd(T::StaticStruct()).Add(executorIndex);
+		if (RegisteredSystemFragments.Num() <= executorIndex)
+		{
+			RegisteredSystemFragments.SetNumZeroed(executorIndex + 1);
+		}
+		RegisteredSystemFragments[executorIndex] = &fragment;
+		return executorIndex;
 	}
 
 private:
@@ -462,14 +574,6 @@ private:
 		if (!SystemConfig) return false;
 		return (bIsAuthority && SystemConfig->AvailableOnLocalServer) ||
 			   (!bIsAuthority && SystemConfig->AvailableOnLocalClient);
-	}
-
-	template<typename T>
-	int32 RegisterSystemFragment(FInstancedStruct& fragment)
-	{
-		const int32 executorIndex = RegisterSystem<T>(fragment);
-		SystemFragmentsIndex.FindOrAdd(T::StaticStruct()).Add(executorIndex);
-		return executorIndex;
 	}
 
 	static FFluxPrimeSpatialGridSystem* FindSpatialGridProperty(const UScriptStruct* SystemStruct, void* SystemInstance)
@@ -555,4 +659,10 @@ private:
 
 	/** Executor indices per system type, in registration (asset) order. Duplicate types are supported. */
 	TMap<const UScriptStruct*, TArray<int32>> SystemFragmentsIndex;
+
+	/** Registered system fragments in execution (executorIndex) order, mirrored alongside SystemExecutors. */
+	TArray<const FInstancedStruct*> RegisteredSystemFragments;
+
+	/** Count of registered child systems whose IsAllDataValid evaluated to false on the last InitializeSystems call. */
+	int32 FailedSystemInitCount = 0;
 };

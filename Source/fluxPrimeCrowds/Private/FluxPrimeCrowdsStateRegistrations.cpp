@@ -46,7 +46,11 @@ void InitializeCrowdsTransitionWrapper(FInstancedStruct& Data, const FFluxPrimeT
 	if (!Context.DataStores) return;
 
 	FFluxPrimeCrowdsStateTransitionContext WrapperContext;
-	WrapperContext.getStateID = Context.GetStateID;
+	WrapperContext.GlobalStateTags = Context.GlobalStateTags;
+	if (WrapperContext.GlobalStateTags.IsEmpty())
+	{
+		WrapperContext.getStateID = Context.GetStateID;
+	}
 	WrapperContext.dataStores = Context.DataStores;
 	Data.GetMutable<FFluxPrimeCrowdsStateTransition>().Initialized(WrapperContext);
 }

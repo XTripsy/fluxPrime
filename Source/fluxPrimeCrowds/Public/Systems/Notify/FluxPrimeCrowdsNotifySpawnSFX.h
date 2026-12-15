@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "fluxPrime.h"
 #include "Generics/Systems/Animation/FluxPrimeNotifyBase.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
@@ -15,17 +16,17 @@ struct FLUXPRIMECROWDS_API FNotifySpawnSfxDataTagConfig
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataRequestNotifyConfig;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataLocationConfig;
-
 	bool IsValid() const
 	{
 		return EntityDataRequestNotifyConfig.EntityDataTag.IsValid()
 			&& EntityDataLocationConfig.EntityDataTag.IsValid();
 	}
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataRequestNotifyConfig;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataLocationConfig;
 };
 
 USTRUCT()
@@ -36,6 +37,9 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifySpawnSFXContext
 	UPROPERTY()
 	TObjectPtr<UWorld> world = nullptr;
 	
+	/** Preferred borrowed notify tag table (index == runtime int32 notify ID). */
+	TConstArrayView<FGameplayTag> GlobalNotifyTags;
+
 	FGetNotifyID getNotifyID = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
 };
@@ -46,28 +50,9 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifySpawnSFX : public FFluxPrimeNot
 	GENERATED_BODY()
 	
 public:
-	UPROPERTY(EditAnywhere)
-	FNotifySpawnSfxDataTagConfig DataTagConfig;
-	
-	UPROPERTY(EditAnywhere)
-	TObjectPtr<USoundBase> SFXSystem = nullptr;
-
-	UPROPERTY(EditAnywhere, Category = "SFX", meta = (ClampMin = "0.0", Units = "cm"))
-	float MaxDistance = 5000.0f;
-
-	UPROPERTY(EditAnywhere, Category = "SFX", meta = (ClampMin = "1"))
-	int32 MaxSoundsPerFrame = 4;
-	
-	UPROPERTY()
-	TObjectPtr<UWorld> World = nullptr;
-
-	TArray<int16> EntityDataRequestNotifyID, EntityDataLocationID;
-
-public:
 	void Initialized(FFluxPrimeCrowdsNotifySpawnSFXContext context)
 	{
 		check(context.world);
-		check(context.getNotifyID);
 		check(context.dataStores);
 		
 		IsAllDataValid = true;
@@ -80,9 +65,18 @@ public:
 		EntityDataLocationID.Init(0, countData);
 		
 		World = context.world;
-		NotifyID = context.getNotifyID(NotifyTag);
-		if (NotifyID == INDEX_NONE)
+		if (!context.GlobalNotifyTags.IsEmpty())
 		{
+			NotifyID = FFluxPrimeGlobalNotifyTable::FindNotifyID(context.GlobalNotifyTags, NotifyTag);
+		}
+		else if (context.getNotifyID)
+		{
+			NotifyID = context.getNotifyID(NotifyTag);
+		}
+
+		if (NotifyID < 0)
+		{
+			NotifyID = INDEX_NONE;
 			IsAllDataValid = false;
 		}
 
@@ -148,6 +142,23 @@ public:
 		++SoundsPlayedThisFrame;
 		UGameplayStatics::PlaySoundAtLocation(World, SFXSystem, Location);
 	}
+
+	UPROPERTY(EditAnywhere)
+	FNotifySpawnSfxDataTagConfig DataTagConfig;
+	
+	UPROPERTY(EditAnywhere)
+	TObjectPtr<USoundBase> SFXSystem = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "SFX", meta = (ClampMin = "0.0", Units = "cm"))
+	float MaxDistance = 5000.0f;
+
+	UPROPERTY(EditAnywhere, Category = "SFX", meta = (ClampMin = "1"))
+	int32 MaxSoundsPerFrame = 4;
+	
+	UPROPERTY()
+	TObjectPtr<UWorld> World = nullptr;
+
+	TArray<int16> EntityDataRequestNotifyID, EntityDataLocationID;
 
 private:
 	uint64 LastSoundFrame = 0;
