@@ -6,6 +6,7 @@
 #include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Systems/FluxPrimeBaseSystem.h"
 #include "FluxPrimeBaseModule.generated.h"
 
 class UFluxPrimeSystemsConfiguration;
@@ -22,7 +23,7 @@ USTRUCT()
 struct FLUXPRIME_API FFluxPrimeBaseModule
 {
 	GENERATED_BODY()
-	
+
 public:
 	virtual ~FFluxPrimeBaseModule() = default;
 
@@ -38,10 +39,29 @@ public:
 	/** Systems module override; nullptr by default. */
 	virtual const UFluxPrimeSystemsConfiguration* GetSystemsConfiguration() const { return nullptr; }
 
+	/** Programmatic datastore consumers declared by this module for generic validation. */
+	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const
+	{
+	}
+
 	/** Module invariants validated by the neutral orchestration layer. */
 	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
 		TArray<FFluxPrimeConfigDiagnostic>& Out) const
 	{
+	}
+
+	void ExecuteModule(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+	{
+		if (IsAllDataValid && !SystemExecutors.IsEmpty() && IsInitializedDone)
+		{
+			for (auto& pair : SystemExecutors)
+			{
+				if (pair.Execute && pair.Data)
+				{
+					pair.Execute(*pair.Data, deltaTime, dataStores);
+				}
+			}
+		}
 	}
 
 	bool IsAllDataValid = true;
@@ -58,22 +78,7 @@ protected:
 			*dataConfig.EntityDataTag.ToString(),
 			dataConfig.ExpectedStructType ? *dataConfig.ExpectedStructType->GetName() : TEXT("null"));
 	}
-	
-private:
-	bool IsInitializedDone = false;
-	TArray<FSystemExecutor> SystemExecutors;
-	
-private:
-	template<typename T>
-	static void ExecuteSystem(FInstancedStruct& data, const float deltaTime, 
-		TArray<FFluxPrimeArchetypeDataStore>& dataStore)
-	{
-		T& system = data.GetMutable<T>();
 
-		system.ExecuteSystem(deltaTime, dataStore);
-	}
-	
-protected:
 	template<typename T>
 	int32 RegisterSystem(FInstancedStruct& source)
 	{
@@ -83,33 +88,67 @@ protected:
 
 		return SystemExecutors.Add(MoveTemp(executor));
 	}
-	
+
+	/** Registers any FFluxPrimeBaseSystem-derived struct via 1 virtual ExecuteSystem call per frame. */
+	int32 RegisterSystemGeneric(FInstancedStruct& Source)
+	{
+		if (!Source.GetMutablePtr<FFluxPrimeBaseSystem>())
+		{
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("Module cannot register generic system fragment: struct '%s' does not derive from FFluxPrimeBaseSystem."),
+				Source.GetScriptStruct() ? *Source.GetScriptStruct()->GetName() : TEXT("null"));
+			return INDEX_NONE;
+		}
+
+		FSystemExecutor Executor;
+		Executor.Data = &Source;
+		Executor.Execute = &ExecuteSystemGeneric;
+		return SystemExecutors.Add(MoveTemp(Executor));
+	}
+
 	FSystemExecutor& GetSystemExecutor(uint32 index)
 	{
 		return SystemExecutors[index];
 	}
-	
+
+	const FSystemExecutor& GetSystemExecutor(uint32 index) const
+	{
+		return SystemExecutors[index];
+	}
+
+	int32 GetSystemExecutorCount() const
+	{
+		return SystemExecutors.Num();
+	}
+
 	void StartInitializedSystem(uint32 count)
 	{
 		IsInitializedDone = false;
 		SystemExecutors.Reset();
 		SystemExecutors.Reserve(count);
 	}
-	
+
 	void EndInitializedSystem()
 	{
 		IsInitializedDone = true;
 	}
-	
-public:
-	void ExecuteModule(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores)
+
+private:
+	template<typename T>
+	static void ExecuteSystem(FInstancedStruct& data, const float deltaTime,
+		TArray<FFluxPrimeArchetypeDataStore>& dataStore)
 	{
-		if (IsAllDataValid && !SystemExecutors.IsEmpty() && IsInitializedDone)
-		{
-			for (auto& pair : SystemExecutors)
-			{
-				pair.Execute(*pair.Data, deltaTime ,dataStores);
-			}
-		}
+		T& system = data.GetMutable<T>();
+
+		system.ExecuteSystem(deltaTime, dataStore);
 	}
+
+	static void ExecuteSystemGeneric(FInstancedStruct& Data, const float DeltaTime,
+		TArray<FFluxPrimeArchetypeDataStore>& DataStores)
+	{
+		Data.GetMutable<FFluxPrimeBaseSystem>().ExecuteSystem(DeltaTime, DataStores);
+	}
+
+	bool IsInitializedDone = false;
+	TArray<FSystemExecutor> SystemExecutors;
 };
