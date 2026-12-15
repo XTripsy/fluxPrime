@@ -45,7 +45,7 @@ void UFluxPrimeBaseWorldSubsystem::HandleWorldInitializedActors(const UWorld::FA
 	{
 		const UWorld* World = GetWorld();
 		UE_LOG(LogFluxPrime, Error,
-			TEXT("No AFluxPrimeBaseController found in world %s; crowds actions cannot be dispatched."),
+			TEXT("No AFluxPrimeBaseController found in world %s; fluxPrime actions cannot be dispatched."),
 			World ? *World->GetName() : TEXT("unknown"));
 	}
 }

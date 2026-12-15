@@ -27,7 +27,8 @@ void DebugCommand(const TArray<FString>& Args, UWorld* World, int32 Mode)
 		}
 	}
 }
-FAutoConsoleCommandWithWorldAndArgs DebugMaster(TEXT("Flux.Debug.Crowds"), TEXT("Enable debug: <0|1>"), FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W){ DebugCommand(A,W,0); }));
+FAutoConsoleCommandWithWorldAndArgs DebugEnable(TEXT("Flux.Debug.Enable"), TEXT("Enable debug: <0|1>"), FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W){ DebugCommand(A,W,0); }));
+FAutoConsoleCommandWithWorldAndArgs DebugCrowdsAlias(TEXT("Flux.Debug.Crowds"), TEXT("Enable debug (deprecated alias for Flux.Debug.Enable): <0|1>"), FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W){ DebugCommand(A,W,0); }));
 FAutoConsoleCommandWithWorldAndArgs DebugList(TEXT("Flux.Debug.List"), TEXT("List runtime debug entries"), FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W){ DebugCommand(A,W,1); }));
 FAutoConsoleCommandWithWorldAndArgs DebugSet(TEXT("Flux.Debug.Set"), TEXT("Toggle entry: <index> <0|1>"), FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W){ DebugCommand(A,W,2); }));
 }

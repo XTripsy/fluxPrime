@@ -424,7 +424,7 @@ private:
         IsAllDataValid = false;
         UE_LOG(LogFluxPrime, Error,
             TEXT("Data tag '%s' (expected struct '%s') was not found in this archetype's data store. ")
-            TEXT("The owning system will not run. Add the tag and its struct to UFluxPrimeDataStoreIdentity."),
+            TEXT("The owning system will not run. Add the tag and its struct to UFluxPrimeDataStoreConfiguration."),
             *dataTag.ToString(),
             dataType ? *dataType->GetName() : TEXT("null"));
     }
