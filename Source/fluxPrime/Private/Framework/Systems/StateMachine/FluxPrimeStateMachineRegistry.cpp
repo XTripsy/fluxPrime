@@ -17,6 +17,39 @@ namespace
 	{
 		return Entry.DomainName == DomainName && Entry.GetStruct == Other.GetStruct;
 	}
+
+	template <typename TEntry>
+	TArray<UScriptStruct*> CollectRegisteredStructs(const TArray<TEntry>& Entries, const FName DomainName,
+		const bool bIncludeNeutral)
+	{
+		TArray<UScriptStruct*> Structs;
+		for (const TEntry& Entry : Entries)
+		{
+			if (Entry.DomainName == DomainName && Entry.GetStruct)
+			{
+				if (UScriptStruct* Struct = Entry.GetStruct())
+				{
+					Structs.AddUnique(Struct);
+				}
+			}
+		}
+
+		if (bIncludeNeutral)
+		{
+			for (const TEntry& Entry : Entries)
+			{
+				if (Entry.DomainName.IsNone() && Entry.GetStruct)
+				{
+					if (UScriptStruct* Struct = Entry.GetStruct())
+					{
+						Structs.AddUnique(Struct);
+					}
+				}
+			}
+		}
+
+		return Structs;
+	}
 }
 
 FFluxPrimeStateMachineRegistry& FFluxPrimeStateMachineRegistry::Get()
@@ -211,6 +244,17 @@ const FFluxPrimeDomainDescriptor* FFluxPrimeStateMachineRegistry::FindDomain(con
 	return nullptr;
 }
 
+bool FFluxPrimeStateMachineRegistry::AcceptsNeutralStates(const FName DomainName) const
+{
+	if (DomainName.IsNone())
+	{
+		return true;
+	}
+
+	const FFluxPrimeDomainDescriptor* Descriptor = FindDomain(DomainName);
+	return Descriptor != nullptr && Descriptor->bAcceptsNeutralStates;
+}
+
 UScriptStruct* FFluxPrimeStateMachineRegistry::GetDefaultTransitionWrapper(const FName Domain) const
 {
 	for (const FFluxPrimeRegisteredTransitionWrapperType& Entry : WrapperTypes)
@@ -220,47 +264,56 @@ UScriptStruct* FFluxPrimeStateMachineRegistry::GetDefaultTransitionWrapper(const
 			return Entry.GetStruct();
 		}
 	}
+
+	if (!Domain.IsNone() && AcceptsNeutralStates(Domain))
+	{
+		for (const FFluxPrimeRegisteredTransitionWrapperType& Entry : WrapperTypes)
+		{
+			if (Entry.DomainName.IsNone() && Entry.bDefaultWrapper && Entry.GetStruct)
+			{
+				return Entry.GetStruct();
+			}
+		}
+	}
+
 	return nullptr;
 }
 
 bool FFluxPrimeStateMachineRegistry::IsStateRegistered(const FName DomainName, const UScriptStruct* Type) const
 {
-	if (!Type) return false;
+	if (!Type)
+	{
+		return false;
+	}
+
+	const bool bIncludeNeutral = !DomainName.IsNone() && AcceptsNeutralStates(DomainName);
 	for (const FFluxPrimeRegisteredStateType& Entry : StateTypes)
 	{
-		if (Entry.DomainName == DomainName && Entry.GetStruct && Entry.GetStruct() == Type) return true;
+		if ((Entry.DomainName == DomainName || (bIncludeNeutral && Entry.DomainName.IsNone())) &&
+			Entry.GetStruct && Entry.GetStruct() == Type)
+		{
+			return true;
+		}
 	}
 	return false;
 }
 
 TArray<UScriptStruct*> FFluxPrimeStateMachineRegistry::GetRegisteredStateStructs(const FName DomainName) const
 {
-	TArray<UScriptStruct*> Structs;
-	for (const FFluxPrimeRegisteredStateType& Entry : StateTypes)
-	{
-		if (Entry.DomainName == DomainName && Entry.GetStruct()) Structs.Add(Entry.GetStruct());
-	}
-	return Structs;
+	const bool bIncludeNeutral = !DomainName.IsNone() && AcceptsNeutralStates(DomainName);
+	return CollectRegisteredStructs(StateTypes, DomainName, bIncludeNeutral);
 }
 
 TArray<UScriptStruct*> FFluxPrimeStateMachineRegistry::GetRegisteredTransitionStructs(const FName DomainName) const
 {
-	TArray<UScriptStruct*> Structs;
-	for (const FFluxPrimeRegisteredTransitionType& Entry : TransitionTypes)
-	{
-		if (Entry.DomainName == DomainName && Entry.GetStruct()) Structs.Add(Entry.GetStruct());
-	}
-	return Structs;
+	const bool bIncludeNeutral = !DomainName.IsNone() && AcceptsNeutralStates(DomainName);
+	return CollectRegisteredStructs(TransitionTypes, DomainName, bIncludeNeutral);
 }
 
 TArray<UScriptStruct*> FFluxPrimeStateMachineRegistry::GetRegisteredTransitionWrapperStructs(const FName DomainName) const
 {
-	TArray<UScriptStruct*> Structs;
-	for (const FFluxPrimeRegisteredTransitionWrapperType& Entry : WrapperTypes)
-	{
-		if (Entry.DomainName == DomainName && Entry.GetStruct()) Structs.Add(Entry.GetStruct());
-	}
-	return Structs;
+	const bool bIncludeNeutral = !DomainName.IsNone() && AcceptsNeutralStates(DomainName);
+	return CollectRegisteredStructs(WrapperTypes, DomainName, bIncludeNeutral);
 }
 
 const FFluxPrimeRegisteredStateType* FFluxPrimeStateMachineRegistry::FindState(const UScriptStruct* Type) const
@@ -268,7 +321,7 @@ const FFluxPrimeRegisteredStateType* FFluxPrimeStateMachineRegistry::FindState(c
 	if (!Type) return nullptr;
 	for (const FFluxPrimeRegisteredStateType& Entry : StateTypes)
 	{
-		if (Entry.GetStruct() == Type) return &Entry;
+		if (Entry.GetStruct && Entry.GetStruct() == Type) return &Entry;
 	}
 	return nullptr;
 }
@@ -278,7 +331,7 @@ const FFluxPrimeRegisteredTransitionType* FFluxPrimeStateMachineRegistry::FindTr
 	if (!Type) return nullptr;
 	for (const FFluxPrimeRegisteredTransitionType& Entry : TransitionTypes)
 	{
-		if (Entry.GetStruct() == Type) return &Entry;
+		if (Entry.GetStruct && Entry.GetStruct() == Type) return &Entry;
 	}
 	return nullptr;
 }
@@ -289,7 +342,7 @@ const FFluxPrimeRegisteredTransitionWrapperType* FFluxPrimeStateMachineRegistry:
 	if (!Type) return nullptr;
 	for (const FFluxPrimeRegisteredTransitionWrapperType& Entry : WrapperTypes)
 	{
-		if (Entry.GetStruct() == Type) return &Entry;
+		if (Entry.GetStruct && Entry.GetStruct() == Type) return &Entry;
 	}
 	return nullptr;
 }
