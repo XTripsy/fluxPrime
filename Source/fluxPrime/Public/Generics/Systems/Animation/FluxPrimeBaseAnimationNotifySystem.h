@@ -33,6 +33,29 @@ public:
 	/** Read-only access for editor validation; the serialized array stays protected. */
 	const TArray<FInstancedStruct>& GetNotifyFragments() const { return NotifyFragments; }
 
+	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const override
+	{
+		for (const FInstancedStruct& Fragment : NotifyFragments)
+		{
+			if (const FFluxPrimeNotifyBase* Notify = Fragment.GetPtr<FFluxPrimeNotifyBase>())
+			{
+				Notify->GetDataConsumers(Out);
+			}
+		}
+	}
+
+	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
+		TArray<FFluxPrimeConfigDiagnostic>& Out) const override
+	{
+		for (const FInstancedStruct& Fragment : NotifyFragments)
+		{
+			if (const FFluxPrimeNotifyBase* Notify = Fragment.GetPtr<FFluxPrimeNotifyBase>())
+			{
+				Notify->ValidateConfiguration(View, Out);
+			}
+		}
+	}
+
 	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Notify_Systems);
@@ -66,7 +89,7 @@ public:
 					pair.Execute(*pair.Data, indexDataID, indexEntity, dataStore);
 				}
 			}
-			
+
 			indexDataID++;
 		}
 	}
@@ -79,6 +102,25 @@ protected:
 		executor.Data = &source;
 		executor.Execute = &ExecuteNotify<T>;
 		executor.GetRequestDataID = &GetRequestNotifyID<T>;
+
+		return NotifyExecutors.Add(MoveTemp(executor));
+	}
+
+	/**
+	 * Registers any FFluxPrimeNotifyBase subclass polymorphically without compile-time type switching.
+	 * Preserves the ResolveSharedRequestNotify fast-skip path when the notify overrides GetRequestNotifyDataID().
+	 */
+	int32 RegisterNotifyGeneric(FInstancedStruct& source)
+	{
+		if (!source.IsValid() || !source.GetPtr<FFluxPrimeNotifyBase>())
+		{
+			return INDEX_NONE;
+		}
+
+		FNotifyExecutor executor;
+		executor.Data = &source;
+		executor.Execute = &ExecuteNotifyGeneric;
+		executor.GetRequestDataID = &GetRequestNotifyIDGeneric;
 
 		return NotifyExecutors.Add(MoveTemp(executor));
 	}
@@ -113,12 +155,12 @@ protected:
 		return reinterpret_cast<const FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(sharedRequestID));
 	}
 
-	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeNotifyBaseSystem", ExcludeBaseStruct, AllowPrivateAccess = true))
+	UPROPERTY(EditAnywhere, meta = (BaseStruct="FluxPrimeNotifyBase", ExcludeBaseStruct, AllowPrivateAccess = true))
 	TArray<FInstancedStruct> NotifyFragments;
-	
+
 	UPROPERTY()
 	TArray<FNotifyExecutor> NotifyExecutors;
-	
+
 private:
 	template<typename T>
 	static void ExecuteNotify(FInstancedStruct& data, const int32 indexDataID, const int32 index, FFluxPrimeArchetypeDataStore& dataStore)
@@ -135,5 +177,21 @@ private:
 		const T& notify = data.Get<T>();
 		if (!notify.CanSkipEmptyRequest() || !notify.EntityDataRequestNotifyID.IsValidIndex(indexDataID)) return INDEX_NONE;
 		return notify.EntityDataRequestNotifyID[indexDataID];
+	}
+
+	static void ExecuteNotifyGeneric(FInstancedStruct& data, const int32 indexDataID, const int32 index, FFluxPrimeArchetypeDataStore& dataStore)
+	{
+		FFluxPrimeNotifyBase* notify = data.GetMutablePtr<FFluxPrimeNotifyBase>();
+		if (!notify || !notify->CanSkipEmptyRequest()) return;
+
+		notify->ExecuteNotify(indexDataID, index, dataStore);
+	}
+
+	static int16 GetRequestNotifyIDGeneric(const FInstancedStruct& data, const int32 indexDataID)
+	{
+		const FFluxPrimeNotifyBase* notify = data.GetPtr<FFluxPrimeNotifyBase>();
+		if (!notify || !notify->CanSkipEmptyRequest()) return INDEX_NONE;
+
+		return notify->GetRequestNotifyDataID(indexDataID);
 	}
 };

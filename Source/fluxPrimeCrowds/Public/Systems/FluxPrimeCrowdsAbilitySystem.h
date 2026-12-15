@@ -18,25 +18,26 @@ struct FLUXPRIMECROWDS_API FAbilitySystemDataTagConfig
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataLocationConfig;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataRotationConfig;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataRequestAbilityConfig;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
-	FFluxPrimeDataConfig EntityDataConditionAliveConfig;
-
+public:
 	bool IsValid() const
 	{
-		return EntityDataLocationConfig.EntityDataTag.IsValid() 
+		return EntityDataLocationConfig.EntityDataTag.IsValid()
 		   && EntityDataRotationConfig.EntityDataTag.IsValid()
 		   && EntityDataRequestAbilityConfig.EntityDataTag.IsValid()
 		   && EntityDataConditionAliveConfig.EntityDataTag.IsValid();
 	}
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataLocationConfig = {};
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataRotationConfig = {};
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataRequestAbilityConfig = {};
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataConditionAliveConfig = {};
 };
 
 USTRUCT(BlueprintType)
@@ -215,20 +216,27 @@ private:
 		AbilityExecutors.Reset();
 		AbilityExecutors.Reserve(count);
 
+		FFluxPrimeAbilityInitContext GenericAbilityContext;
+		GenericAbilityContext.World = context.world;
+		GenericAbilityContext.DataStores = context.dataStores;
+
+		TSet<int32> InitializedGenericFragments;
+		InitializedGenericFragments.Reserve(AbilityFragments.Num());
+
 		for (int i = 0; i < count; ++i)
 		{
 			FGameplayTag catalogIdentity = (*context.catalogAbilityFragmentIdentity)[i];
+			if (!catalogIdentity.IsValid())
+			{
+				RegisterEmptyAbility();
+				continue;
+			}
 
 			int32 index = AbilityFragments.IndexOfByPredicate(
 			[&](const FInstancedStruct& fragment)
 				{
-					if (const FFluxPrimeCrowdsMeleeAbility* Melee = fragment.GetPtr<FFluxPrimeCrowdsMeleeAbility>())
-						return Melee->Identity == catalogIdentity;
-
-					if (const FFluxPrimeCrowdsProjectileAbility* Projectile = fragment.GetPtr<FFluxPrimeCrowdsProjectileAbility>())
-						return Projectile->Identity == catalogIdentity;
-
-					return false;
+					const FFluxPrimeBaseAbility* Ability = fragment.GetPtr<FFluxPrimeBaseAbility>();
+					return Ability && Ability->Identity == catalogIdentity;
 				}
 			);
 
@@ -265,6 +273,22 @@ private:
 				ability.InitializedProjectileAbilitySystems(tempContext);
 				bHasProjectileAbility = true;
 				continue;
+			}
+
+			if (AbilityFragments[index].GetPtr<FFluxPrimeBaseAbility>() &&
+				AbilityFragments[index].GetPtr<FFluxPrimeBaseAbility>()->Identity == catalogIdentity)
+			{
+				const int32 executorIndex = RegisterAbilityGeneric(AbilityFragments[index]);
+				if (executorIndex != INDEX_NONE)
+				{
+					if (!InitializedGenericFragments.Contains(index))
+					{
+						InitializedGenericFragments.Add(index);
+						FAbilityExecutor& Executor = AbilityExecutors[executorIndex];
+						Executor.Data->GetMutable<FFluxPrimeBaseAbility>().InitializeAbility(GenericAbilityContext);
+					}
+					continue;
+				}
 			}
 
 			RegisterEmptyAbility();
