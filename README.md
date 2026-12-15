@@ -13,8 +13,8 @@
 * **Tag-Addressed SoA Storage (`FFluxPrimeArchetypeDataStore`):** Separates entity attributes into contiguous typed raw buffers keyed by `FGameplayTag`, keeping active entities packed in `[0, ActiveEntityCount)` for cache-friendly iteration and fast swap-back compaction.
 * **Zero-Actor Agent Overhead:** Simulates thousands of pooled agents without `AActor` or `UCharacterMovementComponent` ticks, driving visuals through batched `UInstancedStaticMeshComponent` transforms and VAT frame playback.
 * **Composable Fragment Architecture:** Authors modules, simulation systems, state machines, transitions, abilities, and animation notifies as polymorphic `FInstancedStruct` fragments inside `UPrimaryDataAsset` configurations.
-* **Domain-Neutral Core Contracts:** `Framework/Capabilities/` exposes neutral DTOs and virtual contracts (`FFluxPrimeConfigurationView`, `FFluxPrimeDataConsumer`, `FFluxPrimeSystemFacts`, `EFluxPrimeModuleRole`, `EFluxPrimeOrderClass`, `FFluxPrimeDomainDescriptor`), so the editor validates any domain without depending on a concrete runtime module.
-* **Authority-Aware Multiplayer Pipeline:** Separates server and client execution pipelines—servers run authoritative gameplay, navigation, combat, and the core Non-Virtual Interface (NVI) `FFluxPrimeSnapshotSystem` (`FFluxPrimeCrowdsSnapshotSystem`), while clients receive sequence-gated snapshots and run client-only `FFluxPrimeVisualInterpolationSystem`.
+* **Domain-Neutral Core Contracts:** `Framework/Capabilities/` exposes neutral DTOs and virtual contracts (`FFluxPrimeConfigurationView`, `FFluxPrimeDataConsumer`, `FFluxPrimeSystemFacts`, `EFluxPrimeModuleRole`, `EFluxPrimeOrderClass`), and `FFluxPrimeDomainDescriptor` (in `Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h`) describes each domain, so the editor validates any domain without depending on a concrete runtime module.
+* **Authority-Aware Multiplayer Pipeline:** Separates server and client execution pipelines—servers run authoritative gameplay, navigation, combat, and the template-method `FFluxPrimeSnapshotSystem` (`FFluxPrimeCrowdsSnapshotSystem`), while clients receive sequence-gated snapshots and run client-only `FFluxPrimeVisualInterpolationSystem`.
 * **Integrated Editor Workbench (`fluxPrimeEditor`):** Provides an embedded Slate docking workbench (`SFluxPrimeDockSpace` under **Window → FluxPrime → FluxPrime Entity & Behavior Workbench**), visual state machine graph, scoped schema-tag binding, system auto-sorting, and cross-asset Data Validation decoupled from `fluxPrimeCrowds` via `Framework/Capabilities/`.
 
 ---
@@ -36,15 +36,12 @@ The plugin enforces strict unidirectional dependencies across three modules (`fl
 ## Installation
 
 1. Copy or clone the `fluxPrime` folder into your project's `Plugins/` directory (`<YourProject>/Plugins/fluxPrime`).
-2. Ensure the following built-in Unreal Engine plugins are enabled in your `.uproject`:
+2. Ensure the following plugins are enabled in your project (they are already declared by `fluxPrime.uplugin`):
    * `AnimToTexture`
    * `Niagara`
    * `StructUtils`
-   * `GameplayTags`
-   * `NavigationSystem`
-   * `CoreOnline`
-   * `DataValidation` *(Editor builds)*
-3. Add the runtime modules to your game module's `.Build.cs`:
+   * `DataValidation` *(Editor only)*
+3. Add the runtime modules to your game module's `.Build.cs`. `GameplayTags`, `NavigationSystem`, `Navmesh`, `AnimToTexture`, `StructUtils`, `Niagara` and `CoreOnline` come in transitively through `fluxPrime`, so only add the fluxPrime modules here:
    ```csharp
    PublicDependencyModuleNames.AddRange(new string[]
    {
@@ -62,13 +59,13 @@ Because `fluxPrime` is code-only (`CanContainContent: false`), all configuration
 
 1. **Bake VAT Assets:** Prepare your `UStaticMesh` and bake animations using Unreal's `AnimToTexture` pipeline into a `UFluxPrimeAnimationData` asset (configuring clip frame ranges and notify entries).
 2. **Author Core Configurations:** Right-click in the Content Browser under **fluxPrime** (or open **Window → FluxPrime → FluxPrime Entity & Behavior Workbench**) to create:
-   * `UFluxPrimeDataStoreConfiguration`: Bind `FGameplayTag` keys to `UScriptStruct` buffer types and mark which buffers replicate to clients.
+   * `UFluxPrimeDataStoreConfiguration`: Bind `FGameplayTag` keys to `UScriptStruct` buffer types and mark which buffers must also be allocated on local clients (`AvailableOnLocalClient`).
    * `UFluxPrimeStateConfiguration`: Define state nodes (`Idle`, `Walk`, `Ability`, `Dead`) and ordered transitions.
    * `UFluxPrimeCrowdsIdentity`: Link your mesh, `UFluxPrimeAnimationData`, state asset, pool size, and combat/movement stats.
    * `UFluxPrimeEntityCatalogConfiguration`: Register your archetype identities and pool capacities.
    * `UFluxPrimeSystemsConfiguration`: Add simulation `SystemFragments` in execution order and set mesh forward-axis orientation.
    * `UFluxPrimeModuleConfiguration`: Add `ModuleFragments` (Data, Systems, Spawner) referencing the assets above.
-3. **Place in Level:** Subclass or place `AFluxPrimeCrowdsController` in your level, assign your `ModuleConfiguration`, `SystemsConfiguration`, and `EntityCatalogConfiguration`, and trigger spawning via `UFluxPrimeCrowdsWorldSubsystem`.
+3. **Place in Level:** Subclass or place `AFluxPrimeCrowdsController` in your level. On its `CrowdsManager` component set `ManagerConfiguration` (your `UFluxPrimeModuleConfiguration`) and `EntityCatalogIdentity` (your `UFluxPrimeEntityCatalogConfiguration`); `SystemsConfiguration` is referenced by the Systems module fragment inside the module configuration, not by the actor. Then trigger spawning via `UFluxPrimeCrowdsWorldSubsystem`.
 
 ---
 
@@ -78,7 +75,7 @@ Because `fluxPrime` is code-only (`CanContainContent: false`), all configuration
 1. **Initialization:** `UFluxPrimeCrowdsWorldSubsystem` forwards typed `FInstancedStruct` requests to `UFluxPrimeCrowdsManager`, which validates catalog entries, creates one ISMC per archetype, and initializes authored `ModuleFragments`.
 2. **Buffer Allocation:** The data module allocates typed tag buffers per archetype; the systems module copies system fragments and binds authority-appropriate executors.
 3. **Ordered Tick:** Systems execute sequentially over active rows `[0, ActiveEntityCount)`:
-   * **Generic Systems (`fluxPrime`):** Recast/Detour navigation, kinematic movement, boids separation, spatial grid queries, ground height alignment, health, VAT playback, client-only replicated visual interpolation (`FFluxPrimeVisualInterpolationSystem`), NVI snapshot framing (`FFluxPrimeSnapshotSystem`), and ISMC rendering.
+   * **Generic Systems (`fluxPrime`):** Recast/Detour navigation, kinematic movement, boids separation, spatial grid queries, ground height alignment, health, VAT playback, client-only replicated visual interpolation (`FFluxPrimeVisualInterpolationSystem`), snapshot framing (`FFluxPrimeSnapshotSystem`, whose `ExecuteSystem` is implemented once on the base), and ISMC rendering.
    * **Crowd Systems (`fluxPrimeCrowds`):** Macro-registered state transitions, target acquisition, melee/projectile abilities, animation notifies, pool compaction, and batched crowd snapshots (`FFluxPrimeCrowdsSnapshotSystem`).
 
 ### Legacy Serialization Compatibility
@@ -130,8 +127,8 @@ The core does not know about `Crowds`; a domain is a set of fragments plus one `
 
 1. Subclass `UFluxPrimeBaseEntityConfiguration` for the domain identity and return a unique domain name from `GetDomainName()`.
 2. Implement domain modules as `FFluxPrimeBaseModule` fragments and report their `EFluxPrimeModuleRole` (`Data`, `Systems`, `Spawner`) so validation can check role cardinality and precedence.
-3. Build the runtime systems from `FFluxPrimeBaseSystem` fragments, declaring `GetOrderClass()` (`PreSimulation`, `Navigation`, `Boids`, `Health`, `StateMachine`, `Prerequisite`, `Animation`, `Notify`, `Ability`, `Compact`, `Snapshot`, `Interpolation`, `Render`, `Neutral`) and server/client availability.
-4. Where the domain replicates, subclass the NVI `FFluxPrimeSnapshotSystem` and override only the protected hooks (`OnSnapshotInitialized`, `OnSnapshotTick`, `GetRowStride`, `WantsRow`, `WriteRow`, `FlushBatch`, `OnSnapshotApplied`, `ReadEnvelope`, `OnClientCompactionGenerationChanged`).
+3. Build the runtime systems from `FFluxPrimeBaseSystem` fragments, declaring `GetOrderClass()` (`PreSimulation`, `Navigation`, `Boids`, `Health`, `StateMachine`, `Prerequisite`, `Animation`, `Notify`, `Ability`, `Compact`, `Snapshot`, `Neutral`, `Interpolation`, `Render`) and server/client availability.
+4. Where the domain replicates, subclass the template-method `FFluxPrimeSnapshotSystem` and override only the protected hooks (`OnSnapshotInitialized`, `OnSnapshotTick`, `OnSnapshotCompaction`, `GetRowStride`, `WantsRow`, `GetSendRowLimit`, `GetApplyRowLimit`, `WriteRow`, `FlushBatch`, `OnSnapshotApplied`, `ReadEnvelope`, `OnClientCompactionGenerationChanged`). Do not override `ExecuteSystem`.
 5. Describe the domain with `FFluxPrimeDomainDescriptor` (identity class getter, `FFluxPrimeDomainLimits`, `RequiredModules`, `Precedence`, and optional `Validate` / `CanMoveTransition` callbacks) and register it with `FFluxPrimeStateMachineRegistry::Get().RegisterDomain(...)`. `fluxPrimeCrowds` does this in `FluxPrimeCrowdsStateRegistrations.cpp`.
 6. Validate the result with the `FluxPrimeProfileCheck` commandlet (`-run=FluxPrimeProfileCheck -strict`) and the Workbench Data Validation, which check server and client system order, datastore consumers, and produced/consumed notify tags.
 
@@ -143,7 +140,7 @@ Assign a `UFluxPrimeDebugConfiguration` Data Asset to your controller's `EntityD
 
 | Console Command | Description |
 | --- | --- |
-| `Flux.Debug.Crowds <0\|1>` | Toggle crowd debug overlay rendering on or off |
+| `Flux.Debug.Crowds [0\|1]` | Sets the overlay's runtime enable flag; no argument enables it |
 | `Flux.Debug.List` | Print registered runtime debug system indices and their active status |
 | `Flux.Debug.Set <Index> <0\|1>` | Enable or disable a specific debug observer entry at runtime |
 
@@ -152,10 +149,10 @@ Assign a `UFluxPrimeDebugConfiguration` Data Asset to your controller's `EntityD
 ## Current Scope & Constraints
 
 * **Experimental Status (`0.3.1`):** APIs, fragment layouts, and editor workflows are under active iteration.
-* **Index & Pool Limits:** Archetype indexing uses `int8` (maximum **128 archetypes** per catalog and **128 global states**), and entity pool capacities/core stats use `int16` (maximum **32,767 entities** per archetype pool).
+* **Index & Pool Limits:** crowd type ids (`CrowdsTypes`) and runtime state ids are carried in `int8`, so a catalog addresses **128** crowd types and **128** global states (`FluxPrimeMaxGlobalStateCount`); pool capacities are capped at the **32,767** ISMC instance-id range, and the crowd domain rejects larger values rather than truncating. Other fields use the `FluxPrimeWrapper*` carrier structs (`int16` ids/sizes/health, `uint8` counts, `float` timing, `bool` flags, `int32` notify requests), with the expected struct type declared next to each tag binding.
 * **Execution Model:** Systems execute deterministically in authored order on the game thread rather than using a multithreaded job graph.
 * **Runtime Hardening:** Compaction advances a per-store generation that snapshot and interpolation systems use to snap swapped rows; notify handlers reject unresolved `NotifyID`; snapshot interpolation tags are optional on the server; the target system falls back to the least-loaded valid target past `MaxAttackersPerTarget`; kill events ignore already-dead rows; projectiles use the batched path only; and `NotifySpawnSFX` culls by distance and enforces a per-frame sound budget.
-* **Scale Benchmark:** A standalone 3,000–5,000 entity @ 60 FPS capture is **pending**. No verified benchmark table is published here until a recorded Unreal Insights trace and matching commit hashes exist under `Docs/perf/`.
+* **Scale Benchmark:** A standalone 3,000–5,000 entity @ 60 FPS capture is **pending**. Per-system trace evidence and the analysis tooling live under `Docs/perf/`; no end-to-end benchmark table is published until a recorded Unreal Insights trace and matching commit hashes back it.
 * **No Bundled Content:** The plugin ships without sample meshes, textures, or maps.
 
 ---
