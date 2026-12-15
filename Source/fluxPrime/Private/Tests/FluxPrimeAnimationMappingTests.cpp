@@ -7,7 +7,16 @@
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "NativeGameplayTags.h"
+#include "UObject/CoreRedirects.h"
 #include "UObject/UnrealType.h"
+#include <type_traits>
+
+static_assert(std::is_same_v<FFluxCrowdsAnimationNotify, FFluxPrimeAnimationNotify>,
+	"FFluxCrowdsAnimationNotify alias must resolve to FFluxPrimeAnimationNotify");
+static_assert(std::is_same_v<FFluxCrowdsRuntimeAnimationNotify, FFluxPrimeRuntimeAnimationNotify>,
+	"FFluxCrowdsRuntimeAnimationNotify alias must resolve to FFluxPrimeRuntimeAnimationNotify");
+static_assert(std::is_same_v<FFluxPrimeCrowdsAnimationMapping, FFluxPrimeAnimationMapping>,
+	"FFluxPrimeCrowdsAnimationMapping alias must resolve to FFluxPrimeAnimationMapping");
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingWalk, "FluxPrime.Tests.AnimationMapping.Walk");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingAttack, "FluxPrime.Tests.AnimationMapping.Attack");
@@ -80,12 +89,12 @@ struct FAnimationMappingFixture
 		Walk.AnimationStartFrame = 0;
 		Walk.AnimationEndFrame = 10;
 		Walk.AnimationForceNotify = true;
-		FFluxCrowdsAnimationNotify& WalkNotify = Walk.Notifies.AddDefaulted_GetRef();
+		FFluxPrimeAnimationNotify& WalkNotify = Walk.Notifies.AddDefaulted_GetRef();
 		WalkNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
 		WalkNotify.AnimationNotifyFrame = 5;
 		if (DuplicateNotify)
 		{
-			FFluxCrowdsAnimationNotify& SecondNotify = Walk.Notifies.AddDefaulted_GetRef();
+			FFluxPrimeAnimationNotify& SecondNotify = Walk.Notifies.AddDefaulted_GetRef();
 			SecondNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
 			SecondNotify.AnimationNotifyFrame = 5;
 		}
@@ -114,6 +123,82 @@ struct FAnimationMappingFixture
 	}
 
 	~FAnimationMappingFixture()
+	{
+		World->DestroyWorld(false);
+	}
+};
+
+struct FTableInitFixture
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
+	TArray<TObjectPtr<UFluxPrimeAnimationData>> Animations;
+	FFluxPrimeAnimationSystem System;
+
+	template<typename T>
+	T& Property(UScriptStruct* Type, void* Object, const TCHAR* Name)
+	{
+		return *FindFProperty<FStructProperty>(Type, Name)->ContainerPtrToValuePtr<T>(Object);
+	}
+
+	void AddBuffer(FFluxPrimeDataConfig& Config, FGameplayTag Tag, UScriptStruct* Type)
+	{
+		Config.EntityDataTag = Tag;
+		Config.ExpectedStructType = Type;
+		Stores[0].AddBuffer(Tag, Type, Type->GetStructureSize(), 1);
+	}
+
+	void SetupBuffersAndAnimation(bool bIncludeNotify, FGameplayTag AttackTag)
+	{
+		Stores.SetNum(1);
+		Stores[0].SetTotalEntityCount(1);
+		Stores[0].SetActiveEntityCount(1);
+
+		auto& Config = Property<FAnimationSystemDataTagConfig>(System.StaticStruct(), &System, TEXT("DataTagConfig"));
+		AddBuffer(Config.EntityDataIdConfig, TAG_AnimationMappingId, FFluxPrimeWrapperInt16::StaticStruct());
+		AddBuffer(Config.EntityDataStateConfig, TAG_AnimationMappingState, FFluxPrimeWrapperInt8::StaticStruct());
+		AddBuffer(Config.EntityDataAnimStateConfig, TAG_AnimationMappingAnimState, FFluxPrimeWrapperInt8::StaticStruct());
+		AddBuffer(Config.EntityDataStartTimeAnimConfig, TAG_AnimationMappingStart, FFluxPrimeWrapperFloat::StaticStruct());
+		AddBuffer(Config.EntityDataPreviousFrameAnimConfig, TAG_AnimationMappingFrame, FFluxPrimeWrapperFloat::StaticStruct());
+		AddBuffer(Config.EntityDataCellIdConfig, TAG_AnimationMappingCell, FFluxPrimeWrapperInt32::StaticStruct());
+		AddBuffer(Config.EntityDataTargetLocationConfig, TAG_AnimationMappingTarget, TBaseStructure<FVector>::Get());
+		AddBuffer(Config.EntityDataRequestAnimationNotifyConfig, TAG_AnimationMappingRequest, FFluxPrimeWrapperInt32::StaticStruct());
+
+		auto& Grid = Property<FFluxPrimeSpatialGridSystem>(System.StaticStruct(), &System, TEXT("SpatialGridSystem"));
+		auto& GridConfig = Property<FSpatialGridSystemDataTagConfig>(Grid.StaticStruct(), &Grid, TEXT("DataTagConfig"));
+		GridConfig.EntityDataLocationConfig.EntityDataTag = TAG_AnimationMappingTarget;
+		GridConfig.EntityDataLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+		GridConfig.EntityDataCellIdConfig.EntityDataTag = TAG_AnimationMappingCell;
+		GridConfig.EntityDataCellIdConfig.ExpectedStructType = FFluxPrimeWrapperInt32::StaticStruct();
+
+		Components.Add(NewObject<UInstancedStaticMeshComponent>());
+		Components[0]->SetNumCustomDataFloats(6);
+		Components[0]->AddInstance(FTransform::Identity);
+
+		UFluxPrimeAnimationData* Animation = NewObject<UFluxPrimeAnimationData>();
+		Animation->DataAnimations.SetNum(2);
+
+		FFluxPrimeAnimationDefinition& Walk = Animation->DataAnimations[0];
+		Walk.StateTag = TAG_AnimationMappingWalk;
+		Walk.AnimationStartFrame = 0;
+		Walk.AnimationEndFrame = 10;
+		Walk.AnimationForceNotify = true;
+		if (bIncludeNotify)
+		{
+			FFluxPrimeAnimationNotify& WalkNotify = Walk.Notifies.AddDefaulted_GetRef();
+			WalkNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
+			WalkNotify.AnimationNotifyFrame = 5;
+		}
+
+		FFluxPrimeAnimationDefinition& Attack = Animation->DataAnimations[1];
+		Attack.StateTag = AttackTag;
+		Attack.AnimationStartFrame = 20;
+		Attack.AnimationEndFrame = 30;
+		Animations.Add(Animation);
+	}
+
+	~FTableInitFixture()
 	{
 		World->DestroyWorld(false);
 	}
@@ -235,6 +320,158 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 		AddExpectedError(TEXT("exceeds the int8 runtime carrier limit"), EAutomationExpectedErrorFlags::Contains, 1);
 		TestFalse(TEXT("A global table above the int8 limit is rejected"),
 			LimitSystem.InitializeAnimationMapping(LimitResolved, FluxPrimeMaxGlobalStateCount + 1));
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationMappingTableInitTest, "FluxPrime.High.AnimationMappingTableInit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationMappingTableInitTest::RunTest(const FString& Parameters)
+{
+	// Verify core StructRedirects in DefaultfluxPrime.ini map old struct names to renamed core structs.
+	{
+		const FCoreRedirectObjectName NotifyRedirect = FCoreRedirects::GetRedirectedName(
+			ECoreRedirectFlags::Type_Struct,
+			FCoreRedirectObjectName(TEXT("/Script/fluxPrime.FluxCrowdsAnimationNotify")));
+		TestEqual(TEXT("StructRedirect maps FluxCrowdsAnimationNotify"),
+			NotifyRedirect.ToString(), FString(TEXT("/Script/fluxPrime.FluxPrimeAnimationNotify")));
+
+		const FCoreRedirectObjectName RuntimeNotifyRedirect = FCoreRedirects::GetRedirectedName(
+			ECoreRedirectFlags::Type_Struct,
+			FCoreRedirectObjectName(TEXT("/Script/fluxPrime.FluxCrowdsRuntimeAnimationNotify")));
+		TestEqual(TEXT("StructRedirect maps FluxCrowdsRuntimeAnimationNotify"),
+			RuntimeNotifyRedirect.ToString(), FString(TEXT("/Script/fluxPrime.FluxPrimeRuntimeAnimationNotify")));
+
+		const FCoreRedirectObjectName MappingRedirect = FCoreRedirects::GetRedirectedName(
+			ECoreRedirectFlags::Type_Struct,
+			FCoreRedirectObjectName(TEXT("/Script/fluxPrime.FluxPrimeCrowdsAnimationMapping")));
+		TestEqual(TEXT("StructRedirect maps FluxPrimeCrowdsAnimationMapping"),
+			MappingRedirect.ToString(), FString(TEXT("/Script/fluxPrime.FluxPrimeAnimationMapping")));
+	}
+
+	// Table-based init with zero TFunction captures triggers notify using table index.
+	{
+		FTableInitFixture Fixture;
+		Fixture.SetupBuffersAndAnimation(true, TAG_AnimationMappingAttack);
+
+		FFluxPrimeGlobalStateTable StateTable;
+		StateTable.RegisterState(TAG_AnimationMappingId);       // 0 (hole)
+		StateTable.RegisterState(TAG_AnimationMappingState);    // 1 (hole)
+		StateTable.RegisterState(TAG_AnimationMappingWalk);     // 2
+		StateTable.RegisterState(TAG_AnimationMappingAnimState);// 3 (hole)
+		StateTable.RegisterState(TAG_AnimationMappingStart);    // 4 (hole)
+		StateTable.RegisterState(TAG_AnimationMappingAttack);   // 5
+
+		FFluxPrimeGlobalNotifyTable NotifyTable;
+		NotifyTable.RegisterNotify(TAG_AnimationMappingFrame);  // 0 (unused)
+		const int32 ExpectedNotifyID = NotifyTable.RegisterNotify(TAG_AnimationMappingNotify); // 1
+
+		FFluxPrimeAnimationSystemsContext Context;
+		Context.world = Fixture.World;
+		Context.componentsISMC = &Fixture.Components;
+		Context.resolvedAnimationData = &Fixture.Animations;
+		Context.dataStores = &Fixture.Stores;
+		Context.GlobalStateTags = StateTable.View();
+		Context.GlobalNotifyTags = NotifyTable.View();
+		// Intentionally leave getStateID, getNotifyID, and globalStateCount unset.
+
+		Fixture.System.Initialized(Context);
+		TestTrue(TEXT("Table-based Initialized succeeds with unset TFunction resolvers"), Fixture.System.IsAllDataValid);
+
+		const auto& Mapping = Fixture.System.GetRuntimeAnimationMapping()[0];
+		TestEqual(TEXT("Table mapping sized to GlobalStateTags"), Mapping.AnimationStart.Num(), StateTable.Num());
+		TestTrue(TEXT("Walk state id 2 is valid"), Mapping.AnimationStateValid[2]);
+		TestTrue(TEXT("Attack state id 5 is valid"), Mapping.AnimationStateValid[5]);
+		TestFalse(TEXT("Unauthored slot 0 stays a hole"), Mapping.AnimationStateValid[0]);
+
+		auto* State = reinterpret_cast<FFluxPrimeWrapperInt8*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingState)));
+		auto* AnimState = reinterpret_cast<FFluxPrimeWrapperInt8*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingAnimState)));
+		auto* Start = reinterpret_cast<FFluxPrimeWrapperFloat*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingStart)));
+		auto* Request = reinterpret_cast<FFluxPrimeWrapperInt32*>(Fixture.Stores[0].GetRawBufferData(Fixture.Stores[0].GetDataID(TAG_AnimationMappingRequest)));
+
+		State[0].ValueInt8 = 2;
+		AnimState[0].ValueInt8 = 2;
+		Start[0].ValueFloat = 0.0f;
+		Request[0].ValueInt32 = INDEX_NONE;
+		Fixture.World->TimeSeconds = 5.0f / 30.0f;
+
+		Fixture.System.ExecuteSystem(0.1f, Fixture.Stores);
+		TestEqual(TEXT("Table-compiled notify fires with table notify ID"), Request[0].ValueInt32, ExpectedNotifyID);
+	}
+
+	// Table-based init with empty GlobalNotifyTags succeeds when no notifies are authored.
+	{
+		FTableInitFixture Fixture;
+		Fixture.SetupBuffersAndAnimation(false, TAG_AnimationMappingAttack);
+
+		FFluxPrimeGlobalStateTable StateTable;
+		StateTable.RegisterState(TAG_AnimationMappingWalk);
+		StateTable.RegisterState(TAG_AnimationMappingAttack);
+
+		FFluxPrimeAnimationSystemsContext Context;
+		Context.world = Fixture.World;
+		Context.componentsISMC = &Fixture.Components;
+		Context.resolvedAnimationData = &Fixture.Animations;
+		Context.dataStores = &Fixture.Stores;
+		Context.GlobalStateTags = StateTable.View();
+
+		Fixture.System.Initialized(Context);
+		TestTrue(TEXT("Profile without notifies initializes cleanly with empty GlobalNotifyTags"), Fixture.System.IsAllDataValid);
+	}
+
+	// Table-based init rejects unregistered notify tag.
+	{
+		FTableInitFixture Fixture;
+		Fixture.SetupBuffersAndAnimation(true, TAG_AnimationMappingAttack);
+
+		FFluxPrimeGlobalStateTable StateTable;
+		StateTable.RegisterState(TAG_AnimationMappingWalk);
+		StateTable.RegisterState(TAG_AnimationMappingAttack);
+
+		FFluxPrimeAnimationSystemsContext Context;
+		Context.world = Fixture.World;
+		Context.componentsISMC = &Fixture.Components;
+		Context.resolvedAnimationData = &Fixture.Animations;
+		Context.dataStores = &Fixture.Stores;
+		Context.GlobalStateTags = StateTable.View();
+
+		AddExpectedError(TEXT("is not registered"), EAutomationExpectedErrorFlags::Contains, 1);
+		Fixture.System.Initialized(Context);
+		TestFalse(TEXT("Unregistered notify tag invalidates table-initialized animation system"), Fixture.System.IsAllDataValid);
+	}
+
+	// Empty GlobalStateTags with unset TFunction resolvers fails gracefully without crashing.
+	{
+		FTableInitFixture Fixture;
+		Fixture.SetupBuffersAndAnimation(false, TAG_AnimationMappingAttack);
+
+		FFluxPrimeAnimationSystemsContext Context;
+		Context.world = Fixture.World;
+		Context.componentsISMC = &Fixture.Components;
+		Context.resolvedAnimationData = &Fixture.Animations;
+		Context.dataStores = &Fixture.Stores;
+
+		AddExpectedError(TEXT("global state table is empty"), EAutomationExpectedErrorFlags::Contains, 1);
+		Fixture.System.Initialized(Context);
+		TestFalse(TEXT("Empty GlobalStateTags without legacy resolvers sets IsAllDataValid false"), Fixture.System.IsAllDataValid);
+	}
+
+	// Direct InitializeAnimationMapping overload with FFluxPrimeGlobalStateTable & FFluxPrimeGlobalNotifyTable.
+	{
+		FFluxPrimeAnimationSystem TableSystem;
+		TArray<TObjectPtr<UFluxPrimeAnimationData>> Resolved;
+		Resolved.Add(NewObject<UFluxPrimeAnimationData>(GetTransientPackage()));
+
+		FFluxPrimeGlobalStateTable StateTable;
+		StateTable.RegisterState(TAG_AnimationMappingWalk);
+		FFluxPrimeGlobalNotifyTable NotifyTable;
+
+		TestTrue(TEXT("Direct table InitializeAnimationMapping succeeds"),
+			TableSystem.InitializeAnimationMapping(Resolved, StateTable, NotifyTable));
+		TestEqual(TEXT("Direct table mapping matches StateTable.Num()"),
+			TableSystem.GetRuntimeAnimationMapping()[0].AnimationStart.Num(), 1);
 	}
 
 	return true;

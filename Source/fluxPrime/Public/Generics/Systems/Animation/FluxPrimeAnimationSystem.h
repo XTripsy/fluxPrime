@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "fluxPrime.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "Generics/Systems/FluxPrimeSpatialGridSystem.h"
@@ -75,6 +76,10 @@ struct FLUXPRIME_API FFluxPrimeAnimationSystemsContext
 {
 	GENERATED_BODY()
 	
+	/** Preferred borrowed tag tables: when GlobalStateTags is non-empty, Initialized compiles with zero TFunction captures. */
+	TConstArrayView<FGameplayTag> GlobalStateTags;
+	TConstArrayView<FGameplayTag> GlobalNotifyTags;
+
 	FGetStateID getStateID = nullptr;
 	FGetNotifyID getNotifyID = nullptr;
 	/** Size of the manager's global state table. Per-archetype animation arrays are indexed by it. */
@@ -217,95 +222,51 @@ public:
 		return LastRelocatorStats.IsValid() ? *LastRelocatorStats : FFluxPrimePresentationRelocatorStats();
 	}
 
-	/** Builds per-archetype runtime mappings indexed by the manager's global state ids. */
+	/** Builds per-archetype runtime mappings and notifies directly from global tag views (zero TFunction captures). */
+	bool InitializeAnimationMapping(const TArray<TObjectPtr<UFluxPrimeAnimationData>>& resolvedAnimationData,
+		TConstArrayView<FGameplayTag> GlobalStateTags,
+		TConstArrayView<FGameplayTag> GlobalNotifyTags)
+	{
+		return InitializeAnimationMappingImpl(
+			resolvedAnimationData,
+			GlobalStateTags.Num(),
+			true,
+			[GlobalStateTags](FGameplayTag Tag) -> int32
+			{
+				return FFluxPrimeGlobalStateTable::FindStateID(GlobalStateTags, Tag);
+			},
+			[&resolvedAnimationData, GlobalStateTags, GlobalNotifyTags](FFluxPrimeRuntimeAnimationNotifyTable& OutTable)
+			{
+				return FluxPrimeAnimationNotifyCompile::Compile(
+					resolvedAnimationData, GlobalStateTags, GlobalNotifyTags, OutTable);
+			});
+	}
+
+	/** Convenience overload accepting FFluxPrimeGlobalStateTable and FFluxPrimeGlobalNotifyTable directly. */
+	bool InitializeAnimationMapping(const TArray<TObjectPtr<UFluxPrimeAnimationData>>& resolvedAnimationData,
+		const FFluxPrimeGlobalStateTable& GlobalStateTable,
+		const FFluxPrimeGlobalNotifyTable& GlobalNotifyTable)
+	{
+		return InitializeAnimationMapping(resolvedAnimationData, GlobalStateTable.View(), GlobalNotifyTable.View());
+	}
+
+	/** Builds per-archetype runtime mappings indexed by the manager's global state ids (legacy resolver path). */
 	bool InitializeAnimationMapping(const TArray<TObjectPtr<UFluxPrimeAnimationData>>& resolvedAnimationData,
 		int32 globalStateCount)
 	{
-		const int32 countCatalog = resolvedAnimationData.Num();
-
-		if (globalStateCount <= 0)
-		{
-			UE_LOG(LogFluxPrime, Error,
-				TEXT("Animation system cannot initialize: the global state table is empty."));
-			return false;
-		}
-
-		if (globalStateCount > FluxPrimeMaxGlobalStateCount)
-		{
-			UE_LOG(LogFluxPrime, Error,
-				TEXT("Animation system cannot initialize: global state count %d exceeds the int8 runtime carrier ")
-				TEXT("limit of %d."),
-				globalStateCount, FluxPrimeMaxGlobalStateCount);
-			return false;
-		}
-
-		RuntimeAnimationMapping.Init(FFluxPrimeRuntimeAnimationMapping(), countCatalog);
-
-		for (int i = 0; i < countCatalog; ++i)
-		{
-			UFluxPrimeAnimationData* dataAnim = resolvedAnimationData[i];
-			if (!dataAnim)
+		return InitializeAnimationMappingImpl(
+			resolvedAnimationData,
+			globalStateCount,
+			GetStateID.IsSet(),
+			[this](FGameplayTag Tag) -> int32
 			{
-				UE_LOG(LogFluxPrime, Error,
-					TEXT("Animation system cannot initialize archetype %d: no animation asset is resolved."), i);
-				return false;
-			}
-
-			FFluxPrimeRuntimeAnimationMapping& mapping = RuntimeAnimationMapping[i];
-
-			mapping.AnimationStart.Init(0, globalStateCount);
-			mapping.AnimationEnd.Init(0, globalStateCount);
-			mapping.AnimationForceNotify.Init(false, globalStateCount);
-			mapping.AnimationStateValid.Init(false, globalStateCount);
-
-			for (const FFluxPrimeAnimationDefinition& pair : dataAnim->DataAnimations)
+				return GetStateID(Tag);
+			},
+			[this, &resolvedAnimationData, globalStateCount](FFluxPrimeRuntimeAnimationNotifyTable& OutTable)
 			{
-				if (!GetStateID.IsSet())
-				{
-					UE_LOG(LogFluxPrime, Error,
-						TEXT("Animation system cannot initialize archetype %d: no state-id resolver is bound."), i);
-					return false;
-				}
-
-				const int32 index = GetStateID(pair.StateTag);
-				if (index == INDEX_NONE || index >= globalStateCount)
-				{
-					UE_LOG(LogFluxPrime, Error,
-						TEXT("Animation system cannot initialize archetype %d: state tag '%s' is not registered ")
-						TEXT("in the global state table (count %d)."),
-						i, *pair.StateTag.ToString(), globalStateCount);
-					return false;
-				}
-
-				if (pair.AnimationStartFrame < 0 || pair.AnimationEndFrame < pair.AnimationStartFrame)
-				{
-					UE_LOG(LogFluxPrime, Error,
-						TEXT("Animation system cannot initialize archetype %d: state '%s' has invalid frames %d-%d."),
-						i, *pair.StateTag.ToString(), pair.AnimationStartFrame, pair.AnimationEndFrame);
-					return false;
-				}
-
-				mapping.AnimationStart[index] = pair.AnimationStartFrame;
-				mapping.AnimationEnd[index] = pair.AnimationEndFrame;
-				mapping.AnimationForceNotify[index] = pair.AnimationForceNotify;
-				mapping.AnimationStateValid[index] = true;
-			}
-		}
-
-		const FFluxPrimeAnimationNotifyCompileResult CompileResult = FluxPrimeAnimationNotifyCompile::Compile(
-			resolvedAnimationData, GetStateID, GetNotifyID, globalStateCount, RuntimeNotifyTable);
-
-		for (const FFluxPrimeAnimationNotifyCompileError& Error : CompileResult.Errors)
-		{
-			UE_LOG(LogFluxPrime, Error, TEXT("Animation system cannot initialize notifies: %s"), *Error.Message);
-		}
-
-		if (!CompileResult.bSuccess)
-		{
-			return false;
-		}
-
-		return countCatalog > 0;
+				return FluxPrimeAnimationNotifyCompile::Compile(
+					resolvedAnimationData, GetStateID, GetNotifyID, globalStateCount, OutTable);
+			});
 	}
 
 	const TArray<FFluxPrimeRuntimeAnimationMapping>& GetRuntimeAnimationMapping() const
@@ -329,11 +290,10 @@ public:
 		check(context.world);
 		check(context.componentsISMC);
 		check(context.resolvedAnimationData);
-		check(context.getStateID);
-		check(context.getNotifyID);
 		check(context.dataStores);
 
 		IsAllDataValid = true;
+		NotifyOverlapCount = 0;
 
 		int32 countData = context.dataStores->Num();
 		EntityDataIdID.Reset();
@@ -355,10 +315,35 @@ public:
 		
 		World = context.world;
 		ComponentsISMC = context.componentsISMC;
-		GetStateID = context.getStateID;
-		GetNotifyID = context.getNotifyID;
-		
-		if (!InitializeAnimationMapping(*context.resolvedAnimationData, context.globalStateCount))
+
+		const bool bUseTablePath = !context.GlobalStateTags.IsEmpty();
+		bool bMappingInitialized = false;
+		if (bUseTablePath)
+		{
+			GetStateID.Reset();
+			GetNotifyID.Reset();
+			bMappingInitialized = InitializeAnimationMapping(
+				*context.resolvedAnimationData,
+				context.GlobalStateTags,
+				context.GlobalNotifyTags);
+		}
+		else if (context.getStateID.IsSet())
+		{
+			GetStateID = context.getStateID;
+			GetNotifyID = context.getNotifyID;
+			bMappingInitialized = InitializeAnimationMapping(*context.resolvedAnimationData, context.globalStateCount);
+		}
+		else
+		{
+			GetStateID.Reset();
+			GetNotifyID.Reset();
+			bMappingInitialized = InitializeAnimationMapping(
+				*context.resolvedAnimationData,
+				context.GlobalStateTags,
+				context.GlobalNotifyTags);
+		}
+
+		if (!bMappingInitialized)
 		{
 			IsAllDataValid = false;
 			return;
@@ -438,6 +423,100 @@ public:
 	}
 	
 private:
+	template<typename TResolveStateID, typename TCompileNotifies>
+	bool InitializeAnimationMappingImpl(
+		const TArray<TObjectPtr<UFluxPrimeAnimationData>>& resolvedAnimationData,
+		int32 globalStateCount,
+		bool bHasStateResolver,
+		TResolveStateID&& ResolveStateID,
+		TCompileNotifies&& CompileNotifies)
+	{
+		const int32 countCatalog = resolvedAnimationData.Num();
+
+		if (globalStateCount <= 0)
+		{
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("Animation system cannot initialize: the global state table is empty."));
+			return false;
+		}
+
+		if (globalStateCount > FluxPrimeMaxGlobalStateCount)
+		{
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("Animation system cannot initialize: global state count %d exceeds the int8 runtime carrier ")
+				TEXT("limit of %d."),
+				globalStateCount, FluxPrimeMaxGlobalStateCount);
+			return false;
+		}
+
+		RuntimeAnimationMapping.Init(FFluxPrimeRuntimeAnimationMapping(), countCatalog);
+
+		for (int i = 0; i < countCatalog; ++i)
+		{
+			UFluxPrimeAnimationData* dataAnim = resolvedAnimationData[i];
+			if (!dataAnim)
+			{
+				UE_LOG(LogFluxPrime, Error,
+					TEXT("Animation system cannot initialize archetype %d: no animation asset is resolved."), i);
+				return false;
+			}
+
+			FFluxPrimeRuntimeAnimationMapping& mapping = RuntimeAnimationMapping[i];
+
+			mapping.AnimationStart.Init(0, globalStateCount);
+			mapping.AnimationEnd.Init(0, globalStateCount);
+			mapping.AnimationForceNotify.Init(false, globalStateCount);
+			mapping.AnimationStateValid.Init(false, globalStateCount);
+
+			for (const FFluxPrimeAnimationDefinition& pair : dataAnim->DataAnimations)
+			{
+				if (!bHasStateResolver)
+				{
+					UE_LOG(LogFluxPrime, Error,
+						TEXT("Animation system cannot initialize archetype %d: no state-id resolver is bound."), i);
+					return false;
+				}
+
+				const int32 index = ResolveStateID(pair.StateTag);
+				if (index == INDEX_NONE || index < 0 || index >= globalStateCount)
+				{
+					UE_LOG(LogFluxPrime, Error,
+						TEXT("Animation system cannot initialize archetype %d: state tag '%s' is not registered ")
+						TEXT("in the global state table (count %d)."),
+						i, *pair.StateTag.ToString(), globalStateCount);
+					return false;
+				}
+
+				if (pair.AnimationStartFrame < 0 || pair.AnimationEndFrame < pair.AnimationStartFrame)
+				{
+					UE_LOG(LogFluxPrime, Error,
+						TEXT("Animation system cannot initialize archetype %d: state '%s' has invalid frames %d-%d."),
+						i, *pair.StateTag.ToString(), pair.AnimationStartFrame, pair.AnimationEndFrame);
+					return false;
+				}
+
+				mapping.AnimationStart[index] = pair.AnimationStartFrame;
+				mapping.AnimationEnd[index] = pair.AnimationEndFrame;
+				mapping.AnimationForceNotify[index] = pair.AnimationForceNotify;
+				mapping.AnimationStateValid[index] = true;
+			}
+		}
+
+		const FFluxPrimeAnimationNotifyCompileResult CompileResult = CompileNotifies(RuntimeNotifyTable);
+
+		for (const FFluxPrimeAnimationNotifyCompileError& Error : CompileResult.Errors)
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Animation system cannot initialize notifies: %s"), *Error.Message);
+		}
+
+		if (!CompileResult.bSuccess)
+		{
+			return false;
+		}
+
+		return countCatalog > 0;
+	}
+
 	bool IsValidAnimationState(int32 type, int32 state) const
 	{
 		return RuntimeAnimationMapping.IsValidIndex(type) &&
@@ -494,7 +573,7 @@ private:
 
 		for (int32 i = Range.Start; i < EndIndex; ++i)
 		{
-			const FFluxCrowdsRuntimeAnimationNotify& Notify = RuntimeNotifyTable.FlatNotifies[i];
+			const FFluxPrimeRuntimeAnimationNotify& Notify = RuntimeNotifyTable.FlatNotifies[i];
 			const float NotifyFrame = static_cast<float>(Notify.AnimationNotifyFrame);
 
 			// The slice is sorted by frame, so a non-wrapping tick can stop early.
