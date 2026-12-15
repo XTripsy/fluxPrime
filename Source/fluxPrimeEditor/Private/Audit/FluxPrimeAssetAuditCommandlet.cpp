@@ -564,11 +564,6 @@ namespace
 		return FindFirstObject<UScriptStruct>(*TypePath, EFindFirstObjectOptions::NativeFirst);
 	}
 
-	bool IsPluginModule(const FString& Module)
-	{
-		return Module == TEXT("fluxPrime") || Module == TEXT("fluxPrimeCrowds") || Module == TEXT("fluxPrimeEditor");
-	}
-
 	int32 RunRedirectAudit(const FString& Output, const FString& ConfigPath)
 	{
 		FString IniText;
@@ -577,6 +572,8 @@ namespace
 			UE_LOG(LogTemp, Error, TEXT("FluxPrimeAssetAudit: cannot read %s"), *ConfigPath);
 			return 1;
 		}
+
+		const TSet<FString> PluginModules = UFluxPrimeAssetAuditCommandlet::DiscoverPluginModules();
 
 		TArray<FString> Lines;
 		IniText.ParseIntoArrayLines(Lines, false);
@@ -617,10 +614,12 @@ namespace
 				Status = TEXT("unchecked_non_script");
 				Detail = TEXT("NewName is not a /Script/ name");
 			}
-			else if (!IsPluginModule(NewParts.Module))
+			else if (!PluginModules.Contains(NewParts.Module))
 			{
 				Status = TEXT("unchecked_external");
-				Detail = TEXT("NewName resolves to a module outside fluxPrime/fluxPrimeCrowds/fluxPrimeEditor");
+				Detail = FString::Printf(
+					TEXT("NewName resolves to external module '%s' outside fluxPrime and its enabled dependent plugins"),
+					*NewParts.Module);
 			}
 			else
 			{
@@ -747,9 +746,19 @@ namespace
 			StatusValues.Add(MakeShared<FJsonValueObject>(Entry));
 		}
 
+		TArray<FString> SortedPluginModules = PluginModules.Array();
+		SortedPluginModules.Sort();
+		TArray<TSharedPtr<FJsonValue>> PluginModuleValues;
+		PluginModuleValues.Reserve(SortedPluginModules.Num());
+		for (const FString& ModuleName : SortedPluginModules)
+		{
+			PluginModuleValues.Add(MakeShared<FJsonValueString>(ModuleName));
+		}
+
 		const TSharedPtr<FJsonObject> Report = MakeShared<FJsonObject>();
 		Report->SetStringField(TEXT("mode"), TEXT("Redirects"));
 		Report->SetStringField(TEXT("config"), ConfigPath);
+		Report->SetArrayField(TEXT("plugin_modules"), PluginModuleValues);
 		Report->SetNumberField(TEXT("redirects"), Specs.Num());
 		Report->SetArrayField(TEXT("status_counts"), StatusValues);
 		Report->SetArrayField(TEXT("duplicate_targets"), DuplicateTargets);
@@ -975,6 +984,130 @@ UFluxPrimeAssetAuditCommandlet::UFluxPrimeAssetAuditCommandlet()
 	LogToConsole = true;
 }
 
+TSet<FString> UFluxPrimeAssetAuditCommandlet::CollectPluginModulesFromInfo(
+	const TConstArrayView<FFluxPrimeAuditPluginInfo> Plugins,
+	const FString& RootPluginName)
+{
+	TSet<FString> Modules;
+	if (RootPluginName.IsEmpty())
+	{
+		return Modules;
+	}
+
+	// Fixed-point closure over plugins starting at RootPluginName so both direct and transitive
+	// enabled dependents (e.g. fluxPrimeCrowds -> fluxPrime, or game addons -> fluxPrimeCrowds)
+	// have their modules included without hardcoding module names.
+	TSet<FString> MatchedPlugins;
+	MatchedPlugins.Add(RootPluginName);
+
+	bool bAddedPlugin = true;
+	while (bAddedPlugin)
+	{
+		bAddedPlugin = false;
+		for (const FFluxPrimeAuditPluginInfo& PluginInfo : Plugins)
+		{
+			if (PluginInfo.PluginName.IsEmpty() || MatchedPlugins.Contains(PluginInfo.PluginName))
+			{
+				continue;
+			}
+
+			for (const FString& Dependency : PluginInfo.EnabledPluginDependencies)
+			{
+				if (!Dependency.IsEmpty() && MatchedPlugins.Contains(Dependency))
+				{
+					MatchedPlugins.Add(PluginInfo.PluginName);
+					bAddedPlugin = true;
+					break;
+				}
+			}
+		}
+	}
+
+	for (const FFluxPrimeAuditPluginInfo& PluginInfo : Plugins)
+	{
+		if (!MatchedPlugins.Contains(PluginInfo.PluginName))
+		{
+			continue;
+		}
+
+		for (const FString& ModuleName : PluginInfo.ModuleNames)
+		{
+			if (!ModuleName.IsEmpty())
+			{
+				Modules.Add(ModuleName);
+			}
+		}
+	}
+
+	return Modules;
+}
+
+TSet<FString> UFluxPrimeAssetAuditCommandlet::DiscoverPluginModules(const FString& RootPluginName)
+{
+	if (RootPluginName.IsEmpty())
+	{
+		return TSet<FString>();
+	}
+
+	IPluginManager& PluginManager = IPluginManager::Get();
+	const TArray<TSharedRef<IPlugin>> EnabledPlugins = PluginManager.GetEnabledPlugins();
+
+	TArray<FFluxPrimeAuditPluginInfo> PluginInfos;
+	PluginInfos.Reserve(EnabledPlugins.Num());
+
+	auto AppendPlugin = [&PluginInfos](const IPlugin& Plugin)
+	{
+		const FPluginDescriptor& Descriptor = Plugin.GetDescriptor();
+		FFluxPrimeAuditPluginInfo Info;
+		Info.PluginName = Plugin.GetName();
+		Info.ModuleNames.Reserve(Descriptor.Modules.Num());
+		for (const FModuleDescriptor& ModuleDesc : Descriptor.Modules)
+		{
+			if (!ModuleDesc.Name.IsNone())
+			{
+				Info.ModuleNames.Add(ModuleDesc.Name.ToString());
+			}
+		}
+		Info.EnabledPluginDependencies.Reserve(Descriptor.Plugins.Num());
+		for (const FPluginReferenceDescriptor& PluginRef : Descriptor.Plugins)
+		{
+			if (PluginRef.bEnabled && !PluginRef.Name.IsEmpty())
+			{
+				Info.EnabledPluginDependencies.Add(PluginRef.Name);
+			}
+		}
+		PluginInfos.Add(MoveTemp(Info));
+	};
+
+	bool bSawRootPlugin = false;
+	for (const TSharedRef<IPlugin>& Plugin : EnabledPlugins)
+	{
+		if (Plugin->GetName().Equals(RootPluginName, ESearchCase::IgnoreCase))
+		{
+			bSawRootPlugin = true;
+		}
+		AppendPlugin(*Plugin);
+	}
+
+	if (!bSawRootPlugin)
+	{
+		if (const TSharedPtr<IPlugin> RootPlugin = PluginManager.FindPlugin(RootPluginName))
+		{
+			if (RootPlugin->IsEnabled())
+			{
+				AppendPlugin(*RootPlugin);
+			}
+		}
+	}
+
+	return CollectPluginModulesFromInfo(PluginInfos, RootPluginName);
+}
+
+int32 UFluxPrimeAssetAuditCommandlet::AuditRedirectsFile(const FString& OutputDirectory, const FString& ConfigPath)
+{
+	return RunRedirectAudit(OutputDirectory, ConfigPath);
+}
+
 int32 UFluxPrimeAssetAuditCommandlet::Main(const FString& Params)
 {
 	FString Mode;
@@ -1034,7 +1167,7 @@ int32 UFluxPrimeAssetAuditCommandlet::Main(const FString& Params)
 				TEXT("FluxPrimeAssetAudit: fluxPrime plugin config not found; pass -Config=<path>."));
 			return 1;
 		}
-		return RunRedirectAudit(Output, FPaths::ConvertRelativePathToFull(ConfigPath));
+		return AuditRedirectsFile(Output, FPaths::ConvertRelativePathToFull(ConfigPath));
 	}
 
 	const TArray<FString> Roots = RootsValue.IsEmpty() ? DefaultRoots() : SplitRoots(RootsValue);

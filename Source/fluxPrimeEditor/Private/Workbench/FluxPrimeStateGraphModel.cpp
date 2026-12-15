@@ -8,6 +8,14 @@
 
 #define LOCTEXT_NAMESPACE "FluxPrimeStateGraphModel"
 
+namespace
+{
+FString FormatDomainLabel(const FName DomainName)
+{
+	return DomainName.IsNone() ? TEXT("neutral") : DomainName.ToString();
+}
+}
+
 FFluxPrimeStateGraphModel::FFluxPrimeStateGraphModel(UFluxPrimeStateConfiguration* InIdentity, FName InDomainName)
 	: Identity(InIdentity)
 	, DomainName(InDomainName)
@@ -52,6 +60,10 @@ bool FFluxPrimeStateGraphModel::CanMutate(FString& OutError) const
 
 bool FFluxPrimeStateGraphModel::IsStateTypeSupported(const FName DomainName, const UScriptStruct* Type)
 {
+	if (!Type) return false;
+
+	// Registry::IsStateRegistered resolves NAME_None directly and includes neutral (NAME_None)
+	// registrations for active domains whose descriptor allows bAcceptsNeutralStates.
 	return FFluxPrimeStateMachineRegistry::Get().IsStateRegistered(DomainName, Type);
 }
 
@@ -59,7 +71,8 @@ bool FFluxPrimeStateGraphModel::IsConditionTypeSupported(const FName DomainName,
 {
 	if (!Type) return false;
 
-	// FindTransition is domain-agnostic at runtime, so filter with the domain's registered structs.
+	// FindTransition is domain-agnostic at runtime, so filter with the domain's registered structs
+	// (which include neutral NAME_None entries when DomainName is NAME_None or accepts neutral states).
 	const FFluxPrimeStateMachineRegistry& Registry = FFluxPrimeStateMachineRegistry::Get();
 	return Registry.FindTransition(Type) != nullptr &&
 		Registry.GetRegisteredTransitionStructs(DomainName).Contains(Type);
@@ -83,7 +96,7 @@ int32 FFluxPrimeStateGraphModel::AddState(const FGameplayTag& StateTag, const US
 	if (!IsStateTypeSupported(DomainName, StateType))
 	{
 		OutError = FString::Printf(TEXT("'%s' is not registered for the %s domain, so it would never execute."),
-			StateType ? *StateType->GetName() : TEXT("null"), *DomainName.ToString());
+			StateType ? *StateType->GetName() : TEXT("null"), *FormatDomainLabel(DomainName));
 		return INDEX_NONE;
 	}
 	if (Identity->StateData.Num() >= FluxPrimeMaxGlobalStateCount)
@@ -152,16 +165,22 @@ bool FFluxPrimeStateGraphModel::EnsureTransitionWrapper(int32 StateIndex, FStrin
 {
 	if (GetMutableWrapper(StateIndex)) return true;
 
-	const TArray<UScriptStruct*> Wrappers =
-		FFluxPrimeStateMachineRegistry::Get().GetRegisteredTransitionWrapperStructs(DomainName);
-	if (Wrappers.IsEmpty() || !Wrappers[0])
+	const FFluxPrimeStateMachineRegistry& Registry = FFluxPrimeStateMachineRegistry::Get();
+	UScriptStruct* WrapperStruct = Registry.GetDefaultTransitionWrapper(DomainName);
+	if (!WrapperStruct)
+	{
+		const TArray<UScriptStruct*> Wrappers = Registry.GetRegisteredTransitionWrapperStructs(DomainName);
+		WrapperStruct = Wrappers.IsEmpty() ? nullptr : Wrappers[0];
+	}
+
+	if (!WrapperStruct)
 	{
 		OutError = FString::Printf(TEXT("The %s domain registers no transition wrapper, so arrows cannot be authored."),
-			*DomainName.ToString());
+			*FormatDomainLabel(DomainName));
 		return false;
 	}
 
-	Identity->StateData[StateIndex].Transition.InitializeAs(Wrappers[0]);
+	Identity->StateData[StateIndex].Transition.InitializeAs(WrapperStruct);
 	return GetMutableWrapper(StateIndex) != nullptr;
 }
 

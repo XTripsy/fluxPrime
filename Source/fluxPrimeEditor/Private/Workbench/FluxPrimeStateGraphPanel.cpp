@@ -136,9 +136,7 @@ private:
 
 void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 {
-	const TArray<FFluxPrimeDomainDescriptor>& Domains = FFluxPrimeStateMachineRegistry::Get().GetDomains();
-	const FName DefaultDomain = Domains.IsEmpty() ? NAME_None : Domains[0].Domain;
-	Model = MakeUnique<FFluxPrimeStateGraphModel>(nullptr, DefaultDomain);
+	Model = MakeUnique<FFluxPrimeStateGraphModel>(nullptr, NAME_None);
 
 	FDetailsViewArgs DetailsArgs;
 	DetailsArgs.bAllowSearch = false;
@@ -242,13 +240,7 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 
 void SFluxPrimeStateGraphPanel::SetIdentity(UFluxPrimeStateConfiguration* InIdentity, FName InDomainName)
 {
-	FName EffectiveDomain = InDomainName;
-	if (EffectiveDomain.IsNone())
-	{
-		const TArray<FFluxPrimeDomainDescriptor>& Domains = FFluxPrimeStateMachineRegistry::Get().GetDomains();
-		EffectiveDomain = Domains.IsEmpty() ? NAME_None : Domains[0].Domain;
-	}
-	Model = MakeUnique<FFluxPrimeStateGraphModel>(InIdentity, EffectiveDomain);
+	Model = MakeUnique<FFluxPrimeStateGraphModel>(InIdentity, InDomainName);
 	SelectedState = INDEX_NONE;
 	SelectedFragment = INDEX_NONE;
 	Positions.Reset();
