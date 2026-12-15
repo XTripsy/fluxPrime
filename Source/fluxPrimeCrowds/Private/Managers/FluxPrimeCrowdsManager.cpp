@@ -203,6 +203,9 @@ void UFluxPrimeCrowdsManager::Initialize()
 		ResolvedAnimationData.Add(CrowdsAnimationSoftRef.FindChecked(identity->Identity).Get());
 	}
 	
+	ResetStateTable();
+	ResetNotifyTags();
+
 	for (int i = 0; i < entityCatalogCount; ++i)
 	{
 		UFluxPrimeCrowdsIdentity* identity = ResolvedCrowdIdentities[i];
@@ -216,7 +219,7 @@ void UFluxPrimeCrowdsManager::Initialize()
 		{
 			for (auto& pairAnimation : dataAnim->DataAnimations)
 			{
-				for (const FFluxCrowdsAnimationNotify& pairNotify : pairAnimation.Notifies)
+				for (const FFluxPrimeAnimationNotify& pairNotify : pairAnimation.Notifies)
 				{
 					RegisterNotifyID(pairNotify.AnimationNotifyTag);
 				}
@@ -532,15 +535,12 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		if (!spawnerModule) return;
 
 		FFluxPrimeCrowdsSpawnerComponentContext context;
+		context.GlobalStateTags = GetStateTable().View();
 		context.crowdsTypes = &CrowdsTypes;
 		context.dataStores = &DataStores;
 		context.identity = pair->Identity;
 		context.rotation = pair->Rotation;
 		context.newState = pair->NewState;
-		context.getStateID = [this](FGameplayTag Identity)
-		{
-			return GetStateID(Identity);
-		};
 
 		// Only locations the spawner actually activated may reach the clients.
 		TArray<FVector_NetQuantize10> listSpawnLocation;
@@ -625,15 +625,12 @@ void UFluxPrimeCrowdsManager::HandleSpawnAction(const FInstancedStruct& payload)
 	const FFluxPrimeCrowdsSpawnActionPayload& data = payload.Get<FFluxPrimeCrowdsSpawnActionPayload>();
 
 	FFluxPrimeCrowdsSpawnerComponentContext context;
+	context.GlobalStateTags = GetStateTable().View();
 	context.crowdsTypes = &CrowdsTypes;
 	context.dataStores = &DataStores;
 	context.identity = data.Identity;
 	context.rotation = data.Rotation;
 	context.newState = data.NewState;
-	context.getStateID = [this](FGameplayTag Identity)
-	{
-		return GetStateID(Identity);
-	};
 	
 	for (auto& pairLocation : data.Locations)
 	{

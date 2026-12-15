@@ -38,6 +38,8 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsCompactSystem : public FFluxPrimeBase
 	GENERATED_BODY()
 
 public:
+	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Compact; }
+
 	void Initialized(TArray<FFluxPrimeArchetypeDataStore>& dataStores)
 	{
 		IsAllDataValid = true;
