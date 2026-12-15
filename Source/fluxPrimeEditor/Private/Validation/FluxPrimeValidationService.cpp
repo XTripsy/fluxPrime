@@ -10,6 +10,7 @@
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
+#include "Framework/Core/FluxPrimeBaseDataModule.h"
 #include "Framework/Core/FluxPrimeBaseModule.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Data/FluxPrimeStateData.h"
@@ -29,20 +30,72 @@
 
 namespace
 {
-	constexpr int32 MaxCatalogEntries = 128;
 	constexpr int32 MaxPoolOrSize = 32767;
 	constexpr int32 MaxFrameIndex = 65535;
 	const FName AnimationSlotName(TEXT("Animation"));
 	const FName AbilityExecutorCapability(TEXT("AbilityExecutor"));
 
+	int32 ResolveMaxCatalogEntries(const FFluxPrimeDomainDescriptor* ManagerDescriptor)
+	{
+		return ManagerDescriptor ? ManagerDescriptor->Limits.MaxCatalogEntries : MaxPoolOrSize;
+	}
+
 	struct FFluxPrimeConsumerConfig
 	{
-		const FFluxPrimeDataConfig* Config = nullptr;
+		FFluxPrimeDataConfig Config;
 		FString Path;
 		bool bServer = true;
 		bool bClient = true;
 		const UObject* Owner = nullptr;
 	};
+
+	void AddUniqueConsumer(TArray<FFluxPrimeConsumerConfig>& Out, FFluxPrimeConsumerConfig Candidate)
+	{
+		for (FFluxPrimeConsumerConfig& Existing : Out)
+		{
+			if (Existing.Owner == Candidate.Owner &&
+				Existing.Path == Candidate.Path &&
+				Existing.Config.EntityDataTag == Candidate.Config.EntityDataTag &&
+				Existing.Config.ExpectedStructType == Candidate.Config.ExpectedStructType)
+			{
+				Existing.bServer |= Candidate.bServer;
+				Existing.bClient |= Candidate.bClient;
+				return;
+			}
+		}
+
+		Out.Add(MoveTemp(Candidate));
+	}
+
+	void AppendDeclaredConsumers(const TArray<FFluxPrimeDataConsumer>& DeclaredConsumers,
+		const FString& BasePath, const UObject* DefaultOwner, TArray<FFluxPrimeConsumerConfig>& Out)
+	{
+		for (const FFluxPrimeDataConsumer& Declared : DeclaredConsumers)
+		{
+			FFluxPrimeConsumerConfig Consumer;
+			Consumer.Config = Declared.Config;
+			if (Declared.Field.IsEmpty())
+			{
+				Consumer.Path = BasePath;
+			}
+			else if (!BasePath.IsEmpty() && !Declared.Field.StartsWith(BasePath))
+			{
+				Consumer.Path = FString::Printf(TEXT("%s.%s"), *BasePath, *Declared.Field);
+			}
+			else
+			{
+				Consumer.Path = Declared.Field;
+			}
+			Consumer.bServer = Declared.bServer;
+			Consumer.bClient = Declared.bClient;
+			Consumer.Owner = Declared.Owner.IsValid() ? Declared.Owner.ResolveObject() : nullptr;
+			if (!Consumer.Owner)
+			{
+				Consumer.Owner = DefaultOwner;
+			}
+			AddUniqueConsumer(Out, MoveTemp(Consumer));
+		}
+	}
 
 	bool DoesSoftReferenceResolve(const FSoftObjectPath& Path, UObject*& OutObject)
 	{
@@ -185,14 +238,17 @@ namespace
 			{
 				if (StructProperty->Struct == FFluxPrimeDataConfig::StaticStruct())
 				{
-					FFluxPrimeConsumerConfig Consumer;
-					Consumer.Config = StructProperty->ContainerPtrToValuePtr<FFluxPrimeDataConfig>(Data);
-					Consumer.Path = PropertyPath;
-					Consumer.bServer = bServer;
-					Consumer.bClient = bClient;
-					Consumer.Owner = Owner;
+					if (const FFluxPrimeDataConfig* Value = StructProperty->ContainerPtrToValuePtr<FFluxPrimeDataConfig>(Data))
+					{
+						FFluxPrimeConsumerConfig Consumer;
+						Consumer.Config = *Value;
+						Consumer.Path = PropertyPath;
+						Consumer.bServer = bServer;
+						Consumer.bClient = bClient;
+						Consumer.Owner = Owner;
 
-					Out.Add(Consumer);
+						AddUniqueConsumer(Out, MoveTemp(Consumer));
+					}
 					continue;
 				}
 
@@ -227,14 +283,17 @@ namespace
 
 				if (InnerStruct->Struct == FFluxPrimeDataConfig::StaticStruct())
 				{
-					FFluxPrimeConsumerConfig Consumer;
-					Consumer.Config = static_cast<const FFluxPrimeDataConfig*>(Element);
-					Consumer.Path = ElementPath;
-					Consumer.bServer = bServer;
-					Consumer.bClient = bClient;
-					Consumer.Owner = Owner;
+					if (const FFluxPrimeDataConfig* Value = static_cast<const FFluxPrimeDataConfig*>(Element))
+					{
+						FFluxPrimeConsumerConfig Consumer;
+						Consumer.Config = *Value;
+						Consumer.Path = ElementPath;
+						Consumer.bServer = bServer;
+						Consumer.bClient = bClient;
+						Consumer.Owner = Owner;
 
-					Out.Add(Consumer);
+						AddUniqueConsumer(Out, MoveTemp(Consumer));
+					}
 					continue;
 				}
 
@@ -266,8 +325,15 @@ namespace
 
 			if (BaseModule->GetModuleRole() == EFluxPrimeModuleRole::Data)
 			{
+				const FString DataModulePath(TEXT("ModuleFragments[Data]"));
 				CollectDataConfigsFromStruct(Fragment.GetScriptStruct(), Fragment.GetMemory(),
-					TEXT("ModuleFragments[Data]"), true, true, Manager, Out, 0);
+					DataModulePath, true, true, Manager, Out, 0);
+				if (const FFluxPrimeBaseDataModule* DataModule = Fragment.GetPtr<FFluxPrimeBaseDataModule>())
+				{
+					TArray<FFluxPrimeDataConsumer> DeclaredConsumers;
+					DataModule->GetDataConsumers(DeclaredConsumers);
+					AppendDeclaredConsumers(DeclaredConsumers, DataModulePath, Manager, Out);
+				}
 				continue;
 			}
 
@@ -287,9 +353,13 @@ namespace
 				const FFluxPrimeBaseSystem* Base = Systems[Index].GetPtr<FFluxPrimeBaseSystem>();
 				if (!Base) continue;
 
+				const FString SystemPath = FString::Printf(TEXT("SystemFragments[%d]"), Index);
 				CollectDataConfigsFromStruct(Systems[Index].GetScriptStruct(), Systems[Index].GetMemory(),
-					FString::Printf(TEXT("SystemFragments[%d]"), Index),
-					Base->AvailableOnLocalServer, Base->AvailableOnLocalClient, SystemsConfig, Out, 0);
+					SystemPath, Base->AvailableOnLocalServer, Base->AvailableOnLocalClient, SystemsConfig, Out, 0);
+
+				TArray<FFluxPrimeDataConsumer> DeclaredConsumers;
+				Base->GetDataConsumers(DeclaredConsumers);
+				AppendDeclaredConsumers(DeclaredConsumers, SystemPath, SystemsConfig, Out);
 			}
 		}
 	}
@@ -435,21 +505,24 @@ namespace
 			return;
 		}
 
-		if (Entries.Num() > MaxCatalogEntries)
-		{
-			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.TooManyEntries"),
-				FString::Printf(TEXT("The catalog has %d entries; ordinals travel as int8 and the limit is %d."),
-					Entries.Num(), MaxCatalogEntries),
-				EFluxPrimeValidationRole::Any, Catalog, TEXT("ArchetypeEntityCatalog"),
-				TEXT("Split the catalog or remove entries so the ordinal stays within 0..127."));
-		}
-
-		TSet<FName> IdentityNames;
-
 		const FName ManagerDomain = ResolveManagerDomain(Context.ManagerConfiguration);
 		const FFluxPrimeDomainDescriptor* ManagerDescriptor = !ManagerDomain.IsNone()
 			? FFluxPrimeStateMachineRegistry::Get().FindDomain(ManagerDomain)
 			: nullptr;
+		const int32 MaxCatalogEntries = ResolveMaxCatalogEntries(ManagerDescriptor);
+
+		if (Entries.Num() > MaxCatalogEntries)
+		{
+			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.TooManyEntries"),
+				FString::Printf(TEXT("The catalog has %d entries; the limit is %d."),
+					Entries.Num(), MaxCatalogEntries),
+				EFluxPrimeValidationRole::Any, Catalog, TEXT("ArchetypeEntityCatalog"),
+				FString::Printf(TEXT("Split the catalog or remove entries so the ordinal stays within 0..%d."),
+					FMath::Max(0, MaxCatalogEntries - 1)));
+		}
+
+		TSet<FName> IdentityNames;
+
 		UClass* RequiredIdentityClass = (ManagerDescriptor && !ManagerDescriptor->bAcceptsNeutralIdentity &&
 			ManagerDescriptor->GetDefaultIdentityClass)
 			? ManagerDescriptor->GetDefaultIdentityClass()
@@ -687,6 +760,10 @@ namespace
 			if (!Identity || !Identity->StateIdentity) continue;
 
 			const FName Domain = Identity->GetDomainName();
+			const TArray<UScriptStruct*> AllowedTransitionWrappers =
+				MachineRegistry.GetRegisteredTransitionWrapperStructs(Domain);
+			const TArray<UScriptStruct*> AllowedTransitions =
+				MachineRegistry.GetRegisteredTransitionStructs(Domain);
 			const UFluxPrimeStateConfiguration* StateIdentity = Identity->StateIdentity;
 			TSet<FGameplayTag> AuthoredTags;
 			TSet<FGameplayTag> ReachableTags;
@@ -735,10 +812,7 @@ namespace
 				}
 
 				const UScriptStruct* TransitionStruct = StateData.Transition.GetScriptStruct();
-				const FFluxPrimeRegisteredTransitionWrapperType* WrapperEntry = TransitionStruct
-					? MachineRegistry.FindTransitionWrapper(TransitionStruct)
-					: nullptr;
-				if (TransitionStruct && (!WrapperEntry || WrapperEntry->DomainName != Domain))
+				if (TransitionStruct && !AllowedTransitionWrappers.Contains(TransitionStruct))
 				{
 					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("State.UnsupportedTransition"),
 						FString::Printf(TEXT("Archetype %d state '%s' uses transition type %s, which is not registered for this domain."),
@@ -771,9 +845,7 @@ namespace
 							continue;
 						}
 
-						const FFluxPrimeRegisteredTransitionType* TransitionEntry =
-							MachineRegistry.FindTransition(FragmentStruct);
-						if (!TransitionEntry || TransitionEntry->DomainName != Domain)
+						if (!AllowedTransitions.Contains(FragmentStruct))
 						{
 							if (!bDomainReportedAbilityTransition)
 							{
@@ -1179,8 +1251,7 @@ namespace
 
 		for (const FFluxPrimeConsumerConfig& Consumer : Consumers)
 		{
-			if (!Consumer.Config) continue;
-			ValidateDataConfigAgainstSchema(*Consumer.Config, Consumer.Path, Consumer.Owner,
+			ValidateDataConfigAgainstSchema(Consumer.Config, Consumer.Path, Consumer.Owner,
 				Consumer.bServer, Consumer.bClient, DataStore, Role, Report);
 		}
 	}
@@ -1756,12 +1827,18 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 	FFluxPrimeValidationReport Report;
 	Report.ProfileName = Context.ProfileName;
 
+	const FName ManagerDomain = ResolveManagerDomain(Context.ManagerConfiguration);
+	const FFluxPrimeDomainDescriptor* ManagerDescriptor = !ManagerDomain.IsNone()
+		? FFluxPrimeStateMachineRegistry::Get().FindDomain(ManagerDomain)
+		: nullptr;
+	const int32 MaxCatalogEntries = ResolveMaxCatalogEntries(ManagerDescriptor);
+
 	if (CatalogIndex < 0 || CatalogIndex >= MaxCatalogEntries)
 	{
 		Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.OrdinalRange"),
-			FString::Printf(TEXT("Catalog ordinal %d is outside 0..%d."), CatalogIndex, MaxCatalogEntries - 1),
+			FString::Printf(TEXT("Catalog ordinal %d is outside 0..%d."), CatalogIndex, FMath::Max(0, MaxCatalogEntries - 1)),
 			EFluxPrimeValidationRole::Any, Context.EntityCatalog, TEXT("ArchetypeEntityCatalog"),
-			TEXT("Keep the catalog at or below 128 entries."));
+			FString::Printf(TEXT("Keep the catalog at or below %d entries."), MaxCatalogEntries));
 	}
 
 	if (Entry.TotalEntityOnPool < 1 || Entry.TotalEntityOnPool > MaxPoolOrSize)
@@ -1773,10 +1850,6 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 	}
 
 	const UFluxPrimeBaseEntityConfiguration* Identity = Entry.EntityIdentity;
-	const FName ManagerDomain = ResolveManagerDomain(Context.ManagerConfiguration);
-	const FFluxPrimeDomainDescriptor* ManagerDescriptor = !ManagerDomain.IsNone()
-		? FFluxPrimeStateMachineRegistry::Get().FindDomain(ManagerDomain)
-		: nullptr;
 	UClass* RequiredIdentityClass = (ManagerDescriptor && !ManagerDescriptor->bAcceptsNeutralIdentity &&
 		ManagerDescriptor->GetDefaultIdentityClass)
 		? ManagerDescriptor->GetDefaultIdentityClass()
