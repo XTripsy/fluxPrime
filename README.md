@@ -1,7 +1,7 @@
 # fluxPrime
 
 ![Engine](https://img.shields.io/badge/Unreal%20Engine-5.6-blue)
-![Version](https://img.shields.io/badge/Version-0.3.1--experimental-orange)
+![Version](https://img.shields.io/badge/Version-0.3.2--experimental-orange)
 ![Type](https://img.shields.io/badge/Plugin-Code--Only%20C%2B%2B-lightgrey)
 
 `fluxPrime` is a Data-Oriented Entity Simulation Framework for Unreal Engine 5.6, with `fluxPrimeCrowds` as its production reference domain. Instead of spawning an `AActor` per entity, entities live as contiguous rows inside per-archetype, gameplay-tag-addressed Structure-of-Arrays (SoA) buffers, execute composable fragment pipelines, and render via Vertex Animation Textures (VAT) and Instanced Static Meshes (ISMC). The core module carries no crowd-specific types, so a second domain can reuse the same storage, system dispatch, snapshot pipeline, and editor validation contracts.
