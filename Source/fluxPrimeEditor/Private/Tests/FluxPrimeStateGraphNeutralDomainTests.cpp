@@ -9,6 +9,7 @@
 #include "Framework/Systems/StateMachine/FluxPrimeBaseState.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
+#include "Framework/Systems/StateMachine/FluxPrimeStateTransition.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/FileHelper.h"
@@ -42,12 +43,12 @@ bool FFluxPrimeStateGraphNeutralDomainModelTest::RunTest(const FString& Paramete
 
 	const UScriptStruct* const NeutralStateStruct = FFluxPrimeDecouplingNeutralState::StaticStruct();
 	const UScriptStruct* const NeutralCondStruct = FFluxPrimeDecouplingNeutralTransition::StaticStruct();
-	const UScriptStruct* const NeutralWrapperStruct = FFluxPrimeDecouplingNeutralWrapper::StaticStruct();
+	const UScriptStruct* const NeutralWrapperStruct = FFluxPrimeStateTransition::StaticStruct();
 	const UScriptStruct* const DomainOnlyStateStruct = FFluxPrimeDecouplingDomainState::StaticStruct();
 	const UScriptStruct* const DomainOnlyCondStruct = FFluxPrimeDecouplingDomainTransition::StaticStruct();
 	const UScriptStruct* const DomainOnlyWrapperStruct = FFluxPrimeDecouplingDomainWrapper::StaticStruct();
 
-	// Register neutral (NAME_None) state, condition, and default transition wrapper.
+	// Register neutral (NAME_None) state and condition; NAME_None default wrapper is already registered by core.
 	{
 		FFluxPrimeRegisteredStateType NeutralState;
 		NeutralState.OwnerModule = TestOwner;
@@ -60,13 +61,6 @@ bool FFluxPrimeStateGraphNeutralDomainModelTest::RunTest(const FString& Paramete
 		NeutralCond.DomainName = NAME_None;
 		NeutralCond.GetStruct = &FFluxPrimeDecouplingNeutralTransition::StaticStruct;
 		Registry.RegisterTransition(NeutralCond);
-
-		FFluxPrimeRegisteredTransitionWrapperType NeutralWrapper;
-		NeutralWrapper.OwnerModule = TestOwner;
-		NeutralWrapper.DomainName = NAME_None;
-		NeutralWrapper.GetStruct = &FFluxPrimeDecouplingNeutralWrapper::StaticStruct;
-		NeutralWrapper.bDefaultWrapper = true;
-		Registry.RegisterTransitionWrapper(NeutralWrapper);
 	}
 
 	// Register domain accepting neutral states with no transition wrapper of its own.

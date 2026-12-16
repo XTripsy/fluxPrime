@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
+#include "Framework/Systems/StateMachine/FluxPrimeStateTransition.h"
 #include "FluxPrimeStateMachineTestTypes.h"
 #include "Misc/ScopeExit.h"
 #include "NativeGameplayTags.h"
@@ -180,11 +181,11 @@ bool FFluxPrimeRegistryNeutralDomainSupportTest::RunTest(const FString& Paramete
 
 	UScriptStruct* const NeutralStateStruct = FFluxPrimeBaseState::StaticStruct();
 	UScriptStruct* const NeutralTransitionStruct = FFluxPrimeRegistryTestTransitionB::StaticStruct();
-	UScriptStruct* const NeutralWrapperStruct = FFluxPrimeBaseStateTransition::StaticStruct();
+	UScriptStruct* const NeutralWrapperStruct = FFluxPrimeStateTransition::StaticStruct();
 	UScriptStruct* const DomainOnlyStateStruct = FFluxPrimeRegistryTestState::StaticStruct();
 	UScriptStruct* const DomainOwnWrapperStruct = FFluxPrimeTransitionFragment::StaticStruct();
 
-	// Register neutral (NAME_None) state, transition, and default transition wrapper.
+	// Register neutral (NAME_None) state and transition; NAME_None default wrapper is already registered by core.
 	{
 		FFluxPrimeRegisteredStateType NeutralState;
 		NeutralState.OwnerModule = NeutralOwner;
@@ -197,13 +198,6 @@ bool FFluxPrimeRegistryNeutralDomainSupportTest::RunTest(const FString& Paramete
 		NeutralTransition.DomainName = NAME_None;
 		NeutralTransition.GetStruct = &FFluxPrimeRegistryTestTransitionB::StaticStruct;
 		Registry.RegisterTransition(NeutralTransition);
-
-		FFluxPrimeRegisteredTransitionWrapperType NeutralWrapper;
-		NeutralWrapper.OwnerModule = NeutralOwner;
-		NeutralWrapper.DomainName = NAME_None;
-		NeutralWrapper.GetStruct = &FFluxPrimeBaseStateTransition::StaticStruct;
-		NeutralWrapper.bDefaultWrapper = true;
-		Registry.RegisterTransitionWrapper(NeutralWrapper);
 	}
 
 	// Register accepting domain (default bAcceptsNeutralStates = true) with no default wrapper of its own.

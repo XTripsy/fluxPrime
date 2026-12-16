@@ -124,12 +124,14 @@ bool FFluxPrimeCreateDraftFallbackEntityConfigTest::RunTest(const FString& Param
 	UPackage* TransientPkg = NewObject<UPackage>(nullptr,
 		*FString::Printf(TEXT("/Temp/FluxPrimeCard12Draft_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)),
 		RF_Transient);
+	TransientPkg->AddToRoot();
 
 	ON_SCOPE_EXIT
 	{
 		Settings->IdentityTemplate = SavedIdentityTemplate;
 		if (TransientPkg)
 		{
+			TransientPkg->RemoveFromRoot();
 			TransientPkg->MarkAsGarbage();
 		}
 	};
@@ -253,12 +255,14 @@ bool FFluxPrimeEntityFactoryCreateNewTest::RunTest(const FString& Parameters)
 	UPackage* TransientPkg = NewObject<UPackage>(nullptr,
 		*FString::Printf(TEXT("/Temp/FluxPrimeCard12Factory_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)),
 		RF_Transient);
+	TransientPkg->AddToRoot();
 
 	ON_SCOPE_EXIT
 	{
 		Settings->AssetTemplates = SavedTemplates;
 		if (TransientPkg)
 		{
+			TransientPkg->RemoveFromRoot();
 			TransientPkg->MarkAsGarbage();
 		}
 	};

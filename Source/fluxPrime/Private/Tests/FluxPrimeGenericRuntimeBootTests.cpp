@@ -249,8 +249,8 @@ bool FFluxPrimeGenericRuntimeBootAndTeardownTest::RunTest(const FString& Paramet
 			TestTrue(TEXT("Pool is registered"), Pool->IsRegistered());
 		}
 
-		TestEqual(TEXT("Archetype 0 mesh assigned"), Components[0]->GetStaticMesh(), MeshA);
-		TestEqual(TEXT("Archetype 1 mesh assigned"), Components[1]->GetStaticMesh(), MeshB);
+		TestEqual(TEXT("Archetype 0 mesh assigned"), Components[0]->GetStaticMesh().Get(), MeshA);
+		TestEqual(TEXT("Archetype 1 mesh assigned"), Components[1]->GetStaticMesh().Get(), MeshB);
 	}
 
 	// 4. Global StateID and NotifyTags tables populated and deduplicated.
@@ -442,6 +442,7 @@ bool FFluxPrimeGenericRuntimeValidationAndOverrideTest::RunTest(const FString& P
 	// 3. Subclass overriding virtual InitializeModuleFragment without RegisterModuleInitializer.
 	UFluxPrimeBootTestOverrideManager* OverrideManager = NewObject<UFluxPrimeBootTestOverrideManager>(Owner);
 	OverrideManager->RegisterComponent();
+	OverrideManager->BeginPlay();
 
 	UFluxPrimeModuleConfiguration* OverrideModuleConfig = NewObject<UFluxPrimeModuleConfiguration>(Owner);
 	OverrideModuleConfig->ModuleFragments.Add(FInstancedStruct::Make<FFluxPrimeBootTestOverrideModule>());
