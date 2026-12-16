@@ -5,7 +5,7 @@
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
-#include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 
@@ -22,7 +22,7 @@ FText UFluxPrimeAssetFactory::GetDisplayName() const
 	if (SupportedClass == UFluxPrimeDebugConfiguration::StaticClass()) return NSLOCTEXT("FluxPrime", "DebugFactory", "Debug Configuration");
 	if (SupportedClass == UFluxPrimeDataStoreConfiguration::StaticClass()) return NSLOCTEXT("FluxPrime", "StoreFactory", "Data Store Configuration");
 	if (SupportedClass == UFluxPrimeEntityCatalogConfiguration::StaticClass()) return NSLOCTEXT("FluxPrime", "CatalogFactory", "Entity Catalog Configuration");
-	if (SupportedClass == UFluxPrimeBaseEntityConfiguration::StaticClass()) return NSLOCTEXT("FluxPrime", "EntityFactory", "Entity Data");
+	if (SupportedClass == UFluxPrimeEntityConfiguration::StaticClass()) return NSLOCTEXT("FluxPrime", "EntityFactory", "Entity Data");
 	if (SupportedClass == UFluxPrimeStateConfiguration::StaticClass()) return NSLOCTEXT("FluxPrime", "EntityStateFactory", "Entity State Data");
 	if (SupportedClass == UFluxPrimeAnimationData::StaticClass()) return NSLOCTEXT("FluxPrime", "AnimationFactory", "Animation Data");
 	return Super::GetDisplayName();
@@ -47,6 +47,6 @@ UFluxPrimeSystemsFactory::UFluxPrimeSystemsFactory() { SupportedClass = UFluxPri
 UFluxPrimeDebugFactory::UFluxPrimeDebugFactory() { SupportedClass = UFluxPrimeDebugConfiguration::StaticClass(); Submenu = TEXT("Configurations"); }
 UFluxPrimeStoreFactory::UFluxPrimeStoreFactory() { SupportedClass = UFluxPrimeDataStoreConfiguration::StaticClass(); Submenu = TEXT("Configurations"); }
 UFluxPrimeCatalogFactory::UFluxPrimeCatalogFactory() { SupportedClass = UFluxPrimeEntityCatalogConfiguration::StaticClass(); Submenu = TEXT("Configurations"); }
-UFluxPrimeEntityFactory::UFluxPrimeEntityFactory() { SupportedClass = UFluxPrimeBaseEntityConfiguration::StaticClass(); Submenu = TEXT("Entity"); }
+UFluxPrimeEntityFactory::UFluxPrimeEntityFactory() { SupportedClass = UFluxPrimeEntityConfiguration::StaticClass(); Submenu = TEXT("Entity"); }
 UFluxPrimeEntityStateFactory::UFluxPrimeEntityStateFactory() { SupportedClass = UFluxPrimeStateConfiguration::StaticClass(); Submenu = TEXT("Entity"); }
 UFluxPrimeVATFactory::UFluxPrimeVATFactory() { SupportedClass = UFluxPrimeAnimationData::StaticClass(); Submenu = TEXT("Entity"); }

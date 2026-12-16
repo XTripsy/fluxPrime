@@ -7,6 +7,7 @@
 #include "Factories/DataAssetFactory.h"
 #include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
@@ -108,8 +109,7 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 	}
 	if (!IdentityClass)
 	{
-		Result.Error = TEXT("Select an identity template or configure a registered domain default.");
-		return Result;
+		IdentityClass = UFluxPrimeEntityConfiguration::StaticClass();
 	}
 
 	UFluxPrimeStateConfiguration* State = Cast<UFluxPrimeStateConfiguration>(Create(0, UFluxPrimeStateConfiguration::StaticClass(), Template));
