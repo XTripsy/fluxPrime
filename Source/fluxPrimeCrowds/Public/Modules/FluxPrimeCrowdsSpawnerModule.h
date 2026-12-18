@@ -7,6 +7,7 @@
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "FluxPrimeCrowdsSpawnerModule.generated.h"
 
 USTRUCT(BlueprintType)
@@ -90,6 +91,10 @@ struct FLUXPRIMECROWDS_API FSpawnerModuleDataTagConfig
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
 	FFluxPrimeDataConfig EntityDataSnapshotTargetRotationConfig;
 
+	/** Empty for legacy pools. Otherwise match the data and animation modules. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Row Reset")
+	TArray<FFluxPrimeAnimationRowConfig> PlaybackRows;
+
 	bool IsValid() const
 	{
 		return EntityDataLocationConfig.EntityDataTag.IsValid()
@@ -110,7 +115,8 @@ struct FLUXPRIMECROWDS_API FSpawnerModuleDataTagConfig
 			&& EntityDataCountCorridorConfig.EntityDataTag.IsValid()
 			&& EntityDataRequestNeedReplanConfig.EntityDataTag.IsValid()
 			&& EntityDataCountWaypointsConfig.EntityDataTag.IsValid()
-			&& EntityDataIdConfig.EntityDataTag.IsValid();
+			&& EntityDataIdConfig.EntityDataTag.IsValid()
+			&& (PlaybackRows.IsEmpty() || (PlaybackRows.Num() == 1 && PlaybackRows[0].IsValid()));
 	}
 };
 
@@ -155,6 +161,48 @@ private:
 		dataStore.TryResolveTag(dataConfig.EntityDataTag, dataConfig.ExpectedStructType, dataID);
 	}
 
+	bool ResolvePlayback(const FFluxPrimeArchetypeDataStore& Store, int32 Archetype)
+	{
+		const int32 Count = Store.GetTotalEntityCount();
+		if (DataTagConfig.EntityDataRequestAnimationNotifyConfig.ExpectedStructType != FFluxPrimeWrapperInt32::StaticStruct()
+			|| DataTagConfig.EntityDataStartTimeAnimationConfig.ExpectedStructType != FFluxPrimeWrapperFloat::StaticStruct()
+			|| DataTagConfig.EntityDataPreviousAnimationFrameConfig.ExpectedStructType != FFluxPrimeWrapperFloat::StaticStruct()
+			|| EntityDataStartTimeAnimationID[Archetype] == EntityDataPreviousAnimationFrameID[Archetype]
+			|| Store.GetElementCount(EntityDataRequestAnimationNotifyID[Archetype]) != Count
+			|| Store.GetElementCount(EntityDataStartTimeAnimationID[Archetype]) != Count
+			|| Store.GetElementCount(EntityDataPreviousAnimationFrameID[Archetype]) != Count)
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Spawner archetype %d requires separate pool-sized Int32 notify and Float start time and cursor buffers."), Archetype);
+			return false;
+		}
+
+		if (DataTagConfig.PlaybackRows.IsEmpty())
+		{
+			for (const FName Name : { FName(TEXT("fluxPrime.Data.Crowds.EntityActiveClipIndex")),
+				FName(TEXT("fluxPrime.Data.Crowds.EntityAnimationRestartSerial")), FName(TEXT("fluxPrime.Data.Crowds.EntityAnimationCycle")),
+				FName(TEXT("fluxPrime.Data.Crowds.EntityPendingAnimationSample")) })
+			{
+				const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(Name, false);
+				if (Tag.IsValid() && Store.GetDataID(Tag) != INDEX_NONE)
+				{
+					UE_LOG(LogFluxPrime, Error, TEXT("Spawner archetype %d has '%s' but no playback reset bindings."), Archetype, *Name.ToString());
+					return false;
+				}
+			}
+			return true;
+		}
+
+		const auto& Playback = DataTagConfig.PlaybackRows[0];
+		if (!Playback.Resolve(Store, Archetype, PlaybackRowIDs[Archetype])) return false;
+		if (Playback.ActiveClipIndex.EntityDataTag == DataTagConfig.EntityDataRequestAnimationNotifyConfig.EntityDataTag
+			|| Playback.ActiveClipIndex.EntityDataTag == DataTagConfig.EntityDataCellIdConfig.EntityDataTag)
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Spawner archetype %d cannot share the active clip with the notify request or cell ID."), Archetype);
+			return false;
+		}
+		return true;
+	}
+
 	static int16 BufferID(const TArray<int16>& IDs, int32 indexDataID)
 	{
 		return IDs.IsValidIndex(indexDataID) ? IDs[indexDataID] : static_cast<int16>(INDEX_NONE);
@@ -192,6 +240,16 @@ private:
 			prevRotation[indexSelected] = FRotator::ZeroRotator;
 		if (FRotator* targetRotation = TryGetBuffer<FRotator>(dataStore, EntityDataSnapshotTargetRotationID, indexDataID))
 			targetRotation[indexSelected] = FRotator::ZeroRotator;
+
+		if (!PlaybackRowIDs.IsEmpty())
+		{
+			// An invalid clip also invalidates the serial, even when the state is unchanged.
+			const auto& IDs = PlaybackRowIDs[indexDataID];
+			reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(IDs.ActiveClipIndex))[indexSelected].ValueInt32 = INDEX_NONE;
+			reinterpret_cast<FFluxPrimeWrapperUint32*>(dataStore.GetRawBufferData(IDs.RestartSerial))[indexSelected].ValueUint32 = 0;
+			reinterpret_cast<FFluxPrimeWrapperUint32*>(dataStore.GetRawBufferData(IDs.Cycle))[indexSelected].ValueUint32 = 0;
+			reinterpret_cast<FFluxPrimePendingAnimationSample*>(dataStore.GetRawBufferData(IDs.PendingSample))[indexSelected] = {};
+		}
 	}
 
 public:
@@ -201,6 +259,15 @@ public:
 		IsInitialized = false;
 		HasAuthority = hasAuthority;
 		const int32 count = dataStores.Num();
+		PlaybackRowIDs.Reset();
+		if (DataTagConfig.PlaybackRows.Num() > 1)
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Spawner accepts at most one playback binding set."));
+			IsAllDataValid = false;
+			return;
+		}
+		LegacyPlaybackChecked.Init(false, DataTagConfig.PlaybackRows.IsEmpty() ? count : 0);
+		if (!DataTagConfig.PlaybackRows.IsEmpty()) PlaybackRowIDs.SetNum(count);
 		EntityDataLocationID.Init(INDEX_NONE, count);
 		EntityDataRotationID.Init(INDEX_NONE, count);
 		EntityDataCurrentWaypointLocationID.Init(INDEX_NONE, count);
@@ -254,6 +321,11 @@ public:
 			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotPrevLocationConfig, EntityDataSnapshotPrevLocationID[i]);
 			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotPrevRotationConfig, EntityDataSnapshotPrevRotationID[i]);
 			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataSnapshotTargetRotationConfig, EntityDataSnapshotTargetRotationID[i]);
+			if (!IsAllDataValid || !ResolvePlayback(dataStore, i))
+			{
+				IsAllDataValid = false;
+				return;
+			}
 			if (!HasAuthority) continue;
 			TryInitializedData(dataStore, DataTagConfig.EntityDataHealthConfig, EntityDataHealthID[i]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataMaxSpeedConfig, EntityDataMaxSpeedID[i]);
@@ -309,9 +381,22 @@ private:
 		return &dataStore;
 	}
 
-	void WriteSpawnFields(const FFluxPrimeCrowdsSpawnerComponentContext& context, FFluxPrimeArchetypeDataStore& dataStore,
+	bool WriteSpawnFields(const FFluxPrimeCrowdsSpawnerComponentContext& context, FFluxPrimeArchetypeDataStore& dataStore,
 		const int32 indexDataID, const int32 indexSelected)
 	{
+		// The spawner first sees the identity here. Check custom-tag legacy pools once per archetype.
+		if (PlaybackRowIDs.IsEmpty() && !LegacyPlaybackChecked[indexDataID])
+		{
+			const auto* Animation = context.identity->AnimationData.Get();
+			if (Animation && Animation->DataAnimations.ContainsByPredicate([](const auto& State)
+				{ return UFluxPrimeAnimationData::GetEffectiveVariants(State).Num() > 1 || State.bRerollOnLoop; }))
+			{
+				UE_LOG(LogFluxPrime, Error, TEXT("Spawner archetype %d requires playback reset bindings for animation variants."), indexDataID);
+				IsAllDataValid = false;
+				return false;
+			}
+			LegacyPlaybackChecked[indexDataID] = Animation || context.identity->AnimationData.IsNull();
+		}
 		reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataLocationID[indexDataID]))[indexSelected] = context.location;
 		reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataCurrentWaypointLocationID[indexDataID]))[indexSelected] = context.location;
 		reinterpret_cast<FRotator*>(dataStore.GetRawBufferData(EntityDataRotationID[indexDataID]))[indexSelected] = FRotator(0, context.rotation.Yaw, 0);
@@ -321,7 +406,9 @@ private:
 		reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore.GetRawBufferData(EntityDataRequestAbilityID[indexDataID]))[indexSelected].ValueBool = false;
 		reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataRequestAnimationNotifyID[indexDataID]))[indexSelected].ValueInt32 = INDEX_NONE;
 		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataStartTimeAnimationID[indexDataID]))[indexSelected].ValueFloat = 0.0f;
-		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataPreviousAnimationFrameID[indexDataID]))[indexSelected].ValueFloat = 0.0f;
+		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataPreviousAnimationFrameID[indexDataID]))[indexSelected].ValueFloat = -1.0f;
+		ResetRowForReuse(dataStore, indexDataID, indexSelected);
+		return true;
 	}
 
 public:
@@ -334,8 +421,7 @@ public:
 		if (!dataStore) return;
 		const int32 indexSelected = dataStore->GetActiveEntityCount();
 		if (indexSelected < 0 || indexSelected >= dataStore->GetElementCount(EntityDataLocationID[indexDataID])) return;
-		WriteSpawnFields(context, *dataStore, indexDataID, indexSelected);
-		ResetRowForReuse(*dataStore, indexDataID, indexSelected);
+		if (!WriteSpawnFields(context, *dataStore, indexDataID, indexSelected)) return;
 		dataStore->SetActiveEntityCount(indexSelected + 1);
 	}
 
@@ -349,8 +435,7 @@ public:
 		const float offsetPercent = FMath::Clamp(RandomOffsetPercent, 0.0f, 1.0f);
 		const float baseSpeed = static_cast<float>(context.identity->Speed);
 		const int16 health = static_cast<int16>(FMath::Clamp(context.identity->Health, 1, static_cast<int32>(TNumericLimits<int16>::Max())));
-		WriteSpawnFields(context, *dataStore, indexDataID, indexSelected);
-		ResetRowForReuse(*dataStore, indexDataID, indexSelected);
+		if (!WriteSpawnFields(context, *dataStore, indexDataID, indexSelected)) return false;
 		reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore->GetRawBufferData(EntityDataHealthID[indexDataID]))[indexSelected].ValueInt16 = health;
 		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore->GetRawBufferData(EntityDataMaxSpeedID[indexDataID]))[indexSelected].ValueFloat = FMath::FRandRange(baseSpeed * (1.0f - offsetPercent), baseSpeed * (1.0f + offsetPercent));
 		reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore->GetRawBufferData(EntityDataTargetIdID[indexDataID]))[indexSelected].ValueInt16 = INDEX_NONE;
@@ -362,4 +447,8 @@ public:
 		dataStore->SetActiveEntityCount(indexSelected + 1);
 		return true;
 	}
+
+private:
+	TArray<FFluxPrimeAnimationRowIDs> PlaybackRowIDs;
+	TBitArray<> LegacyPlaybackChecked;
 };

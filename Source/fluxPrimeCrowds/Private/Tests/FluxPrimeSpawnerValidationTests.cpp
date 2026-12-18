@@ -29,6 +29,10 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestCountCorridor, "FluxPrime.Tests.Spawn
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestNeedReplan, "FluxPrime.Tests.Spawn.NeedReplan");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestCountWaypoints, "FluxPrime.Tests.Spawn.CountWaypoints");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestId, "FluxPrime.Tests.Spawn.Id");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestClip, "FluxPrime.Tests.Spawn.Clip");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestSerial, "FluxPrime.Tests.Spawn.Serial");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestCycle, "FluxPrime.Tests.Spawn.Cycle");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestPending, "FluxPrime.Tests.Spawn.Pending");
 
 namespace
 {
@@ -134,6 +138,164 @@ FFluxPrimeCrowdsSpawnerComponentContext MakeContext(UFluxPrimeCrowdsIdentity* Id
 	Context.dataStores = &Stores;
 	return Context;
 }
+
+FFluxPrimeAnimationRowConfig MakeSpawnPlaybackConfig()
+{
+	FFluxPrimeAnimationRowConfig Playback;
+	Playback.ActiveClipIndex.EntityDataTag = TAG_SpawnTestClip;
+	Playback.RestartSerial.EntityDataTag = TAG_SpawnTestSerial;
+	Playback.Cycle.EntityDataTag = TAG_SpawnTestCycle;
+	Playback.PendingSample.EntityDataTag = TAG_SpawnTestPending;
+	return Playback;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSpawnerPlaybackReuseTest, "FluxPrime.High.SpawnerPlaybackReuse",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeSpawnerPlaybackReuseTest::RunTest(const FString& Parameters)
+{
+	const auto Tags = MakeTagSet();
+	auto* Identity = NewObject<UFluxPrimeCrowdsIdentity>();
+	Identity->Identity = TEXT("PlaybackReuse");
+	TMap<FName, int8> Types;
+	Types.Add(Identity->Identity, 0);
+	FFluxPrimeCrowdsSpawnerModule Module;
+	SetSpawnConfig(Module, Tags);
+	Module.DataTagConfig.PlaybackRows.Add(MakeSpawnPlaybackConfig());
+
+	FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Compiled;
+	Compiled.Table.GlobalStateCount = 4;
+	Compiled.Table.StateClipRanges.SetNum(4);
+	Compiled.Table.StateClipRanges[3].Start = 1;
+	Compiled.Table.StateClipRanges[3].Count = 2;
+	Compiled.Table.FlatClips.SetNum(3);
+
+	for (const bool Authority : { true, false })
+	{
+		TArray<FFluxPrimeArchetypeDataStore> Stores;
+		auto& Store = Stores.AddDefaulted_GetRef();
+		FillSpawnStore(Store, Tags, 2);
+		AddSpawnBuffer<FFluxPrimeWrapperInt32>(Store, TAG_SpawnTestClip, 2);
+		AddSpawnBuffer<FFluxPrimeWrapperUint32>(Store, TAG_SpawnTestSerial, 2);
+		AddSpawnBuffer<FFluxPrimeWrapperUint32>(Store, TAG_SpawnTestCycle, 2);
+		AddSpawnBuffer<FFluxPrimePendingAnimationSample>(Store, TAG_SpawnTestPending, 2);
+		Module.Initialized(Stores, Authority);
+		if (!TestTrue(TEXT("Complete playback bindings initialize"), Module.IsAllDataValid)) return false;
+		const auto Context = MakeContext(Identity, Types, Stores);
+		auto Spawn = [&]()
+		{
+			if (Authority) TestTrue(TEXT("Local spawn accepted"), Module.SpawnCrowd(Context));
+			else Module.SpawnNetCrowd(Context);
+		};
+		Spawn();
+		Spawn();
+		if (!TestEqual(TEXT("Both rows active before reuse"), Store.GetActiveEntityCount(), 2)) return false;
+
+		auto Buffer = [&Store](FGameplayTag Tag) { return Store.GetRawBufferData(Store.GetDataID(Tag)); };
+		auto* Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(Buffer(TAG_SpawnTestClip));
+		auto& Serial = reinterpret_cast<FFluxPrimeWrapperUint32*>(Buffer(TAG_SpawnTestSerial))[1].ValueUint32;
+		auto& Cycle = reinterpret_cast<FFluxPrimeWrapperUint32*>(Buffer(TAG_SpawnTestCycle))[1].ValueUint32;
+		auto& Pending = reinterpret_cast<FFluxPrimePendingAnimationSample*>(Buffer(TAG_SpawnTestPending))[1];
+		auto& Start = reinterpret_cast<FFluxPrimeWrapperFloat*>(Buffer(Tags.StartTime))[1].ValueFloat;
+		auto& Cursor = reinterpret_cast<FFluxPrimeWrapperFloat*>(Buffer(Tags.PreviousFrame))[1].ValueFloat;
+		auto& Request = reinterpret_cast<FFluxPrimeWrapperInt32*>(Buffer(Tags.RequestNotify))[1].ValueInt32;
+		const auto& State = reinterpret_cast<FFluxPrimeWrapperInt8*>(Buffer(Tags.State))[1].ValueInt8;
+		TestEqual(TEXT("First spawn enters state 3"), State, int8(3));
+		Clips[0].ValueInt32 = 2;
+		Clips[1].ValueInt32 = 1;
+		Serial = 42;
+		Cycle = 7;
+		Pending.ClipIndex = 2;
+		Pending.RestartSerial = 43;
+		Pending.LocalStartSeconds = 11.f;
+		Start = 9.f;
+		Cursor = 17.f;
+		Request = 6;
+		Store.SetActiveEntityCount(1);
+		Spawn();
+
+		TestEqual(TEXT("Recycled tail published"), Store.GetActiveEntityCount(), 2);
+		TestEqual(TEXT("Same state on reuse"), State, int8(3));
+		TestEqual(TEXT("Survivor clip unchanged"), Clips[0].ValueInt32, 2);
+		TestEqual(TEXT("Fresh selection required even for equal states"), Clips[1].ValueInt32, INDEX_NONE);
+		TestEqual(TEXT("No old restart"), Serial, 0u);
+		TestEqual(TEXT("No old cycle"), Cycle, 0u);
+		TestEqual(TEXT("No pending clip"), Pending.ClipIndex, INDEX_NONE);
+		TestEqual(TEXT("No pending restart"), Pending.RestartSerial, 0u);
+		TestEqual(TEXT("No pending phase"), Pending.LocalStartSeconds, 0.f);
+		TestEqual(TEXT("No old start time"), Start, 0.f);
+		TestEqual(TEXT("First sample suppressed"), Cursor, -1.f);
+		TestEqual(TEXT("No inherited notify"), Request, INDEX_NONE);
+
+		// Exercise the selector at the handoff. A fresh draw may pick the same clip.
+		if (Clips[1].ValueInt32 == INDEX_NONE)
+		{
+			const int32 Selected = FluxPrimeAnimationNotifyCompile::SelectClip(Compiled, 7, 0, 1, State, Serial);
+			TestTrue(TEXT("Fresh draw belongs to the spawn state"), Selected == 1 || Selected == 2);
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSpawnerPlaybackBindingTest, "FluxPrime.High.SpawnerPlaybackBindings",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeSpawnerPlaybackBindingTest::RunTest(const FString& Parameters)
+{
+	const auto Tags = MakeTagSet();
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	auto& Store = Stores.AddDefaulted_GetRef();
+	FillSpawnStore(Store, Tags, 2);
+	auto* Identity = NewObject<UFluxPrimeCrowdsIdentity>();
+	Identity->Identity = TEXT("PlaybackBindings");
+	auto* Animation = NewObject<UFluxPrimeAnimationData>();
+	Animation->DataAnimations.AddDefaulted_GetRef().Variants.SetNum(2);
+	Identity->AnimationData = Animation;
+	TMap<FName, int8> Types;
+	Types.Add(Identity->Identity, 0);
+	const auto Context = MakeContext(Identity, Types, Stores);
+	FFluxPrimeCrowdsSpawnerModule Module;
+	SetSpawnConfig(Module, Tags);
+	auto& Rows = Module.DataTagConfig.PlaybackRows;
+	auto& Request = reinterpret_cast<FFluxPrimeWrapperInt32*>(Store.GetRawBufferData(Store.GetDataID(Tags.RequestNotify)))[0].ValueInt32;
+	Request = 99;
+	auto Reject = [&](const TCHAR* Error, bool Authority)
+	{
+		AddExpectedError(Error, EAutomationExpectedErrorFlags::Contains, 1);
+		Module.Initialized(Stores, Authority);
+		if (Authority) TestFalse(TEXT("Invalid local spawn rejected"), Module.SpawnCrowd(Context));
+		else Module.SpawnNetCrowd(Context);
+		TestFalse(TEXT("Invalid playback disables spawner"), Module.IsAllDataValid);
+		TestEqual(TEXT("No row published"), Store.GetActiveEntityCount(), 0);
+		TestEqual(TEXT("No partial reset"), Request, 99);
+	};
+
+	Reject(TEXT("requires playback reset bindings"), true);
+	Animation->DataAnimations[0].Variants.SetNum(1);
+	Module.Initialized(Stores);
+	TestTrue(TEXT("Legacy single clip recovers after failed binding"), Module.SpawnCrowd(Context));
+	TestEqual(TEXT("Legacy spawn also clears the request"), Request, INDEX_NONE);
+	Store.SetActiveEntityCount(0);
+	Request = 99;
+	Animation->DataAnimations[0].Variants.SetNum(2);
+
+	Rows.Add(MakeSpawnPlaybackConfig());
+	Rows[0].Cycle.EntityDataTag = {};
+	Reject(TEXT("requires complete, distinct playback bindings"), false);
+	Rows[0] = MakeSpawnPlaybackConfig();
+	Rows[0].ActiveClipIndex.ExpectedStructType = FFluxPrimeWrapperFloat::StaticStruct();
+	Reject(TEXT("requires complete, distinct playback bindings"), true);
+	Rows[0] = MakeSpawnPlaybackConfig();
+	AddSpawnBuffer<FFluxPrimeWrapperInt32>(Store, TAG_SpawnTestClip, 2);
+	AddSpawnBuffer<FFluxPrimeWrapperUint32>(Store, TAG_SpawnTestSerial, 2);
+	AddSpawnBuffer<FFluxPrimeWrapperUint32>(Store, TAG_SpawnTestCycle, 2);
+	Reject(TEXT("cannot bind tag"), false);
+	AddSpawnBuffer<FFluxPrimePendingAnimationSample>(Store, TAG_SpawnTestPending, 1);
+	Reject(TEXT("has 1 rows, expected pool size 2"), true);
+	Rows.Add(MakeSpawnPlaybackConfig());
+	Reject(TEXT("at most one playback binding set"), false);
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSpawnerValidationTest, "FluxPrime.High.SpawnerValidation",
