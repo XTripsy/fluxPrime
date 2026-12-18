@@ -27,6 +27,122 @@ struct FLUXPRIME_API FFluxPrimePresentationRelocatorStats
 	int64 BatchFlushCount = 0;
 };
 
+/** Local correction, separate from the active blend source. ClipIndex is the presence flag.
+ * LocalStartSeconds is the client arrival time minus the sampled phase, in game seconds. */
+USTRUCT()
+struct FLUXPRIME_API FFluxPrimePendingAnimationSample
+{
+	GENERATED_BODY()
+
+	int32 ClipIndex = INDEX_NONE;
+	uint32 RestartSerial = 0;
+	float LocalStartSeconds = 0.f;
+};
+
+static_assert(sizeof(FFluxPrimePendingAnimationSample) == 12);
+
+struct FLUXPRIME_API FFluxPrimeAnimationRowIDs
+{
+	int16 ActiveClipIndex = INDEX_NONE;
+	int16 RestartSerial = INDEX_NONE;
+	int16 Cycle = INDEX_NONE;
+	int16 PendingSample = INDEX_NONE;
+};
+
+/**
+ * Crowds schema under fluxPrime.Data.Crowds. All four columns are allocated on server
+ * and client (24 bytes/row). Only clients consume corrections. The active index
+ * determines serial validity so all uint32 serial values remain usable.
+ * EntityActiveClipIndex       FFluxPrimeWrapperInt32           4 bytes, global or INDEX_NONE
+ * EntityAnimationRestartSerial FFluxPrimeWrapperUint32         4 bytes, activation/restart
+ * EntityAnimationCycle         FFluxPrimeWrapperUint32         4 bytes, completed cycles
+ * EntityPendingAnimationSample FFluxPrimePendingAnimationSample 12 bytes, local correction
+ */
+USTRUCT(BlueprintType)
+struct FLUXPRIME_API FFluxPrimeAnimationRowConfig
+{
+	GENERATED_BODY()
+
+	FFluxPrimeAnimationRowConfig()
+	{
+		ActiveClipIndex.ExpectedStructType = FFluxPrimeWrapperInt32::StaticStruct();
+		RestartSerial.ExpectedStructType = FFluxPrimeWrapperUint32::StaticStruct();
+		Cycle.ExpectedStructType = FFluxPrimeWrapperUint32::StaticStruct();
+		PendingSample.ExpectedStructType = FFluxPrimePendingAnimationSample::StaticStruct();
+	}
+
+	bool IsValid() const
+	{
+		return ActiveClipIndex.EntityDataTag.IsValid() && RestartSerial.EntityDataTag.IsValid()
+			&& Cycle.EntityDataTag.IsValid() && PendingSample.EntityDataTag.IsValid()
+			&& RestartSerial.EntityDataTag != Cycle.EntityDataTag
+			&& ActiveClipIndex.ExpectedStructType == FFluxPrimeWrapperInt32::StaticStruct()
+			&& RestartSerial.ExpectedStructType == FFluxPrimeWrapperUint32::StaticStruct()
+			&& Cycle.ExpectedStructType == FFluxPrimeWrapperUint32::StaticStruct()
+			&& PendingSample.ExpectedStructType == FFluxPrimePendingAnimationSample::StaticStruct();
+	}
+
+	/** Resolve atomically, before any buffer is read. The pool owner also checks the client schema. */
+	bool Resolve(const FFluxPrimeArchetypeDataStore& Store, int32 Archetype, FFluxPrimeAnimationRowIDs& Out,
+		const UFluxPrimeDataStoreConfiguration* Schema = nullptr) const
+	{
+		Out = {};
+		if (!IsValid())
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d requires complete, distinct playback bindings with the declared wrapper types."), Archetype);
+			return false;
+		}
+		const int32 PoolSize = Store.GetTotalEntityCount();
+		const int32 ActiveCount = Store.GetActiveEntityCount();
+		if (PoolSize <= 0 || PoolSize > MAX_int16 || ActiveCount < 0 || ActiveCount > PoolSize)
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d has invalid row counts (active %d, pool %d)."),
+				Archetype, ActiveCount, PoolSize);
+			return false;
+		}
+		const auto Bind = [&](const FFluxPrimeDataConfig& Field, int16& ID)
+		{
+			const FGameplayTag Tag = Field.EntityDataTag;
+			if (Schema && !Schema->DataConfigEditors.ContainsByPredicate([Tag](const auto& Entry)
+				{ return Entry.DataTag == Tag && Entry.AvailableOnLocalClient; }))
+			{
+				UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d tag '%s' is missing from the client schema."), Archetype, *Tag.ToString());
+				return false;
+			}
+			if (Store.GetDataID(Tag) > MAX_int16 || !Store.TryResolveTag(Tag, Field.ExpectedStructType, ID))
+			{
+				UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d cannot bind tag '%s' as %s."), Archetype,
+					*Tag.ToString(), *Field.ExpectedStructType->GetName());
+				return false;
+			}
+			if (Store.GetElementCount(ID) != PoolSize)
+			{
+				UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d tag '%s' has %d rows, expected pool size %d."), Archetype,
+					*Tag.ToString(), Store.GetElementCount(ID), PoolSize);
+				return false;
+			}
+			return true;
+		};
+		FFluxPrimeAnimationRowIDs IDs;
+		if (!Bind(ActiveClipIndex, IDs.ActiveClipIndex) || !Bind(RestartSerial, IDs.RestartSerial)
+			|| !Bind(Cycle, IDs.Cycle) || !Bind(PendingSample, IDs.PendingSample)) return false;
+		Out = IDs;
+		return true;
+	}
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig ActiveClipIndex;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig RestartSerial;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig Cycle;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig PendingSample;
+};
+
 USTRUCT(BlueprintType)
 struct FLUXPRIME_API FAnimationSystemDataTagConfig
 {
@@ -42,7 +158,8 @@ public:
 		   && EntityDataPreviousFrameAnimConfig.EntityDataTag.IsValid() 
 		   && EntityDataCellIdConfig.EntityDataTag.IsValid() 
 		   && EntityDataTargetLocationConfig.EntityDataTag.IsValid() 
-		   && EntityDataRequestAnimationNotifyConfig.EntityDataTag.IsValid();
+		   && EntityDataRequestAnimationNotifyConfig.EntityDataTag.IsValid()
+		   && (PlaybackRows.IsEmpty() || (PlaybackRows.Num() == 1 && PlaybackRows[0].IsValid()));
 	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
@@ -68,6 +185,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataRequestAnimationNotifyConfig;
+
+	/** Leave empty for legacy single clips. Add exactly one binding set for variant playback. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	TArray<FFluxPrimeAnimationRowConfig> PlaybackRows;
 };
 
 USTRUCT(BlueprintType)
@@ -306,6 +427,7 @@ public:
 		IsAllDataValid = true;
 
 		int32 countData = context.dataStores->Num();
+		PlaybackRowIDs.Reset();
 		EntityDataIdID.Reset();
 		EntityDataStateID.Reset();
 		EntityDataAnimStateID.Reset();
@@ -334,6 +456,35 @@ public:
 			return;
 		}
 		
+		if (countData != context.resolvedAnimationData->Num() || countData != context.componentsISMC->Num()
+			|| DataTagConfig.PlaybackRows.Num() > 1)
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Animation requires matching store, asset and component counts and at most one playback binding set."));
+			IsAllDataValid = false;
+			return;
+		}
+		if (!DataTagConfig.PlaybackRows.IsEmpty())
+		{
+			const auto& Playback = DataTagConfig.PlaybackRows[0];
+			const FGameplayTag ClipTag = Playback.ActiveClipIndex.EntityDataTag;
+			if (ClipTag.IsValid() && (ClipTag == DataTagConfig.EntityDataCellIdConfig.EntityDataTag
+				|| ClipTag == DataTagConfig.EntityDataRequestAnimationNotifyConfig.EntityDataTag))
+			{
+				UE_LOG(LogFluxPrime, Error, TEXT("Active clip tag '%s' cannot share the cell ID or notify request buffer."), *ClipTag.ToString());
+				IsAllDataValid = false;
+				return;
+			}
+			PlaybackRowIDs.SetNum(countData);
+			for (int32 Index = 0; Index < countData; ++Index)
+			{
+				if (!Playback.Resolve((*context.dataStores)[Index], Index, PlaybackRowIDs[Index]))
+				{
+					PlaybackRowIDs.Reset();
+					IsAllDataValid = false;
+					return;
+				}
+			}
+		}
 		SpatialGridSystem.Initialized(*context.dataStores);
 		
 		int32 indexDataId = 0;
@@ -595,5 +746,6 @@ private:
 	
 	TArray<int16> EntityDataIdID, EntityDataStateID, EntityDataAnimStateID, EntityDataStartTimeAnimID, EntityDataPreviousFrameAnimID, EntityDataCellIdID, EntityDataTargetLocationID, EntityDataRequestAnimationNotifyID;
 
+	TArray<FFluxPrimeAnimationRowIDs> PlaybackRowIDs;
 	mutable TSharedPtr<FFluxPrimePresentationRelocatorStats> LastRelocatorStats;
 };

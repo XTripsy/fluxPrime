@@ -7,6 +7,7 @@
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 #include "Data/FluxPrimeCrowdsIdentity.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "FluxPrimeCrowdsDataModule.generated.h"
 
 USTRUCT(BlueprintType)
@@ -20,7 +21,8 @@ public:
 		return EntityDataLocationConfig.EntityDataTag.IsValid()
 			&& EntityDataRotationConfig.EntityDataTag.IsValid()
 			&& EntityDataIdConfig.EntityDataTag.IsValid()
-			&& EntityDataSizeConfig.EntityDataTag.IsValid();
+			&& EntityDataSizeConfig.EntityDataTag.IsValid()
+			&& (PlaybackRows.IsEmpty() || (PlaybackRows.Num() == 1 && PlaybackRows[0].IsValid()));
 	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
@@ -31,6 +33,10 @@ public:
 	FFluxPrimeDataConfig EntityDataIdConfig;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataSizeConfig;
+
+	/** Empty for legacy pools. One complete set must match the animation system. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	TArray<FFluxPrimeAnimationRowConfig> PlaybackRows;
 };
 
 struct FFluxPrimeCrowdsDataModuleContext
@@ -67,6 +73,19 @@ public:
 		auto& crowdsComponents = *context.crowdsComponents;
 		auto& entityCatalog = *context.entityCatalog;
 		const int32 count = entityCatalog.Num();
+		const auto& Playback = DataTagConfig.PlaybackRows;
+		const auto* Schema = GetDataStoreIdentity();
+		if (Playback.Num() > 1 || (Playback.IsEmpty() && Schema &&
+			Schema->DataConfigEditors.ContainsByPredicate([](const auto& Entry)
+			{
+				return Entry.StructType == FFluxPrimePendingAnimationSample::StaticStruct()
+					|| Entry.DataTag.GetTagName() == TEXT("fluxPrime.Data.Crowds.EntityActiveClipIndex");
+			})))
+		{
+			UE_LOG(LogFluxPrime, Error, TEXT("Crowds data module requires exactly one playback binding set for animation row storage."));
+			IsAllDataValid = false;
+			return;
+		}
 		EntityDataLocationID.Init(INDEX_NONE, count);
 		EntityDataRotationID.Init(INDEX_NONE, count);
 		EntityDataIdID.Init(INDEX_NONE, count);
@@ -77,6 +96,16 @@ public:
 			{
 				IsAllDataValid = false;
 				UE_LOG(LogFluxPrime, Error, TEXT("Data module cannot initialize archetype %d: invalid identity, component or pool size."), i);
+				return;
+			}
+
+			const auto* Identity = Cast<UFluxPrimeCrowdsIdentity>(entityCatalog[i].EntityIdentity);
+			const auto* Animation = Identity ? Identity->AnimationData.Get() : nullptr;
+			if (Playback.IsEmpty() && Animation && Animation->DataAnimations.ContainsByPredicate([](const auto& State)
+				{ return UFluxPrimeAnimationData::GetEffectiveVariants(State).Num() > 1 || State.bRerollOnLoop; }))
+			{
+				UE_LOG(LogFluxPrime, Error, TEXT("Crowds archetype %d requires playback bindings for animation variants."), i);
+				IsAllDataValid = false;
 				return;
 			}
 
@@ -110,8 +139,28 @@ public:
 			TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[i]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataIdConfig, EntityDataIdID[i]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataSizeConfig, EntityDataSizeID[i]);
+			if (!IsAllDataValid) return;
+			if (Playback.IsEmpty()) continue;
+
+			FFluxPrimeAnimationRowIDs IDs;
+			if (!Playback[0].Resolve(dataStore, i, IDs, Schema))
+			{
+				IsAllDataValid = false;
+				return;
+			}
+			// Zero is a valid global clip. Initialize the inactive tail before publishing the pool.
+			auto* Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(IDs.ActiveClipIndex));
+			auto* Serials = reinterpret_cast<FFluxPrimeWrapperUint32*>(dataStore.GetRawBufferData(IDs.RestartSerial));
+			auto* Cycles = reinterpret_cast<FFluxPrimeWrapperUint32*>(dataStore.GetRawBufferData(IDs.Cycle));
+			auto* Pending = reinterpret_cast<FFluxPrimePendingAnimationSample*>(dataStore.GetRawBufferData(IDs.PendingSample));
+			for (int32 Row = 0; Row < dataStore.GetTotalEntityCount(); ++Row)
+			{
+				Clips[Row].ValueInt32 = INDEX_NONE;
+				Serials[Row].ValueUint32 = 0;
+				Cycles[Row].ValueUint32 = 0;
+				Pending[Row] = {};
+			}
 		}
-		if (!IsAllDataValid) return;
 		dataStores = MoveTemp(pendingStores);
 		FTransform tempTransform;
 		tempTransform.SetLocation(FVector::One() * -100000.0f);
