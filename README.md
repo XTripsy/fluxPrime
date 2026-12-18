@@ -148,7 +148,7 @@ Assign a `UFluxPrimeDebugConfiguration` Data Asset to your controller's `EntityD
 
 ## Current Scope & Constraints
 
-* **Experimental Status (`0.3.1`):** APIs, fragment layouts, and editor workflows are under active iteration.
+* **Experimental Status (`0.3.2`):** APIs, fragment layouts, and editor workflows are under active iteration.
 * **Index & Pool Limits:** crowd type ids (`CrowdsTypes`) and runtime state ids are carried in `int8`, so a catalog addresses **128** crowd types and **128** global states (`FluxPrimeMaxGlobalStateCount`); pool capacities are capped at the **32,767** ISMC instance-id range, and the crowd domain rejects larger values rather than truncating. Other fields use the `FluxPrimeWrapper*` carrier structs (`int16` ids/sizes/health, `uint8` counts, `float` timing, `bool` flags, `int32` notify requests), with the expected struct type declared next to each tag binding.
 * **Execution Model:** Systems execute deterministically in authored order on the game thread rather than using a multithreaded job graph.
 * **Runtime Hardening:** Compaction advances a per-store generation that snapshot and interpolation systems use to snap swapped rows; notify handlers reject unresolved `NotifyID`; snapshot interpolation tags are optional on the server; the target system falls back to the least-loaded valid target past `MaxAttackersPerTarget`; kill events ignore already-dead rows; projectiles use the batched path only; and `NotifySpawnSFX` culls by distance and enforces a per-frame sound budget.

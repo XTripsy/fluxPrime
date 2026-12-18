@@ -17,7 +17,7 @@ struct FLUXPRIME_API FFluxPrimeArchetypeEntityCatalog
 	TObjectPtr<UFluxPrimeDataStoreConfiguration> DataStoreIdentity;
 	
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
-	int32 TotalEntityOnPool;
+	int32 TotalEntityOnPool = 0;
 };
 
 USTRUCT(BlueprintType)
@@ -26,10 +26,10 @@ struct FLUXPRIME_API FFluxPrimeEntityLookup
 	GENERATED_BODY()
 	
 	UPROPERTY(EditAnywhere)
-	int32 EntityID;
+	int32 EntityID = 0;
 	
 	UPROPERTY(EditAnywhere)
-	int8 EntityType;
+	int8 EntityType = 0;
 	
 	bool operator==(const FFluxPrimeEntityLookup& Other) const
 	{

@@ -40,10 +40,6 @@
 			"Name": "Niagara",
 			"Enabled": true
 		},
-        {
-          "Name": "StructUtils",
-          "Enabled": true
-        },
 		{
 			"Name": "DataValidation",
 			"Enabled": true,

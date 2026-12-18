@@ -341,7 +341,7 @@ bool FFluxPrimeProjectileLegacyPathTest::RunTest(const FString& Parameters)
 	Ability.BatchedProjectileSystem = PerShotSystem;
 	Ability.ProjectileSpawnChannel = MakeProjectileTestChannel();
 	Ability.MuzzleFlashSystem = LoadObject<UNiagaraSystem>(nullptr,
-		TEXT("/Game/ART/VFX/RangedCannon/Niagara/NS_Cannonball_Muzzle.NS_Cannonball_Muzzle"));
+		TEXT("/Game/ART/VFX/RangedCannon/Niagara/NDC_Cannonball_Muzzle.NDC_Cannonball_Muzzle"));
 	if (!TestNotNull(TEXT("Production muzzle system exists"), Ability.MuzzleFlashSystem.Get())) return false;
 	const int32 MuzzlesBefore = CountProjectileBatchComponents(World, Ability.MuzzleFlashSystem);
 	const int32 BeforeAccepted = CountProjectileBatchComponents(World, PerShotSystem);
@@ -414,7 +414,7 @@ bool FFluxPrimeProjectilePreWarmTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
 
 	UNiagaraSystem* MuzzleSystem = LoadObject<UNiagaraSystem>(nullptr,
-		TEXT("/Game/ART/VFX/RangedCannon/Niagara/NS_Cannonball_Muzzle.NS_Cannonball_Muzzle"));
+		TEXT("/Game/ART/VFX/RangedCannon/Niagara/NDC_Cannonball_Muzzle.NDC_Cannonball_Muzzle"));
 	if (!TestNotNull(TEXT("Muzzle Niagara system available"), MuzzleSystem)) return false;
 
 	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();

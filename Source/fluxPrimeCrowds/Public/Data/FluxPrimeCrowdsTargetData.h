@@ -15,5 +15,5 @@ struct FLUXPRIMECROWDS_API FFluxPrimeTargetCatalog
 	FUniqueNetIdRepl CrowdsTargetID;
 	
 	UPROPERTY(EditAnywhere)
-	uint16 CrowdsTargetPriority;
+	uint16 CrowdsTargetPriority = 0;
 };

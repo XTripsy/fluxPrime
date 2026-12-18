@@ -29,7 +29,7 @@ struct FLUXPRIME_API FFluxCrowdsRuntimeAnimationNotify
 	GENERATED_BODY()
 	
 	UPROPERTY(EditAnywhere)
-	int32 AnimationNotifyID;
+	int32 AnimationNotifyID = 0;
 	
 	UPROPERTY(EditAnywhere)
 	int32 AnimationNotifyFrame = 0;
@@ -110,13 +110,13 @@ struct FLUXPRIME_API FFluxPrimeCrowdsAnimationMapping
 	FFluxCrowdsAnimationNotify AnimationNotify[FluxAnimationConfig::AnimationArrayCount];
 	
 	UPROPERTY(EditAnywhere)
-	uint32 AnimationStart;
+	uint32 AnimationStart = 0;
 	
 	UPROPERTY(EditAnywhere)
-	uint32 AnimationEnd;
+	uint32 AnimationEnd = 0;
 	
 	UPROPERTY(EditAnywhere)
-	bool AnimationLoop;
+	bool AnimationLoop = false;
 };
 
 USTRUCT(BlueprintType)
@@ -128,13 +128,13 @@ struct FLUXPRIME_API FFluxPrimeAnimationDefinition
 	FGameplayTag StateTag;
 	
 	UPROPERTY(EditAnywhere)
-	int8 AnimationIndex;
+	int8 AnimationIndex = 0;
 	
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
-	int32 AnimationStartFrame;
+	int32 AnimationStartFrame = 0;
 	
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
-	int32 AnimationEndFrame;
+	int32 AnimationEndFrame = 0;
 	
 	UPROPERTY(EditAnywhere)
 	bool AnimationForceNotify = false;

@@ -16,10 +16,10 @@ struct FLUXPRIME_API FFluxPrimeDataConfigEditor
 	FGameplayTag DataTag;
 	
 	UPROPERTY(EditAnywhere)
-	UScriptStruct* StructType;
+	UScriptStruct* StructType = nullptr;
 	
 	UPROPERTY(EditAnywhere, meta = (ToolTip = "Is system can run on local client"))
-	bool AvailableOnLocalClient;
+	bool AvailableOnLocalClient = false;
 };
 
 USTRUCT(BlueprintType)
@@ -31,7 +31,7 @@ struct FLUXPRIME_API FFluxPrimeDataConfig
 	FGameplayTag EntityDataTag;
 	
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Type Config")
-	UScriptStruct* ExpectedStructType;
+	UScriptStruct* ExpectedStructType = nullptr;
 };
 
 

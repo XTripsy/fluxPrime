@@ -37,7 +37,6 @@ public class fluxPrime : ModuleRules
 				"NavigationSystem",
 				"Navmesh",
 				"AnimToTexture",
-				"StructUtils", 
 				"Niagara",
 				"CoreOnline"
 			}

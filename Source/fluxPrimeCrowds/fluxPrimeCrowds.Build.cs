@@ -18,7 +18,6 @@ public class fluxPrimeCrowds : ModuleRules
 				"NavigationSystem",
 				"Navmesh",
 				"AnimToTexture",
-				"StructUtils",
 				"Niagara",
 				"CoreOnline",
 				"fluxPrime"
