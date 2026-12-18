@@ -22,6 +22,11 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingCell, "FluxPrime.Tests.Animati
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingTarget, "FluxPrime.Tests.AnimationMapping.Target");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingRequest, "FluxPrime.Tests.AnimationMapping.Request");
 
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingClip, "FluxPrime.Tests.AnimationMapping.Clip");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingSerial, "FluxPrime.Tests.AnimationMapping.Serial");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingCycle, "FluxPrime.Tests.AnimationMapping.Cycle");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingPending, "FluxPrime.Tests.AnimationMapping.Pending");
+
 namespace
 {
 struct FAnimationMappingFixture
@@ -43,6 +48,20 @@ struct FAnimationMappingFixture
 		Config.EntityDataTag = Tag;
 		Config.ExpectedStructType = Type;
 		Stores[0].AddBuffer(Tag, Type, Type->GetStructureSize(), 1);
+	}
+
+	FFluxPrimeAnimationSystemsContext Context;
+
+	template<typename T>
+	T& Row(FGameplayTag Tag)
+	{
+		return *reinterpret_cast<T*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(Tag)));
+	}
+
+	void Tick(float Seconds)
+	{
+		World->TimeSeconds = Seconds;
+		System.ExecuteSystem(0.f, Stores);
 	}
 
 	FAnimationMappingFixture(bool MissingState, bool DuplicateNotify = false)
@@ -104,7 +123,6 @@ struct FAnimationMappingFixture
 		AttackClip.AnimationEndFrame = 30;
 		Animations.Add(Animation);
 
-		FFluxPrimeAnimationSystemsContext Context;
 		Context.world = World;
 		Context.componentsISMC = &Components;
 		Context.resolvedAnimationData = &Animations;
@@ -119,6 +137,25 @@ struct FAnimationMappingFixture
 		Context.getNotifyID = [](FGameplayTag) { return 42; };
 
 		System.Initialized(Context);
+	}
+
+	void AddWeightedAttack()
+	{
+		auto& Config = Property<FAnimationSystemDataTagConfig>(System.StaticStruct(), &System, TEXT("DataTagConfig"));
+		auto& Rows = Config.PlaybackRows.AddDefaulted_GetRef();
+		Add(Rows.ActiveClipIndex, TAG_AnimationMappingClip, FFluxPrimeWrapperInt32::StaticStruct());
+		Add(Rows.RestartSerial, TAG_AnimationMappingSerial, FFluxPrimeWrapperUint32::StaticStruct());
+		Add(Rows.Cycle, TAG_AnimationMappingCycle, FFluxPrimeWrapperUint32::StaticStruct());
+		Add(Rows.PendingSample, TAG_AnimationMappingPending, FFluxPrimePendingAnimationSample::StaticStruct());
+		Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingClip).ValueInt32 = INDEX_NONE;
+		auto& Bake = Animations[0]->Animations.AddDefaulted_GetRef();
+		Bake.StartFrame = 11;
+		Bake.EndFrame = 19;
+		auto& Variant = Animations[0]->DataAnimations[1].Variants.AddDefaulted_GetRef();
+		Variant.AnimationIndex = 2;
+		Variant.AnimationStartFrame = Bake.StartFrame;
+		Variant.AnimationEndFrame = Bake.EndFrame;
+		Variant.Weight = 3.f;
 	}
 
 	~FAnimationMappingFixture()
@@ -256,6 +293,127 @@ bool FFluxPrimeAnimationClipSelectionTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationEntryTest, "FluxPrime.High.AnimationEntry",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationEntryTest::RunTest(const FString& Parameters)
+{
+	FAnimationMappingFixture F(false);
+	F.AddWeightedAttack();
+	F.System.Initialized(F.Context);
+	if (!TestTrue(TEXT("Weighted playback initialized"), F.System.IsAllDataValid)) return false;
+	const auto& Table = F.System.GetRuntimeNotifyTable();
+	TestEqual(TEXT("Weighted sampler retained"), Table.StateClipRanges[5].SamplerOffset, 0);
+	auto& State = F.Row<FFluxPrimeWrapperInt8>(TAG_AnimationMappingState).ValueInt8;
+	auto& AnimState = F.Row<FFluxPrimeWrapperInt8>(TAG_AnimationMappingAnimState).ValueInt8;
+	auto& Clip = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingClip).ValueInt32;
+	auto& Serial = F.Row<FFluxPrimeWrapperUint32>(TAG_AnimationMappingSerial).ValueUint32;
+	auto& Cycle = F.Row<FFluxPrimeWrapperUint32>(TAG_AnimationMappingCycle).ValueUint32;
+	auto& Cursor = F.Row<FFluxPrimeWrapperFloat>(TAG_AnimationMappingFrame).ValueFloat;
+	auto& Request = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingRequest).ValueInt32;
+	const auto CheckBlend = [&](float OldTime, float OldStart, float OldEnd, float Time, float Start, float End)
+	{
+		const float Expected[] = { OldTime, OldStart, OldEnd, Time, Start, End };
+		for (int32 I = 0; I < 6; ++I)
+		{
+			TestEqual(FString::Printf(TEXT("Blend slot %d at %g"), I, Time), F.Components[0]->PerInstanceSMCustomData[I], Expected[I]);
+		}
+	};
+
+	State = AnimState = 5;
+	Request = 42;
+	Cycle = 99;
+	F.Tick(2.25f);
+	// Seed zero, entity zero, serial one selects column zero and aliases to ordinal one.
+	TestEqual(TEXT("First equal-state entry uses the weighted alias"), Clip, 2);
+	TestEqual(TEXT("First sample uses selected bounds"), Cursor, 11.f);
+	TestEqual(TEXT("Entry drops stale request"), Request, INDEX_NONE);
+	TestEqual(TEXT("Entry resets cycle"), Cycle, 0u);
+	CheckBlend(2.25f, 11, 19, 2.25f, 11, 19);
+	F.Tick(2.375f);
+	TestEqual(TEXT("Steady tick keeps serial"), Serial, 1u);
+	TestEqual(TEXT("Steady tick advances selected clip"), Cursor, 14.75f);
+
+	State = 2;
+	F.Tick(3.f);
+	TestEqual(TEXT("Single clip at index zero is valid"), Clip, 0);
+	CheckBlend(2.25f, 11, 19, 3, 0, 10);
+	Cursor = -1.f;
+	F.Tick(4.f);
+	TestEqual(TEXT("Same-ordinal restart advances serial"), Serial, 3u);
+	CheckBlend(3, 0, 10, 4, 0, 10);
+
+	Clip = INDEX_NONE;
+	Cursor = -1.f;
+	Serial = 0;
+	F.Tick(5.f);
+	F.Tick(5.125f);
+	TestEqual(TEXT("Reused equal-state row starts exactly once"), Serial, 4u);
+	CheckBlend(5, 0, 10, 5, 0, 10);
+	Clip = 1;
+	F.Tick(6.f);
+	TestEqual(TEXT("In-bounds foreign clip is rejected"), Clip, 0);
+	CheckBlend(6, 0, 10, 6, 0, 10);
+	AnimState = INDEX_NONE;
+	F.Tick(7.f);
+	TestEqual(TEXT("Invalid previous state cannot block target"), int32(AnimState), 2);
+	CheckBlend(7, 0, 10, 7, 0, 10);
+
+	State = 3;
+	Request = 42;
+	F.Tick(8.f);
+	TestEqual(TEXT("Hole clears clip"), Clip, INDEX_NONE);
+	TestEqual(TEXT("Hole clears notify"), Request, INDEX_NONE);
+	TestEqual(TEXT("Hole clears cursor"), Cursor, -1.f);
+	TestEqual(TEXT("Hole does not select"), Serial, 6u);
+	State = 2;
+	F.Tick(9.f);
+	CheckBlend(9, 0, 10, 9, 0, 10);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationEntryPolicyTest, "FluxPrime.High.AnimationEntryPolicy",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationEntryPolicyTest::RunTest(const FString& Parameters)
+{
+	FAnimationMappingFixture F(false);
+	F.AddWeightedAttack();
+	auto& Attack = F.Animations[0]->DataAnimations[1];
+	Attack.AnimationForceNotify = true;
+	auto& Notify = Attack.Variants[1].Notifies.AddDefaulted_GetRef();
+	Notify.AnimationNotifyTag = TAG_AnimationMappingNotify;
+	Notify.AnimationNotifyFrame = 12;
+	AddExpectedError(TEXT("missing or conflicting notify roles"), EAutomationExpectedErrorFlags::Contains, 2);
+	F.System.Initialized(F.Context);
+	TestFalse(TEXT("Unknown variant handler fails closed"), F.System.IsAllDataValid);
+	FFluxPrimeTagFact Fact;
+	Fact.Tag = TAG_AnimationMappingNotify;
+	Fact.Role = EFluxPrimeConfigRole::Server;
+	F.Context.notifyFacts.GameplayNotifyTags.Add(Fact);
+	F.System.Initialized(F.Context);
+	TestFalse(TEXT("Missing gameplay event on first clip fails"), F.System.IsAllDataValid);
+	auto& First = Attack.Variants[0].Notifies.Add_GetRef(Notify);
+	First.AnimationNotifyFrame = 21;
+	F.System.Initialized(F.Context);
+	if (!TestTrue(TEXT("Standalone gameplay supported"), F.System.IsAllDataValid)) return false;
+	TestTrue(TEXT("Gameplay classified from facts"), F.System.GetRuntimeNotifyTable().StateClipRanges[5].AuthorityPolicy
+		== EFluxPrimeAnimationAuthorityPolicy::Gameplay);
+	F.Context.networked = true;
+	AddExpectedError(TEXT("requires replicated gameplay playback"), EAutomationExpectedErrorFlags::Contains, 2);
+	F.System.Initialized(F.Context);
+	TestFalse(TEXT("Network authority cannot activate gameplay variants"), F.System.IsAllDataValid);
+	F.Context.hasAuthority = false;
+	F.System.Initialized(F.Context);
+	TestFalse(TEXT("Client cannot roll gameplay variants"), F.System.IsAllDataValid);
+	F.Context.notifyFacts.GameplayNotifyTags.Reset();
+	Fact.Role = EFluxPrimeConfigRole::Client;
+	F.Context.notifyFacts.CosmeticNotifyTags.Add(Fact);
+	F.System.Initialized(F.Context);
+	TestTrue(TEXT("Proven client cosmetics can select locally"), F.System.IsAllDataValid);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationPauseClockTest, "FluxPrime.Pause.AnimationClock",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -338,37 +496,41 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 	resolved[0]->NumFrames = 1;
 	resolved[0]->Animations.SetNum(1);
 	TestTrue(TEXT("A fully resolved archetype set builds a mapping"), system.InitializeAnimationMapping(resolved, 4));
-	TestEqual(TEXT("Animation arrays are sized by the global state count"),
-		system.GetRuntimeAnimationMapping()[0].AnimationStart.Num(), 4);
+	TestEqual(TEXT("All slots allocated"), system.GetRuntimeNotifyTable().StateClipRanges.Num(), 4);
 
 	{
 		FAnimationMappingFixture Fixture(false);
-		TestTrue(TEXT("Sparse global state ids initialize"), Fixture.System.IsAllDataValid);
-		const auto& Mapping = Fixture.System.GetRuntimeAnimationMapping()[0];
-		TestEqual(TEXT("Mapping is sized to the global state table"), Mapping.AnimationStart.Num(), 6);
-		TestEqual(TEXT("Walk resolves to its global id start"), Mapping.AnimationStart[2], 0u);
-		TestEqual(TEXT("Walk resolves to its global id end"), Mapping.AnimationEnd[2], 10u);
-		TestTrue(TEXT("Walk resolves to its global id notify flag"), Mapping.AnimationForceNotify[2]);
-		TestEqual(TEXT("Attack resolves to its global id start"), Mapping.AnimationStart[5], 20u);
-		TestEqual(TEXT("Attack resolves to its global id end"), Mapping.AnimationEnd[5], 30u);
-		TestEqual(TEXT("Unused global id stays a safe hole"), Mapping.AnimationStart[0], 0u);
-		TestEqual(TEXT("Unused global id stays a safe hole end"), Mapping.AnimationEnd[0], 0u);
-		TestFalse(TEXT("Unused global id 0 is not an authored animation"), Mapping.AnimationStateValid[0]);
-		TestFalse(TEXT("Unused global id 1 is a hole"), Mapping.AnimationStateValid[1]);
-		TestTrue(TEXT("Walk marks its global id valid"), Mapping.AnimationStateValid[2]);
-		TestFalse(TEXT("Unused global id 3 is a hole"), Mapping.AnimationStateValid[3]);
-		TestFalse(TEXT("Unused global id 4 is a hole"), Mapping.AnimationStateValid[4]);
-		TestTrue(TEXT("Attack marks its global id valid"), Mapping.AnimationStateValid[5]);
-
+		if (!TestTrue(TEXT("Sparse global state ids initialize"), Fixture.System.IsAllDataValid)) return false;
 		const auto& Table = Fixture.System.GetRuntimeNotifyTable();
-		TestEqual(TEXT("The compiled attack uses the second bake"), Table.FlatClips[Table.StateClipRanges[5].Start].VATIndex, 1);
-		TestEqual(TEXT("Walk has a single compatibility slice"), Table.GetRange(0, 2).Count, 1);
+		TestEqual(TEXT("Mapping is sized to the global state table"), Table.StateClipRanges.Num(), 6);
+		for (int32 State = 0; State < 6; ++State)
+		{
+			TestEqual(TEXT("Only walk and attack are authored"), Table.StateClipRanges[State].Count,
+				State == 2 || State == 5 ? 1 : 0);
+		}
+		const auto& Walk = Table.FlatClips[Table.StateClipRanges[2].Start];
+		const auto& Attack = Table.FlatClips[Table.StateClipRanges[5].Start];
+		TestEqual(TEXT("Walk start"), int32(Walk.StartFrame), 0);
+		TestEqual(TEXT("Walk end"), int32(Walk.EndFrame), 10);
+		TestTrue(TEXT("Walk forces notify"), Table.StateClipRanges[2].bForceNotify);
+		TestEqual(TEXT("Walk notify slice"), Walk.NotifyRange.Count, 1);
+		TestEqual(TEXT("Attack start"), int32(Attack.StartFrame), 20);
+		TestEqual(TEXT("Attack end"), int32(Attack.EndFrame), 30);
+		TestEqual(TEXT("Attack uses the second bake"), Attack.VATIndex, 1);
+
+		Fixture.Row<FFluxPrimeWrapperInt8>(TAG_AnimationMappingState).ValueInt8 = 5;
+		Fixture.Row<FFluxPrimeWrapperInt8>(TAG_AnimationMappingAnimState).ValueInt8 = 5;
+		Fixture.Row<FFluxPrimeWrapperFloat>(TAG_AnimationMappingFrame).ValueFloat = -1.f;
+		Fixture.Tick(3.f);
+		Fixture.Tick(3.1f);
+		TestEqual(TEXT("Unbound equal-state spawn starts once"), Fixture.Components[0]->PerInstanceSMCustomData[3], 3.f);
+		TestEqual(TEXT("Unbound spawn initializes blend source"), Fixture.Components[0]->PerInstanceSMCustomData[1], 20.f);
+
 		auto& Variants = Fixture.Animations[0]->DataAnimations[1].Variants;
 		const auto AttackCopy = Variants[0];
 		Variants.Add(AttackCopy);
 		AddExpectedError(TEXT("requires variant playback"), EAutomationExpectedErrorFlags::Contains, 1);
-		TestFalse(TEXT("Multi-clip playback stays gated"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
-		TestTrue(TEXT("No partial compatibility mapping"), Fixture.System.GetRuntimeAnimationMapping().IsEmpty());
+		TestFalse(TEXT("Multi-clip playback requires bindings"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
 		TestTrue(TEXT("No stale playback clips"), Table.FlatClips.IsEmpty());
 		Variants.SetNum(1);
 		TestTrue(TEXT("Single clip reinitializes"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
@@ -381,7 +543,6 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 		Variants.Reset();
 		AddExpectedError(TEXT("DataAnimations[1].Variants"), EAutomationExpectedErrorFlags::Contains, 1, /* IsRegex */ false);
 		TestFalse(TEXT("Empty state cannot revive legacy frames"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
-		TestTrue(TEXT("Failed compile clears mapping"), Fixture.System.GetRuntimeAnimationMapping().IsEmpty());
 		TestTrue(TEXT("Failed compile clears table"), Table.StateClipRanges.IsEmpty());
 	}
 

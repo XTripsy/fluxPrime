@@ -242,6 +242,17 @@ public:
 				const int32 executorIndex = RegisterSystemFragment<FFluxPrimeAnimationSystem>(fragment);
 				
 				FFluxPrimeAnimationSystemsContext tempContext;
+				tempContext.hasAuthority = context.hasAuthority;
+				tempContext.networked = context.world->GetNetMode() != NM_Standalone;
+				tempContext.sessionSeed = context.world->GetUniqueID();
+				// Inspect both roles before registration order or authority filtering hides a handler.
+				for (const auto& Configured : SystemsConfiguration->SystemFragments)
+				{
+					if (const auto* Notify = Configured.GetPtr<FFluxPrimeCrowdsAnimationNotifySystem>())
+					{
+						Notify->GetConfigurationFacts(tempContext.notifyFacts);
+					}
+				}
 				tempContext.world = context.world;
 				tempContext.componentsISMC = context.crowdsComponents;
 				tempContext.resolvedAnimationData = context.resolvedAnimationData;

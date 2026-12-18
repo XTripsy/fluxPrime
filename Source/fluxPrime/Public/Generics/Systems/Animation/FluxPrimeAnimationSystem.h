@@ -200,6 +200,10 @@ struct FLUXPRIME_API FFluxPrimeAnimationSystemsContext
 	FGetNotifyID getNotifyID = nullptr;
 	/** Size of the manager's global state table. Per-archetype animation arrays are indexed by it. */
 	int32 globalStateCount = 0;
+	bool hasAuthority = true;
+	bool networked = false;
+	uint32 sessionSeed = 0;
+	FFluxPrimeSystemFacts notifyFacts;
 	
 	UPROPERTY()
 	TObjectPtr<UWorld> world;
@@ -338,16 +342,14 @@ public:
 		return LastRelocatorStats.IsValid() ? *LastRelocatorStats : FFluxPrimePresentationRelocatorStats();
 	}
 
-	/** Derive the temporary single-clip playback view from the checked table. */
+	/** Publish clips and their alias tables together, only after all profile checks succeed. */
 	bool InitializeAnimationMapping(const TArray<TObjectPtr<UFluxPrimeAnimationData>>& resolvedAnimationData,
-		int32 globalStateCount)
+		int32 globalStateCount, const FFluxPrimeSystemFacts& NotifyFacts = {})
 	{
-		RuntimeAnimationMapping.Reset();
-		RuntimeNotifyTable = FFluxPrimeRuntimeAnimationNotifyTable();
-
-		FFluxPrimeRuntimeAnimationNotifyTable Table;
+		Compiled = {};
+		FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Candidate;
 		const auto Result = FluxPrimeAnimationNotifyCompile::Compile(
-			resolvedAnimationData, GetStateID, GetNotifyID, globalStateCount, Table);
+			resolvedAnimationData, GetStateID, GetNotifyID, globalStateCount, Candidate);
 		if (!Result.bSuccess)
 		{
 			for (const auto& Error : Result.Errors)
@@ -358,9 +360,8 @@ public:
 			return false;
 		}
 
-		TArray<FFluxPrimeRuntimeAnimationMapping> Mappings;
-		Mappings.SetNum(resolvedAnimationData.Num());
-		for (int32 Archetype = 0; Archetype < Mappings.Num(); ++Archetype)
+		const FNotifyRoles Roles(NotifyFacts, GetNotifyID, bHasAuthority);
+		for (int32 Archetype = 0; Archetype < resolvedAnimationData.Num(); ++Archetype)
 		{
 			const float Rate = resolvedAnimationData[Archetype]->SampleRate;
 			if (!FMath::IsFinite(SourceFrameRate) || SourceFrameRate <= 0.0f || !FMath::IsNearlyEqual(Rate, SourceFrameRate))
@@ -370,43 +371,42 @@ public:
 				return false;
 			}
 
-			auto& Mapping = Mappings[Archetype];
-			Mapping.AnimationStart.Init(0, globalStateCount);
-			Mapping.AnimationEnd.Init(0, globalStateCount);
-			Mapping.AnimationForceNotify.Init(false, globalStateCount);
-			Mapping.AnimationStateValid.Init(false, globalStateCount);
 			for (int32 State = 0; State < globalStateCount; ++State)
 			{
-				const auto& Range = Table.StateClipRanges[Archetype * globalStateCount + State];
+				auto& Range = Candidate.Table.StateClipRanges[Archetype * globalStateCount + State];
 				if (Range.Count == 0) continue;
-				if (Range.Count != 1 || Range.bRerollOnLoop)
+				Range.AuthorityPolicy = Roles.Classify(Candidate.Table, Range);
+				if (Range.bRerollOnLoop)
 				{
-					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d requires variant playback. ")
-						TEXT("Registration, selection and loop reroll are not enabled yet."), Archetype, State);
+					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d loop reroll is not enabled yet."), Archetype, State);
 					return false;
 				}
-
-				const auto& Clip = Table.FlatClips[Range.Start];
-				Mapping.AnimationStart[State] = Clip.StartFrame;
-				Mapping.AnimationEnd[State] = Clip.EndFrame;
-				Mapping.AnimationForceNotify[State] = Range.bForceNotify;
-				Mapping.AnimationStateValid[State] = true;
+				if (Range.Count == 1) continue;
+				if (DataTagConfig.PlaybackRows.Num() != 1)
+				{
+					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d requires variant playback bindings."), Archetype, State);
+					return false;
+				}
+				if (Range.AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Unknown)
+				{
+					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d has missing or conflicting notify roles or inconsistent gameplay events."), Archetype, State);
+					return false;
+				}
+				if (Range.AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Gameplay && (bNetworked || !bHasAuthority))
+				{
+					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d requires replicated gameplay playback."), Archetype, State);
+					return false;
+				}
 			}
 		}
 
-		RuntimeAnimationMapping = MoveTemp(Mappings);
-		RuntimeNotifyTable = MoveTemp(Table);
+		Compiled = MoveTemp(Candidate);
 		return true;
-	}
-
-	const TArray<FFluxPrimeRuntimeAnimationMapping>& GetRuntimeAnimationMapping() const
-	{
-		return RuntimeAnimationMapping;
 	}
 
 	const FFluxPrimeRuntimeAnimationNotifyTable& GetRuntimeNotifyTable() const
 	{
-		return RuntimeNotifyTable;
+		return Compiled.Table;
 	}
 
 	/** Ticks where more than one notify triggered for a single entity (Option A diagnostics). */
@@ -415,7 +415,7 @@ public:
 		return NotifyOverlapCount;
 	}
 
-	void Initialized(FFluxPrimeAnimationSystemsContext context)
+	void Initialized(const FFluxPrimeAnimationSystemsContext& context)
 	{
 		check(context.world);
 		check(context.componentsISMC);
@@ -449,8 +449,11 @@ public:
 		ComponentsISMC = context.componentsISMC;
 		GetStateID = context.getStateID;
 		GetNotifyID = context.getNotifyID;
+		bHasAuthority = context.hasAuthority;
+		bNetworked = context.networked;
+		SessionSeed = context.sessionSeed;
 		
-		if (!InitializeAnimationMapping(*context.resolvedAnimationData, context.globalStateCount))
+		if (!InitializeAnimationMapping(*context.resolvedAnimationData, context.globalStateCount, context.notifyFacts))
 		{
 			IsAllDataValid = false;
 			return;
@@ -516,7 +519,7 @@ public:
 		
 		float realTime = World->GetTimeSeconds();
 
-		int8 indexDataID = 0;
+		int32 indexDataID = 0;
 		for (auto& dataStore : dataStores)
 		{
 			FFluxPrimeWrapperInt16* entityDataId = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataIdID[indexDataID]));
@@ -537,35 +540,105 @@ public:
 			check(entityDataTargetLocation);
 			check(entityDataRequestAnimationNotify);
 
+			FPlaybackBuffers Playback;
+			if (!PlaybackRowIDs.IsEmpty())
+			{
+				const auto& IDs = PlaybackRowIDs[indexDataID];
+				Playback.Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(IDs.ActiveClipIndex));
+				Playback.Serials = reinterpret_cast<FFluxPrimeWrapperUint32*>(dataStore.GetRawBufferData(IDs.RestartSerial));
+				Playback.Cycles = reinterpret_cast<FFluxPrimeWrapperUint32*>(dataStore.GetRawBufferData(IDs.Cycle));
+			}
+
 			for (int16 i = 0; i < dataStore.GetActiveEntityCount(); ++i)
 			{
-				const int8 state = entityDataState[i].ValueInt8;
-				const int8 animationState = entityDataAnimState[i].ValueInt8;
-				if (!IsValidAnimationState(indexDataID, state) || !IsValidAnimationState(indexDataID, animationState)) continue;
+				const int8 State = entityDataState[i].ValueInt8;
+				int8& AnimState = entityDataAnimState[i].ValueInt8;
+				float& Start = entityDataStartTimeAnim[i].ValueFloat;
+				float& Cursor = entityDataPreviousFrameAnim[i].ValueFloat;
+				int32& Request = entityDataRequestAnimationNotify[i].ValueInt32;
+				Request = INDEX_NONE;
 
-				UpdateAnimation(i, indexDataID, entityDataState[i].ValueInt8,  entityDataAnimState[i].ValueInt8, 
-					entityDataStartTimeAnim[i].ValueFloat, entityDataPreviousFrameAnim[i].ValueFloat, realTime);
-				
-				int32 targetCellId = SpatialGridSystem.GetSpatialGridSystemsCellID(entityDataTargetLocation[i]);
-				
-				if (entityDataCellId[i].ValueInt32 != targetCellId && !RuntimeAnimationMapping[indexDataID].AnimationForceNotify[entityDataState[i].ValueInt8]) continue;
-			
-				PlayAnimation(entityDataAnimState[i].ValueInt8, entityDataStartTimeAnim[i].ValueFloat, indexDataID,
-					entityDataPreviousFrameAnim[i].ValueFloat, entityDataRequestAnimationNotify[i].ValueInt32, realTime);
+				const auto* Target = FindRange(indexDataID, State);
+				const int32 ClipIndex = Target ? UpdateAnimation(i, indexDataID, entityDataId[i].ValueInt16,
+					State, *Target, Playback, AnimState, Start, Cursor, realTime) : INDEX_NONE;
+				if (ClipIndex == INDEX_NONE)
+				{
+					if (Playback.Clips) Playback.Clips[i].ValueInt32 = INDEX_NONE;
+					Cursor = -1.0f;
+					continue;
+				}
+
+				const bool bEmit = (bHasAuthority || Target->AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Cosmetic)
+					&& (Target->bForceNotify || entityDataCellId[i].ValueInt32 == SpatialGridSystem.GetSpatialGridSystemsCellID(entityDataTargetLocation[i]));
+				PlayAnimation(Compiled.Table.FlatClips[ClipIndex], Start, Cursor, Request, realTime, bEmit);
 			}
-			
+
 			indexDataID++;
 		}
 	}
-	
+
 private:
-	bool IsValidAnimationState(int32 type, int32 state) const
+	/** Initialization only. A client cosmetic handler cannot override a server gameplay tag. */
+	struct FNotifyRoles
 	{
-		return RuntimeAnimationMapping.IsValidIndex(type) &&
-			RuntimeAnimationMapping[type].AnimationStart.IsValidIndex(state) &&
-			RuntimeAnimationMapping[type].AnimationStateValid.IsValidIndex(state) &&
-			RuntimeAnimationMapping[type].AnimationStateValid[state] &&
-			RuntimeNotifyTable.IsValid(type, state);
+		FNotifyRoles(const FFluxPrimeSystemFacts& Facts, const FGetNotifyID& Resolve, bool bAuthority)
+		{
+			if (!Resolve.IsSet()) return;
+			const auto Role = bAuthority ? EFluxPrimeConfigRole::Server : EFluxPrimeConfigRole::Client;
+			for (const auto& Fact : Facts.GameplayNotifyTags)
+			{
+				if (Fact.Role != EFluxPrimeConfigRole::Client) Gameplay.Add(Resolve(Fact.Tag));
+			}
+			for (const auto& Fact : Facts.CosmeticNotifyTags)
+			{
+				const int32 ID = Resolve(Fact.Tag);
+				if (Gameplay.Contains(ID)) Conflicts.Add(ID);
+				if (Fact.Role == Role || Fact.Role == EFluxPrimeConfigRole::Any) Cosmetic.Add(ID);
+			}
+		}
+
+		EFluxPrimeAnimationAuthorityPolicy Classify(const FFluxPrimeRuntimeAnimationNotifyTable& Table,
+			const FFluxPrimeRuntimeStateClipRange& Range) const
+		{
+			using EPolicy = EFluxPrimeAnimationAuthorityPolicy;
+			TArray<int32, TInlineAllocator<4>> Required;
+			for (int32 Offset = 0; Offset < Range.Count; ++Offset)
+			{
+				const auto& Slice = Table.FlatClips[Range.Start + Offset].NotifyRange;
+				int32 Event = 0;
+				for (int32 N = 0; N < Slice.Count; ++N)
+				{
+					const int32 ID = Table.FlatNotifies[Slice.Start + N].AnimationNotifyID;
+					if (Conflicts.Contains(ID)) return EPolicy::Unknown;
+					if (Cosmetic.Contains(ID)) continue;
+					if (!Gameplay.Contains(ID)) return EPolicy::Unknown;
+					if (Offset == 0) Required.Add(ID);
+					else if (!Required.IsValidIndex(Event) || Required[Event] != ID) return EPolicy::Unknown;
+					++Event;
+				}
+				if (Event != Required.Num()) return EPolicy::Unknown;
+			}
+			return Required.IsEmpty() ? EPolicy::Cosmetic : EPolicy::Gameplay;
+		}
+
+		TSet<int32> Gameplay, Cosmetic, Conflicts;
+	};
+
+	struct FPlaybackBuffers
+	{
+		FFluxPrimeWrapperInt32* Clips = nullptr;
+		FFluxPrimeWrapperUint32* Serials = nullptr;
+		FFluxPrimeWrapperUint32* Cycles = nullptr;
+	};
+
+	const FFluxPrimeRuntimeStateClipRange* FindRange(int32 Archetype, int32 State) const
+	{
+		const auto& Table = Compiled.Table;
+		if (State < 0 || State >= Table.GlobalStateCount) return nullptr;
+		const int32 Slot = Archetype * Table.GlobalStateCount + State;
+		if (!Table.StateClipRanges.IsValidIndex(Slot)) return nullptr;
+		const auto& Range = Table.StateClipRanges[Slot];
+		return Range.Count > 0 ? &Range : nullptr;
 	}
 
 	bool IsNotifyTriggered(float PrevFrame, float CurrentFrame, float NotifyFrame)
@@ -580,26 +653,16 @@ private:
 		return NotifyFrame > PrevFrame || NotifyFrame <= CurrentFrame;
 	}
 	
-	void PlayAnimation(int8& animationState, float& startTimeAnimation, 
-		int8& crowdType, float& previousFrameAnimation, int32& requestAnimationNotify, float realTime)
+	void PlayAnimation(const FFluxPrimeRuntimeAnimationClip& Clip, float StartTime,
+		float& Cursor, int32& Request, float Now, bool bEmit)
 	{
 #if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_PlayAnimation);
 #endif
-		
-		if (!IsValidAnimationState(crowdType, animationState)) return;
-
-		float startFrame = RuntimeAnimationMapping[crowdType].AnimationStart[animationState];
-		float endFrame = RuntimeAnimationMapping[crowdType].AnimationEnd[animationState];
-		
-		float localAnimTime = realTime - startTimeAnimation;
-		float realTimeFrames = localAnimTime * SourceFrameRate;
-		float reminder = FMath::Fmod(realTimeFrames, (endFrame - startFrame) + 1.0f);
-		float current = startFrame + reminder;
-		
-		const FFluxPrimeRuntimeNotifyRange& Range = RuntimeNotifyTable.GetRange(crowdType, animationState);
-		if (Range.Count > 0) PlayAnimationNotify(Range, requestAnimationNotify, current, previousFrameAnimation);
-		previousFrameAnimation = current;
+		const int32 Length = int32(Clip.EndFrame) - Clip.StartFrame + 1;
+		const float Current = Clip.StartFrame + FMath::Fmod((Now - StartTime) * SourceFrameRate, float(Length));
+		if (bEmit && Clip.NotifyRange.Count > 0) PlayAnimationNotify(Clip.NotifyRange, Request, Current, Cursor);
+		Cursor = Current;
 	}
 
 	void PlayAnimationNotify(const FFluxPrimeRuntimeNotifyRange& Range, int32& requestAnimationNotify,
@@ -615,7 +678,7 @@ private:
 
 		for (int32 i = Range.Start; i < EndIndex; ++i)
 		{
-			const FFluxCrowdsRuntimeAnimationNotify& Notify = RuntimeNotifyTable.FlatNotifies[i];
+			const FFluxCrowdsRuntimeAnimationNotify& Notify = Compiled.Table.FlatNotifies[i];
 			const float NotifyFrame = static_cast<float>(Notify.AnimationNotifyFrame);
 
 			// The slice is sorted by frame, so a non-wrapping tick can stop early.
@@ -632,40 +695,43 @@ private:
 		}
 	}
 	
-	void UpdateAnimation(int16& instanceIndexEntity, int8& type, int8& state, 
-		int8& animationState, float& startTimeAnimation, float& previousFrameAnimation, float realTime)
+	int32 UpdateAnimation(int16 Row, int32 Archetype, int16 EntityID, int8 State,
+		const FFluxPrimeRuntimeStateClipRange& Target, const FPlaybackBuffers& Playback,
+		int8& AnimState, float& Start, float& Cursor, float Now)
 	{
 #if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_UpdateAnimation);
 #endif
-		
-		if (!IsValidAnimationState(type, animationState) || !IsValidAnimationState(type, state)) return;
+		const auto* Previous = AnimState == State ? &Target : FindRange(Archetype, AnimState);
+		// Unbound single-clip profiles use the spawner's negative cursor as their only reset marker.
+		const int32 OldIndex = Playback.Clips ? Playback.Clips[Row].ValueInt32
+			: (Previous && Cursor >= 0.f ? Previous->Start : INDEX_NONE);
+		const bool bHasSource = Previous && OldIndex >= Previous->Start && OldIndex < Previous->Start + Previous->Count;
+		// Resetting just the cursor requests a restart while retaining the bound clip for blending.
+		if (AnimState == State && bHasSource && Cursor >= 0.f) return OldIndex;
 
-		if (animationState != state)
+		const uint32 Serial = ++SelectionSerial;
+		const int32 Selected = Target.Count == 1 ? Target.Start
+			: FluxPrimeAnimationNotifyCompile::SelectClip(Compiled, SessionSeed, Archetype, uint32(EntityID), State, Serial);
+		if (Selected == INDEX_NONE) return INDEX_NONE;
+
+		const auto& Current = Compiled.Table.FlatClips[Selected];
+		const auto& Source = bHasSource ? Compiled.Table.FlatClips[OldIndex] : Current;
+		SwitchAnimation(Row, Archetype, Current.StartFrame, Current.EndFrame, Source.StartFrame, Source.EndFrame,
+			bHasSource ? Start : Now, Now);
+		if (Playback.Clips)
 		{
-			// previous
-			uint8 indexAnimation = animationState;
-			uint16 previousStartFrame = RuntimeAnimationMapping[type].AnimationStart[indexAnimation];
-			uint16 previousEndFrame = RuntimeAnimationMapping[type].AnimationEnd[indexAnimation];
-			const float previousTime = startTimeAnimation;
-			
-			// change current state
-			animationState = state;
-			
-			// current
-			indexAnimation = animationState;
-			uint16 currentStartFrame = RuntimeAnimationMapping[type].AnimationStart[indexAnimation];
-			uint16 currentEndFrame = RuntimeAnimationMapping[type].AnimationEnd[indexAnimation];
-			
-			SwitchAnimation(instanceIndexEntity, type, currentStartFrame, currentEndFrame, previousStartFrame, previousEndFrame, previousTime, realTime);
-			
-			// update start time
-			startTimeAnimation = realTime;
-			previousFrameAnimation = -1.0f;
+			Playback.Clips[Row].ValueInt32 = Selected;
+			Playback.Serials[Row].ValueUint32 = Serial;
+			Playback.Cycles[Row].ValueUint32 = 0;
 		}
+		AnimState = State;
+		Start = Now;
+		Cursor = -1.f;
+		return Selected;
 	}
-	
-	void SwitchAnimation(uint16 instanceIndexEntity, int8 type, uint16 currentStartFrame, uint16 currentEndFrame, uint16 previousStartFrame, uint16 previousEndFrame, float previousStartTime, float realTime)
+
+	void SwitchAnimation(uint16 instanceIndexEntity, int32 type, uint16 currentStartFrame, uint16 currentEndFrame, uint16 previousStartFrame, uint16 previousEndFrame, float previousStartTime, float realTime)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_Switch);
 		
@@ -721,12 +787,11 @@ private:
 	
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>>* ComponentsISMC = nullptr;
 	
-	UPROPERTY(Transient)
-	TArray<FFluxPrimeRuntimeAnimationMapping> RuntimeAnimationMapping;
-
-	/** Compiled notify table. Transient: rebuilt on every Initialized, never saved. */
-	UPROPERTY(Transient)
-	FFluxPrimeRuntimeAnimationNotifyTable RuntimeNotifyTable;
+	FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Compiled;
+	bool bHasAuthority = true;
+	bool bNetworked = false;
+	uint32 SessionSeed = 0;
+	uint32 SelectionSerial = 0;
 
 	/** Option A observability: ticks where more than one notify triggered for one entity. */
 	UPROPERTY(Transient)
