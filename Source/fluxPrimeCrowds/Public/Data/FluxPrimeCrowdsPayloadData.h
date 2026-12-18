@@ -31,13 +31,28 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSnapshotData
 	
 	UPROPERTY()
 	bool CrowdConditionAlive = false;
-	
+
+	/** Only this flag signals playback presence. No state-local ordinal is reserved for absence. */
+	UPROPERTY()
+	bool bHasPlayback = false;
+
+	UPROPERTY()
+	uint8 VariantOrdinal = 0;
+
 	UPROPERTY()
 	FVector_NetQuantize10 CrowdNewWaypointLocation = FVector::ZeroVector;
 
 	/** Travel yaw in degrees. Crowd movement is planar, so pitch and roll are never replicated. */
 	UPROPERTY()
 	float CrowdYaw = 0.0f;
+
+	/** Finite seconds from the selected clip's start at Envelope.SampleTime. */
+	UPROPERTY()
+	float PhaseSeconds = 0.0f;
+
+	/** Authority changes this on activation or restart, including a repeated ordinal. */
+	UPROPERTY()
+	uint32 RestartSerial = 0;
 };
 
 /**
@@ -46,6 +61,9 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSnapshotData
  * Rows and the exact active counts travel together. Sending them atomically removes the old
  * "one row beyond the active count" sentinel, so the client never renders one entity less than the
  * server and never needs a row that has not been spawned yet.
+ *
+ * Deploy matching builds with identical ordered content (archetypes, states and variants).
+ * Expected Win64 stride is 48 bytes (previously 40). Measure reflected network size separately.
  */
 USTRUCT()
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSnapshotDataPayload

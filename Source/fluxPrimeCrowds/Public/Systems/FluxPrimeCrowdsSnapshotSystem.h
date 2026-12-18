@@ -360,12 +360,16 @@ protected:
 
 	virtual void WriteRow(uint8* DstRow, const FFluxPrimeSnapshotRowView& View) override
 	{
-		if (!DstRow || !ArchetypeViews.IsValidIndex(View.Archetype)) return;
+		if (!DstRow) return;
+
+		// Core counts this slot even on early return. Reconstruct it in reused staging so
+		// invalid rows keep INDEX_NONE and playback stays absent until authority is wired.
+		auto* row = new (DstRow) FFluxPrimeCrowdsSnapshotData{};
+		if (!ArchetypeViews.IsValidIndex(View.Archetype)) return;
 
 		const FArchetypeView& view = ArchetypeViews[View.Archetype];
 		if (!view.State || !view.Alive || !view.Location) return;
 
-		FFluxPrimeCrowdsSnapshotData* row = reinterpret_cast<FFluxPrimeCrowdsSnapshotData*>(DstRow);
 		row->CrowdIndex = static_cast<int16>(View.Row);
 		row->CrowdType = static_cast<int8>(View.Archetype);
 		row->CrowdState = view.State[View.Row].ValueInt8;

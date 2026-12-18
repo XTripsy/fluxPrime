@@ -28,12 +28,20 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotValidationArrivalTime, "FluxPrime.Test
 
 namespace
 {
+struct FSnapshotValidationSystem : FFluxPrimeCrowdsSnapshotSystem
+{
+	using FFluxPrimeCrowdsSnapshotSystem::FlushBatch;
+	using FFluxPrimeCrowdsSnapshotSystem::GetRowStride;
+	using FFluxPrimeCrowdsSnapshotSystem::OnSnapshotTick;
+	using FFluxPrimeCrowdsSnapshotSystem::WriteRow;
+};
+
 struct FSnapshotValidationFixture
 {
 	UWorld* World = nullptr;
 	bool bOwnsWorld = true;
 	TArray<FFluxPrimeArchetypeDataStore> Stores;
-	FFluxPrimeCrowdsSnapshotSystem System;
+	FSnapshotValidationSystem System;
 	FOnFluxPrimePayload Outbound;
 	TArray<FFluxPrimeCrowdsSnapshotDataPayload> Sent;
 	int32 NextSequence = 0;
@@ -387,6 +395,10 @@ bool FFluxPrimeSnapshotSendTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Exact active count is sent, not active-1"), First.SnapshotActiveEntityCountDatas[0], 4);
 	TestEqual(TEXT("Every active row is serialized (2 archetypes x 4 rows)"), First.SnapshotDatas.Num(), 8);
 	TestTrue(TEXT("Sequence starts above zero"), First.Envelope.Sequence > 0);
+	for (const FFluxPrimeCrowdsSnapshotData& Row : First.SnapshotDatas)
+	{
+		TestFalse(TEXT("Unbound playback stays absent"), Row.bHasPlayback);
+	}
 
 	const int32 FirstSequence = First.Envelope.Sequence;
 	const int32 FirstBatchCount = Fixture.Sent.Num();
@@ -400,6 +412,68 @@ bool FFluxPrimeSnapshotSendTest::RunTest(const FString& Parameters)
 			Fixture.Sent.Last().Envelope.Sequence > FirstSequence);
 	}
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSnapshotPlaybackPayloadTest, "FluxPrime.High.SnapshotPlaybackPayload",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeSnapshotPlaybackPayloadTest::RunTest(const FString& Parameters)
+{
+	FSnapshotValidationFixture Server(true);
+	FSnapshotValidationFixture Client;
+	TestEqual(TEXT("Staging uses the entire crowd row"), Server.System.GetRowStride(),
+		static_cast<int32>(sizeof(FFluxPrimeCrowdsSnapshotData)));
+
+	Server.Location(0, 1) = FVector(7, 8, 9);
+	Server.System.OnSnapshotTick(Server.Stores);
+	FFluxPrimeCrowdsSnapshotData Rows[3];
+	Server.System.WriteRow(reinterpret_cast<uint8*>(&Rows[0]), { 0, 0, &Server.Stores[0] });
+	Server.System.WriteRow(reinterpret_cast<uint8*>(&Rows[1]), { 0, 1, &Server.Stores[0] });
+
+	// Inject present samples only in this fixture while production sends absent samples.
+	Rows[0].bHasPlayback = true;
+	Rows[0].VariantOrdinal = 0;
+	Rows[1].bHasPlayback = true;
+	Rows[1].VariantOrdinal = 255;
+	Rows[1].PhaseSeconds = 1.25f;
+	Rows[1].RestartSerial = 0x80000001u;
+
+	Rows[2] = Rows[1];
+	Server.System.WriteRow(reinterpret_cast<uint8*>(&Rows[2]), { 0, 2, &Server.Stores[0] });
+	FFluxPrimeSnapshotEnvelope Envelope;
+	Envelope.Sequence = 1;
+	Envelope.SampleTime = 12.5f;
+	Server.System.FlushBatch(TConstArrayView<uint8>(reinterpret_cast<const uint8*>(Rows), sizeof(Rows)),
+		UE_ARRAY_COUNT(Rows), Envelope, Server.Stores);
+	if (!TestEqual(TEXT("One full batch"), Server.Sent.Num(), 1)) return false;
+
+	const auto& Batch = Server.Sent[0].SnapshotDatas;
+	if (!TestEqual(TEXT("Three complete rows"), Batch.Num(), 3)) return false;
+	TestTrue(TEXT("Ordinal zero can be present"), Batch[0].bHasPlayback && Batch[0].VariantOrdinal == 0);
+	TestTrue(TEXT("Ordinal 255 can be present"), Batch[1].bHasPlayback && Batch[1].VariantOrdinal == 255);
+	TestEqual(TEXT("Phase survives batching"), Batch[1].PhaseSeconds, 1.25f);
+	TestEqual(TEXT("Full restart serial survives batching"), Batch[1].RestartSerial, 0x80000001u);
+	TestFalse(TEXT("Reused slot is absent"), Batch[2].bHasPlayback);
+	TestEqual(TEXT("Reused ordinal cleared"), Batch[2].VariantOrdinal, uint8(0));
+	TestEqual(TEXT("Reused phase cleared"), Batch[2].PhaseSeconds, 0.0f);
+	TestEqual(TEXT("Reused serial cleared"), Batch[2].RestartSerial, 0u);
+	TestTrue(TEXT("Client accepts the batch"),
+		Client.System.ApplyPayload(Client.Stores, FInstancedStruct::Make(Server.Sent[0])));
+	TestTrue(TEXT("Transform stays independent of playback"), Client.Waypoint(0, 1).Equals(FVector(7, 8, 9)));
+
+	Server.System.WriteRow(reinterpret_cast<uint8*>(&Rows[1]), { INDEX_NONE, 1, nullptr });
+	TestFalse(TEXT("Early return clears stale playback"), Rows[1].bHasPlayback);
+	TestEqual(TEXT("Early return invalidates the address"), Rows[1].CrowdIndex, int16(INDEX_NONE));
+
+	Server.Stores[0].SetActiveEntityCount(0);
+	++Envelope.Sequence;
+	Server.System.FlushBatch({}, 0, Envelope, Server.Stores);
+	if (!TestEqual(TEXT("Empty batch emitted"), Server.Sent.Num(), 2)) return false;
+	TestTrue(TEXT("Empty batch retains no rows"), Server.Sent[1].SnapshotDatas.IsEmpty());
+	TestTrue(TEXT("Client accepts counts alone"),
+		Client.System.ApplyPayload(Client.Stores, FInstancedStruct::Make(Server.Sent[1])));
+	TestEqual(TEXT("Empty batch updates the active prefix"), Client.Stores[0].GetActiveEntityCount(), 0);
 	return true;
 }
 
