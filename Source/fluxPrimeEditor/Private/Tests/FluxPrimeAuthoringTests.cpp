@@ -4,6 +4,9 @@
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
+#include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "Serialization/ObjectReader.h"
+#include "Serialization/ObjectWriter.h"
 #include "ObjectTools.h"
 #include "Editor.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
@@ -215,6 +218,51 @@ bool FFluxPrimeDraftPartialCollisionTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationBoundsTest,
+	"FluxPrime.Editor.Authoring.AnimationBounds",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FFluxPrimeAnimationBoundsTest::RunTest(const FString& Parameters)
+{
+	UFluxPrimeAnimationData* VAT = NewObject<UFluxPrimeAnimationData>();
+	VAT->NumFrames = 20;
+	VAT->Animations.SetNum(2);
+	VAT->Animations[1].StartFrame = 10;
+	VAT->Animations[1].EndFrame = 19;
+	FFluxPrimeAnimationDefinition& State = VAT->DataAnimations.AddDefaulted_GetRef();
+	TestTrue(TEXT("New definitions have no implicit clip"), VAT->GetEffectiveVariants(State).IsEmpty());
+	State.Variants.SetNum(3);
+	State.Variants[0].AnimationEndFrame = 8;
+	State.Variants[1].AnimationIndex = 1;
+	State.Variants[2].AnimationIndex = -3;
+	State.Variants[2].AnimationStartFrame = 7;
+
+	FEditPropertyChain Chain;
+	Chain.AddTail(VAT->GetClass()->FindPropertyByName(TEXT("DataAnimations")));
+	Chain.AddTail(State.StaticStruct()->FindPropertyByName(TEXT("Variants")));
+	FProperty* Index = FFluxPrimeAnimationVariant::StaticStruct()->FindPropertyByName(TEXT("AnimationIndex"));
+	Chain.AddTail(Index);
+	Chain.SetActiveMemberPropertyNode(Chain.GetHead()->GetValue());
+	Chain.SetActivePropertyNode(Index);
+	FPropertyChangedEvent Event(Index);
+	FPropertyChangedChainEvent Nested(Chain, Event);
+	VAT->PostEditChangeChainProperty(Nested);
+	TestEqual(TEXT("Frame zero is a valid one-frame clip"), State.Variants[0].AnimationEndFrame, 0);
+	TestEqual(TEXT("Nested index refreshes start"), State.Variants[1].AnimationStartFrame, 10);
+	TestEqual(TEXT("Nested index refreshes end"), State.Variants[1].AnimationEndFrame, 19);
+	TestEqual(TEXT("Invalid reference retains diagnostic bounds"), State.Variants[2].AnimationStartFrame, 7);
+
+	State.Variants.SetNum(2);
+	State.Variants[1].Notifies.AddDefaulted_GetRef().AnimationNotifyFrame = 11;
+	VAT->Animations[1].StartFrame = 13;
+	VAT->RefreshAnimationBounds();
+	TestEqual(TEXT("Explicit post-bake refresh"), State.Variants[1].AnimationStartFrame, 13);
+	TestEqual(TEXT("Absolute notify stays put"), State.Variants[1].Notifies[0].AnimationNotifyFrame, 11);
+	VAT->Animations[1].EndFrame = VAT->NumFrames;
+	VAT->RefreshAnimationBounds();
+	TestEqual(TEXT("Out-of-atlas bake cannot overwrite cache"), State.Variants[1].AnimationEndFrame, 19);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeDraftPersistenceTest,
 	"FluxPrime.Editor.Authoring.DraftPersistsAfterReload",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -283,6 +331,65 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 		return true;
 	}
 
+	// Serialize through the old superclass path, before the animation version existed.
+	UFluxPrimeAnimationData* Source = NewObject<UFluxPrimeAnimationData>();
+	Source->DataAnimations.SetNum(2);
+	FFluxPrimeAnimationDefinition& Legacy = Source->DataAnimations[0];
+	Legacy.StateTag = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Idle"));
+	Legacy.AnimationIndex = -2;
+	Legacy.AnimationStartFrame = 12;
+	Legacy.AnimationEndFrame = 35;
+	Legacy.AnimationForceNotify = true;
+	Legacy.Notifies.SetNum(2);
+	Legacy.Notifies[0].AnimationNotifyTag = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Dead"));
+	Legacy.Notifies[0].AnimationNotifyFrame = 31;
+	Legacy.Notifies[1].AnimationNotifyTag = Legacy.StateTag;
+	Legacy.Notifies[1].AnimationNotifyFrame = 17;
+	FFluxPrimeAnimationDefinition& Populated = Source->DataAnimations[1];
+	Populated.bRerollOnLoop = true;
+	Populated.Variants.SetNum(2);
+	Populated.Variants[1].AnimationIndex = 200;
+	Populated.Variants[1].Weight = 3.f;
+	TArray<uint8> Bytes;
+	FObjectWriter Writer(Bytes);
+	Writer.SetIsPersistent(true);
+	Source->UAnimToTextureDataAsset::Serialize(Writer);
+
+	TArray<FFluxPrimeAnimationDefinition> Expected = Source->DataAnimations;
+	FFluxPrimeAnimationVariant& Clip = Expected[0].Variants.AddDefaulted_GetRef();
+	Clip.AnimationIndex = -2;
+	Clip.AnimationStartFrame = 12;
+	Clip.AnimationEndFrame = 35;
+	Clip.Weight = 1.f;
+	Clip.Notifies = Legacy.Notifies;
+	auto CheckDefinitions = [this, &Expected](const UFluxPrimeAnimationData* Asset)
+	{
+		if (!TestEqual(TEXT("Definition count preserved"), Asset->DataAnimations.Num(), Expected.Num())) return;
+		for (int32 I = 0; I < Expected.Num(); ++I)
+		{
+			TestTrue(*FString::Printf(TEXT("Definition %d retains every field and notify in order"), I),
+				FFluxPrimeAnimationDefinition::StaticStruct()->CompareScriptStruct(&Expected[I], &Asset->DataAnimations[I], 0));
+		}
+		TestFalse(TEXT("Load leaves package clean"), Asset->GetPackage()->IsDirty());
+	};
+	for (int32 Load = 0; Load < 2; ++Load)
+	{
+		UPackage* Package = CreatePackage(nullptr);
+		UFluxPrimeAnimationData* Copy = NewObject<UFluxPrimeAnimationData>(Package);
+		Copy->SetFlags(RF_WasLoaded | RF_NeedPostLoad);
+		FObjectReader Reader(Bytes);
+		Reader.SetIsPersistent(true);
+		Reader.SetCustomVersions(Writer.GetCustomVersions());
+		Copy->Serialize(Reader);
+		TestFalse(TEXT("Legacy archive reads"), Reader.IsError());
+		Copy->ConditionalPostLoad();
+		CheckDefinitions(Copy);
+		VAT->DataAnimations = Copy->DataAnimations;
+	}
+	// Manually save a migrated copy alongside a deliberately cleared current definition.
+	VAT->DataAnimations.Add(Legacy);
+	Expected.Add(Legacy);
+
 	auto SaveAsset = [](UObject* Asset)
 	{
 		UPackage* Package = Asset->GetOutermost();
@@ -335,7 +442,16 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 				TestTrue(TEXT("VAT link survives reload"), AnimRef->Asset.IsValid());
 				TestEqual(TEXT("VAT link targets the saved package"),
 					AnimRef->Asset.GetLongPackageName(), VATPackageName);
-				TestNotNull(TEXT("VAT asset resolves after reload"), AnimRef->Asset.TryLoad());
+				auto* ReloadedVAT = Cast<UFluxPrimeAnimationData>(AnimRef->Asset.TryLoad());
+				if (TestNotNull(TEXT("VAT asset resolves after reload"), ReloadedVAT))
+				{
+					CheckDefinitions(ReloadedVAT);
+					if (ReloadedVAT->DataAnimations.Num() == 3)
+					{
+						TestTrue(TEXT("Current empty definition does not resurrect legacy data"),
+							ReloadedVAT->GetEffectiveVariants(ReloadedVAT->DataAnimations.Last()).IsEmpty());
+					}
+				}
 			}
 
 			TestNotNull(TEXT("State link survives reload"), Reloaded->StateIdentity.Get());
