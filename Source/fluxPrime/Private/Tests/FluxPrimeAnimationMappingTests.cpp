@@ -13,6 +13,8 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingWalk, "FluxPrime.Tests.Animati
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingAttack, "FluxPrime.Tests.AnimationMapping.Attack");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingMissing, "FluxPrime.Tests.AnimationMapping.Missing");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingNotify, "FluxPrime.Tests.AnimationMapping.Notify");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingHead, "FluxPrime.Tests.AnimationMapping.Head");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingLocation, "FluxPrime.Tests.AnimationMapping.Location");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingId, "FluxPrime.Tests.AnimationMapping.Id");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingState, "FluxPrime.Tests.AnimationMapping.State");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingAnimState, "FluxPrime.Tests.AnimationMapping.AnimState");
@@ -43,7 +45,8 @@ struct FAnimationMappingFixture
 		return *FindFProperty<FStructProperty>(Type, Name)->ContainerPtrToValuePtr<T>(Object);
 	}
 
-	void Add(FFluxPrimeDataConfig& Config, FGameplayTag Tag, UScriptStruct* Type)
+	template<typename TConfig>
+	void Add(TConfig& Config, FGameplayTag Tag, UScriptStruct* Type)
 	{
 		Config.EntityDataTag = Tag;
 		Config.ExpectedStructType = Type;
@@ -82,8 +85,7 @@ struct FAnimationMappingFixture
 
 		auto& Grid = Property<FFluxPrimeSpatialGridSystem>(System.StaticStruct(), &System, TEXT("SpatialGridSystem"));
 		auto& GridConfig = Property<FSpatialGridSystemDataTagConfig>(Grid.StaticStruct(), &Grid, TEXT("DataTagConfig"));
-		GridConfig.EntityDataLocationConfig.EntityDataTag = TAG_AnimationMappingTarget;
-		GridConfig.EntityDataLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+		Add(GridConfig.EntityDataLocationConfig, TAG_AnimationMappingLocation, TBaseStructure<FVector>::Get());
 		GridConfig.EntityDataCellIdConfig.EntityDataTag = TAG_AnimationMappingCell;
 		GridConfig.EntityDataCellIdConfig.ExpectedStructType = FFluxPrimeWrapperInt32::StaticStruct();
 
@@ -134,7 +136,7 @@ struct FAnimationMappingFixture
 			if (Tag == TAG_AnimationMappingAttack) return 5;
 			return static_cast<int32>(INDEX_NONE);
 		};
-		Context.getNotifyID = [](FGameplayTag) { return 42; };
+		Context.getNotifyID = [](FGameplayTag Tag) { return Tag == TAG_AnimationMappingHead ? 43 : 42; };
 
 		System.Initialized(Context);
 	}
@@ -156,6 +158,31 @@ struct FAnimationMappingFixture
 		Variant.AnimationStartFrame = Bake.StartFrame;
 		Variant.AnimationEndFrame = Bake.EndFrame;
 		Variant.Weight = 3.f;
+	}
+
+	void AddCosmeticLoops()
+	{
+		AddWeightedAttack();
+		auto& Attack = Animations[0]->DataAnimations[1];
+		Attack.bRerollOnLoop = true;
+		Attack.Variants[1].Weight = 1.f;
+		for (auto& Variant : Attack.Variants)
+		{
+			auto& Tail = Variant.Notifies.AddDefaulted_GetRef();
+			Tail.AnimationNotifyTag = TAG_AnimationMappingNotify;
+			Tail.AnimationNotifyFrame = Variant.AnimationEndFrame;
+			auto& Head = Variant.Notifies.AddDefaulted_GetRef();
+			Head.AnimationNotifyTag = TAG_AnimationMappingHead;
+			Head.AnimationNotifyFrame = Variant.AnimationStartFrame;
+		}
+		FFluxPrimeTagFact Fact;
+		Fact.Role = EFluxPrimeConfigRole::Any;
+		Fact.Tag = TAG_AnimationMappingNotify;
+		Context.notifyFacts.CosmeticNotifyTags.Add(Fact);
+		Fact.Tag = TAG_AnimationMappingHead;
+		Context.notifyFacts.CosmeticNotifyTags.Add(Fact);
+		Row<FFluxPrimeWrapperInt8>(TAG_AnimationMappingState).ValueInt8 = 5;
+		System.Initialized(Context);
 	}
 
 	~FAnimationMappingFixture()
@@ -399,6 +426,11 @@ bool FFluxPrimeAnimationEntryPolicyTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("Standalone gameplay supported"), F.System.IsAllDataValid)) return false;
 	TestTrue(TEXT("Gameplay classified from facts"), F.System.GetRuntimeNotifyTable().StateClipRanges[5].AuthorityPolicy
 		== EFluxPrimeAnimationAuthorityPolicy::Gameplay);
+	Attack.bRerollOnLoop = true;
+	AddExpectedError(TEXT("loop reroll requires proven cosmetic"), EAutomationExpectedErrorFlags::Contains, 1);
+	F.System.Initialized(F.Context);
+	TestFalse(TEXT("Even standalone gameplay cannot reroll"), F.System.IsAllDataValid);
+	Attack.bRerollOnLoop = false;
 	F.Context.networked = true;
 	AddExpectedError(TEXT("requires replicated gameplay playback"), EAutomationExpectedErrorFlags::Contains, 2);
 	F.System.Initialized(F.Context);
@@ -428,6 +460,135 @@ bool FFluxPrimeAnimationPauseClockTest::RunTest(const FString& Parameters)
 	Fixture.World->RealTimeSeconds = 12.0f;
 	Fixture.System.ExecuteSystem(0.1f, Fixture.Stores);
 	TestEqual(TEXT("VAT clip starts in world game-time domain"), Fixture.Components[0]->PerInstanceSMCustomData[3], 2.0f);
+	auto& Request = Fixture.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingRequest).ValueInt32;
+	Fixture.Tick(2.25f);
+	TestEqual(TEXT("Moving game clock crosses frame five"), Request, 42);
+	Fixture.World->RealTimeSeconds += 10.f;
+	Fixture.System.ExecuteSystem(10.f, Fixture.Stores);
+	TestEqual(TEXT("Real time cannot replay events"), Request, INDEX_NONE);
+	TestEqual(TEXT("Pause freezes cursor"), Fixture.Row<FFluxPrimeWrapperFloat>(TAG_AnimationMappingFrame).ValueFloat, 7.5f);
+	Fixture.Tick(2.65f);
+	TestEqual(TEXT("Legacy wrap reaches a higher frame and still fires"), Request, 42);
+	TestEqual(TEXT("Single wrap after frame five has one event"), Fixture.System.GetNotifyOverlapCount(), int64(0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationFixedLoopsTest, "FluxPrime.High.AnimationFixedLoops",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationFixedLoopsTest::RunTest(const FString& Parameters)
+{
+	FAnimationMappingFixture F(false);
+	F.AddWeightedAttack();
+	auto& Walk = F.Animations[0]->DataAnimations[0].Variants[0];
+	Walk.AnimationEndFrame = F.Animations[0]->Animations[0].EndFrame = 0;
+	Walk.Notifies[0].AnimationNotifyFrame = 0;
+	FFluxPrimeTagFact Gameplay;
+	Gameplay.Tag = TAG_AnimationMappingNotify;
+	Gameplay.Role = EFluxPrimeConfigRole::Server;
+	F.Context.notifyFacts.GameplayNotifyTags.Add(Gameplay);
+	F.System.Initialized(F.Context);
+	if (!TestTrue(TEXT("Single-frame clip initializes"), F.System.IsAllDataValid)) return false;
+	auto& State = F.Row<FFluxPrimeWrapperInt8>(TAG_AnimationMappingState).ValueInt8;
+	auto& Request = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingRequest).ValueInt32;
+	auto& Cycle = F.Row<FFluxPrimeWrapperUint32>(TAG_AnimationMappingCycle).ValueUint32;
+	auto& Cursor = F.Row<FFluxPrimeWrapperFloat>(TAG_AnimationMappingFrame).ValueFloat;
+	F.Row<FVector>(TAG_AnimationMappingTarget).X = 500.f;
+	State = 2;
+	F.Tick(0.f);
+	TestEqual(TEXT("No first sample event"), Request, INDEX_NONE);
+	F.Tick(1.f / 30.f);
+	TestEqual(TEXT("Force includes first frame on exact wrap outside cell"), Request, 42);
+	TestEqual(TEXT("One frame is one complete cycle"), Cycle, 1u);
+	TestEqual(TEXT("One event has no overlap"), F.System.GetNotifyOverlapCount(), int64(0));
+	F.Tick(1.f);
+	TestEqual(TEXT("Large fixed hitch consumes all cycles"), Cycle, 30u);
+	TestEqual(TEXT("Identical repeated frames stay at zero"), Cursor, 0.f);
+	TestEqual(TEXT("Repeated events count once"), F.System.GetNotifyOverlapCount(), int64(1));
+	F.Context.hasAuthority = false;
+	F.System.Initialized(F.Context);
+	F.Tick(2.f);
+	TestEqual(TEXT("Client cannot dispatch forced gameplay"), Request, INDEX_NONE);
+	TestEqual(TEXT("Client still advances"), Cycle, 60u);
+	State = 5;
+	F.Tick(3.f);
+	const int32 Clip = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingClip).ValueInt32;
+	F.Tick(4.f);
+	TestEqual(TEXT("Default loop retains selected variant"), F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingClip).ValueInt32, Clip);
+	TestEqual(TEXT("No old clip events"), Request, INDEX_NONE);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationRerollTest, "FluxPrime.High.AnimationReroll",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationRerollTest::RunTest(const FString& Parameters)
+{
+	FAnimationMappingFixture F(false);
+	F.AddCosmeticLoops();
+	if (!TestTrue(TEXT("Cosmetic loops enabled"), F.System.IsAllDataValid)) return false;
+	auto& Clip = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingClip).ValueInt32;
+	auto& Cursor = F.Row<FFluxPrimeWrapperFloat>(TAG_AnimationMappingFrame).ValueFloat;
+	auto& Request = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingRequest).ValueInt32;
+	auto& Cycle = F.Row<FFluxPrimeWrapperUint32>(TAG_AnimationMappingCycle).ValueUint32;
+	const auto& Blend = F.Components[0]->PerInstanceSMCustomData;
+	F.Tick(0.f);
+	TestEqual(TEXT("Seeded first pick"), Clip, 1);
+	TestEqual(TEXT("Initial head suppressed"), Request, INDEX_NONE);
+	F.Tick(11.f / 30.f);
+	TestEqual(TEXT("Exact wrap selects short clip"), Clip, 2);
+	TestEqual(TEXT("No overshoot at boundary"), Cursor, 11.f);
+	TestEqual(TEXT("Incoming head beats outgoing tail"), Request, 43);
+	TestEqual(TEXT("Tail and head overlap once"), F.System.GetNotifyOverlapCount(), int64(1));
+	TestEqual(TEXT("Old blend bounds"), Blend[1], 20.f);
+	TestEqual(TEXT("New blend bounds"), Blend[4], 11.f);
+	F.Tick(12.f / 30.f);
+	TestEqual(TEXT("No old slice leakage"), Request, INDEX_NONE);
+	F.Tick(33.f / 30.f);
+	TestEqual(TEXT("Two more loops including repeated long pick"), Cycle, 3u);
+	TestEqual(TEXT("Seeded repeated clip"), Clip, 1);
+	TestTrue(TEXT("Residual crosses unequal lengths"), FMath::IsNearlyEqual(Cursor, 22.f, 0.0001f));
+	TestEqual(TEXT("Last head wins across segments"), Request, 43);
+	TestEqual(TEXT("Only one more overlap"), F.System.GetNotifyOverlapCount(), int64(2));
+	TestTrue(TEXT("Final outgoing start"), FMath::IsNearlyEqual(Blend[0], 20.f / 30.f));
+	TestTrue(TEXT("Same pick refreshes blend time"), FMath::IsNearlyEqual(Blend[3], 31.f / 30.f));
+	TestEqual(TEXT("Ordinary loops keep restart serial"), F.Row<FFluxPrimeWrapperUint32>(TAG_AnimationMappingSerial).ValueUint32, 1u);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationHitchTest, "FluxPrime.High.AnimationHitch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationHitchTest::RunTest(const FString& Parameters)
+{
+	for (bool bFiltered : { false, true })
+	{
+		FAnimationMappingFixture F(false);
+		F.AddCosmeticLoops();
+		if (!TestTrue(TEXT("Hitch fixture initialized"), F.System.IsAllDataValid)) return false;
+		auto& Target = F.Row<FVector>(TAG_AnimationMappingTarget);
+		auto& Request = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingRequest).ValueInt32;
+		auto& Cycle = F.Row<FFluxPrimeWrapperUint32>(TAG_AnimationMappingCycle).ValueUint32;
+		auto& Cursor = F.Row<FFluxPrimeWrapperFloat>(TAG_AnimationMappingFrame).ValueFloat;
+		F.Tick(0.f);
+		if (bFiltered) Target.X = 500.f;
+		// Seed zero lengths are 11, 9, 11, 11, 11, 11, 11, 9, 9, 11.
+		F.Tick(105.f / 30.f);
+		TestEqual(TEXT("Bounded to eight draws"), Cycle, 8u);
+		TestEqual(TEXT("Cell gates requests only"), Request, bFiltered ? INDEX_NONE : 43);
+		TestEqual(TEXT("Final paid clip"), F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingClip).ValueInt32, 2);
+		Target.X = 0.f;
+		F.Tick(105.f / 30.f);
+		TestEqual(TEXT("Pause retains unpaid work"), Cycle, 8u);
+		TestEqual(TEXT("Pause clears request"), Request, INDEX_NONE);
+		F.Tick(106.f / 30.f);
+		TestEqual(TEXT("Debt paid after resume"), Cycle, 10u);
+		TestTrue(TEXT("Residual from original clock"), FMath::IsNearlyEqual(Cursor, 22.f, 0.0001f));
+		TestEqual(TEXT("No suppressed backlog on re-entry"), Request, bFiltered ? INDEX_NONE : 43);
+		TestEqual(TEXT("Overlap once per emitting tick"), F.System.GetNotifyOverlapCount(), int64(bFiltered ? 0 : 2));
+		F.Tick(114.5f / 30.f);
+		TestEqual(TEXT("Next live tail still dispatches"), Request, 42);
+	}
 	return true;
 }
 

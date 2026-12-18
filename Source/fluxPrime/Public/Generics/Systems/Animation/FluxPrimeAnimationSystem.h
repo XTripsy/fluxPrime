@@ -376,9 +376,9 @@ public:
 				auto& Range = Candidate.Table.StateClipRanges[Archetype * globalStateCount + State];
 				if (Range.Count == 0) continue;
 				Range.AuthorityPolicy = Roles.Classify(Candidate.Table, Range);
-				if (Range.bRerollOnLoop)
+				if (Range.bRerollOnLoop && Range.AuthorityPolicy != EFluxPrimeAnimationAuthorityPolicy::Cosmetic)
 				{
-					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d loop reroll is not enabled yet."), Archetype, State);
+					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d loop reroll requires proven cosmetic playback."), Archetype, State);
 					return false;
 				}
 				if (Range.Count == 1) continue;
@@ -452,6 +452,7 @@ public:
 		bHasAuthority = context.hasAuthority;
 		bNetworked = context.networked;
 		SessionSeed = context.sessionSeed;
+		LastGameTime = -1.f;
 		
 		if (!InitializeAnimationMapping(*context.resolvedAnimationData, context.globalStateCount, context.notifyFacts))
 		{
@@ -517,7 +518,7 @@ public:
 		
 		SpatialGridSystem.UpdateCellIds(dataStores);
 		
-		float realTime = World->GetTimeSeconds();
+		const float Now = World->GetTimeSeconds();
 
 		int32 indexDataID = 0;
 		for (auto& dataStore : dataStores)
@@ -559,22 +560,43 @@ public:
 				Request = INDEX_NONE;
 
 				const auto* Target = FindRange(indexDataID, State);
-				const int32 ClipIndex = Target ? UpdateAnimation(i, indexDataID, entityDataId[i].ValueInt16,
-					State, *Target, Playback, AnimState, Start, Cursor, realTime) : INDEX_NONE;
-				if (ClipIndex == INDEX_NONE)
+				const int16 EntityID = entityDataId[i].ValueInt16;
+				const int32 ClipIndex = Target && FMath::IsFinite(Now) ? UpdateAnimation(i, indexDataID, EntityID,
+					State, *Target, Playback, AnimState, Start, Cursor, Now) : INDEX_NONE;
+				if (ClipIndex == INDEX_NONE || !FMath::IsFinite(Start) || Start > Now || !FMath::IsFinite(Cursor))
 				{
 					if (Playback.Clips) Playback.Clips[i].ValueInt32 = INDEX_NONE;
 					Cursor = -1.0f;
 					continue;
 				}
 
+				if (Cursor < 0.f)
+				{
+					// Entry/restart establishes the cursor without firing first-frame events.
+					Cursor = Compiled.Table.FlatClips[ClipIndex].StartFrame;
+					continue;
+				}
+				if (Now == LastGameTime) continue; // Freeze unpaid loops during a pause too.
+
 				const bool bEmit = (bHasAuthority || Target->AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Cosmetic)
 					&& (Target->bForceNotify || entityDataCellId[i].ValueInt32 == SpatialGridSystem.GetSpatialGridSystemsCellID(entityDataTargetLocation[i]));
-				PlayAnimation(Compiled.Table.FlatClips[ClipIndex], Start, Cursor, Request, realTime, bEmit);
+				FNotifyHits Hits;
+				if (Target->bRerollOnLoop && Target->Count > 1)
+				{
+					AdvanceRerolls(i, indexDataID, EntityID, State, Playback, Start, Cursor, Now, bEmit, Hits);
+				}
+				else
+				{
+					AdvanceFixedClip(Compiled.Table.FlatClips[ClipIndex], Start, Cursor, Now,
+						Playback.Cycles ? &Playback.Cycles[i].ValueUint32 : nullptr, bEmit, Hits);
+				}
+				Request = Hits.Last;
+				if (Hits.bOverlap) ++NotifyOverlapCount;
 			}
 
 			indexDataID++;
 		}
+		LastGameTime = Now;
 	}
 
 private:
@@ -641,58 +663,122 @@ private:
 		return Range.Count > 0 ? &Range : nullptr;
 	}
 
-	bool IsNotifyTriggered(float PrevFrame, float CurrentFrame, float NotifyFrame)
+	struct FNotifyHits
 	{
-		if (PrevFrame < 0.0f) return false;
-		
-		if (CurrentFrame >= PrevFrame)
-		{
-			return NotifyFrame > PrevFrame && NotifyFrame <= CurrentFrame;
-		}
+		int32 Last = INDEX_NONE;
+		bool bOverlap = false;
+	};
 
-		return NotifyFrame > PrevFrame || NotifyFrame <= CurrentFrame;
-	}
-	
-	void PlayAnimation(const FFluxPrimeRuntimeAnimationClip& Clip, float StartTime,
-		float& Cursor, int32& Request, float Now, bool bEmit)
-	{
-#if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
-		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_PlayAnimation);
-#endif
-		const int32 Length = int32(Clip.EndFrame) - Clip.StartFrame + 1;
-		const float Current = Clip.StartFrame + FMath::Fmod((Now - StartTime) * SourceFrameRate, float(Length));
-		if (bEmit && Clip.NotifyRange.Count > 0) PlayAnimationNotify(Clip.NotifyRange, Request, Current, Cursor);
-		Cursor = Current;
-	}
-
-	void PlayAnimationNotify(const FFluxPrimeRuntimeNotifyRange& Range, int32& requestAnimationNotify,
-		float currentFrame, float previousFrame)
+	// Slices are stable-sorted. Scan chronological segments into one result per entity tick.
+	void ScanNotifies(const FFluxPrimeRuntimeAnimationClip& Clip, float After, float Through, FNotifyHits& Hits) const
 	{
 #if defined(FLUXPRIME_VERBOSE_TRACE) && FLUXPRIME_VERBOSE_TRACE
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_PlayNotifyAnimation);
 #endif
-
-		const bool bWrapped = currentFrame < previousFrame;
-		const int32 EndIndex = Range.Start + Range.Count;
-		int32 TriggeredThisTick = 0;
-
-		for (int32 i = Range.Start; i < EndIndex; ++i)
+		const auto& Range = Clip.NotifyRange;
+		for (int32 I = Range.Start; I < Range.Start + Range.Count; ++I)
 		{
-			const FFluxCrowdsRuntimeAnimationNotify& Notify = Compiled.Table.FlatNotifies[i];
-			const float NotifyFrame = static_cast<float>(Notify.AnimationNotifyFrame);
+			const auto& Notify = Compiled.Table.FlatNotifies[I];
+			if (Notify.AnimationNotifyFrame > Through) break;
+			if (Notify.AnimationNotifyFrame <= After) continue;
+			Hits.bOverlap |= Hits.Last != INDEX_NONE;
+			Hits.Last = Notify.AnimationNotifyID;
+		}
+	}
 
-			// The slice is sorted by frame, so a non-wrapping tick can stop early.
-			if (!bWrapped && NotifyFrame > currentFrame) break;
-			if (!IsNotifyTriggered(previousFrame, currentFrame, NotifyFrame)) continue;
+	static int32 ClipLength(const FFluxPrimeRuntimeAnimationClip& Clip)
+	{
+		return int32(Clip.EndFrame) - int32(Clip.StartFrame) + 1;
+	}
 
-			requestAnimationNotify = Notify.AnimationNotifyID;
-			++TriggeredThisTick;
+	double ElapsedFrames(float Start, float Now) const
+	{
+		// VAT start times are floats. Recognize an exact frame expressed in that same clock.
+		const double Frames = (double(Now) - Start) * SourceFrameRate;
+		const double Next = FMath::CeilToDouble(Frames);
+		return float(Start + Next / SourceFrameRate) == Now ? Next : Frames;
+	}
+
+	void AdvanceFixedClip(const FFluxPrimeRuntimeAnimationClip& Clip, float Start, float& Cursor,
+		float Now, uint32* Cycle, bool bEmit, FNotifyHits& Hits) const
+	{
+		const int32 Length = ClipLength(Clip);
+		const double Frames = ElapsedFrames(Start, Now);
+		const double Completed = FMath::FloorToDouble(Frames / Length);
+		const float Current = float(Clip.StartFrame + (Frames - Completed * Length));
+		// Legacy single-clip rows have no cycle column. Their start time stays fixed across wraps.
+		const double Previous = Cycle ? double(*Cycle) : LastGameTime > Start
+			? FMath::FloorToDouble(ElapsedFrames(Start, LastGameTime) / Length) : 0.;
+		if (Cycle) *Cycle = uint32(Completed);
+		if (bEmit && Clip.NotifyRange.Count > 0)
+		{
+			if (Completed > Previous)
+			{
+				ScanNotifies(Clip, Cursor, Clip.EndFrame, Hits);
+				// Identical whole loops can only repeat the same last event and set overlap.
+				if (Completed - Previous > 1.)
+				{
+					ScanNotifies(Clip, -1.f, Clip.EndFrame, Hits);
+					if (Completed - Previous > 2.) Hits.bOverlap = true;
+				}
+				Cursor = -1.f;
+			}
+			ScanNotifies(Clip, Cursor, Current, Hits);
+		}
+		Cursor = Current;
+	}
+
+	void AdvanceRerolls(int16 Row, int32 Archetype, int16 EntityID, int8 State, const FPlaybackBuffers& Playback,
+		float& Start, float& Cursor, float Now, bool bEmit, FNotifyHits& Hits)
+	{
+		// Variable durations require a draw per boundary. Leave Start at the last paid
+		// boundary so the next advancing game tick includes any remaining hitch time.
+		constexpr int32 MaxLoopsPerTick = 8;
+		int32& Index = Playback.Clips[Row].ValueInt32;
+		uint32& Cycle = Playback.Cycles[Row].ValueUint32;
+		const auto* Clip = &Compiled.Table.FlatClips[Index];
+		double Remaining = ElapsedFrames(Start, Now);
+		const double Origin = Start;
+		int32 PaidFrames = 0;
+		const auto* Previous = Clip;
+		float PreviousStart = Start;
+		for (int32 Loop = 0; Loop < MaxLoopsPerTick && Remaining >= ClipLength(*Clip); ++Loop)
+		{
+			const int32 Length = ClipLength(*Clip);
+			if (bEmit) ScanNotifies(*Clip, Cursor, Clip->EndFrame, Hits);
+			const int32 Selected = FluxPrimeAnimationNotifyCompile::SelectClip(Compiled, SessionSeed, Archetype,
+				uint32(EntityID), State, Playback.Serials[Row].ValueUint32 + Cycle + 1u);
+			if (Selected == INDEX_NONE)
+			{
+				Index = INDEX_NONE;
+				Cursor = -1.f;
+				Hits = {};
+				return;
+			}
+
+			Previous = Clip;
+			PreviousStart = Start;
+			Remaining -= Length;
+			PaidFrames += Length;
+			Start = float(Origin + PaidFrames / double(SourceFrameRate));
+			Index = Selected;
+			Clip = &Compiled.Table.FlatClips[Index];
+			++Cycle;
+			// A suppressed hitch may already have consumed events beyond this boundary.
+			Cursor = Clip->StartFrame + FMath::Max(-1.f, Cursor - Previous->StartFrame - Length);
 		}
 
-		if (TriggeredThisTick > 1)
+		if (PaidFrames > 0)
 		{
-			++NotifyOverlapCount;
+			SwitchAnimation(Row, Archetype, Clip->StartFrame, Clip->EndFrame,
+				Previous->StartFrame, Previous->EndFrame, PreviousStart, Start);
 		}
+		const bool bInDebt = Remaining >= ClipLength(*Clip);
+		const float Current = Clip->StartFrame + (bInDebt ? 0.f : float(Remaining));
+		if (bEmit) ScanNotifies(*Clip, Cursor, Current, Hits);
+		// While filtered, consume the entire interval even if selection owes more loops.
+		// Carry that notify cursor forward in clip-relative frames until playback catches up.
+		Cursor = !bEmit && bInDebt ? Clip->StartFrame + float(Remaining) : FMath::Max(Cursor, Current);
 	}
 	
 	int32 UpdateAnimation(int16 Row, int32 Archetype, int16 EntityID, int8 State,
@@ -792,6 +878,7 @@ private:
 	bool bNetworked = false;
 	uint32 SessionSeed = 0;
 	uint32 SelectionSerial = 0;
+	float LastGameTime = -1.f;
 
 	/** Option A observability: ticks where more than one notify triggered for one entity. */
 	UPROPERTY(Transient)

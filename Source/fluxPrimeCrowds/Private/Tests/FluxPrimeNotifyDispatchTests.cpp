@@ -80,6 +80,17 @@ bool FFluxPrimeNotifyDispatchTest::RunTest(const FString& Parameters)
 	Duplicates.ExecuteSystem(0, Stores);
 	TestFalse(TEXT("Idle request causes no ability"), Ability->ValueBool);
 
+	// Playback publishes only the last trigger, even when a tick visits two clip slices.
+	InitNotify(Second, Stores, 8, TAG_NotifyTestRequest, TAG_NotifyTestOtherAbility);
+	Request->ValueInt32 = 8;
+	Duplicates.ExecuteSystem(0, Stores);
+	TestFalse(TEXT("Outgoing handler cannot consume the incoming ID"), Ability->ValueBool);
+	TestTrue(TEXT("Last writer reaches its matching handler"), OtherAbility->ValueBool);
+	TestEqual(TEXT("Incoming ID consumed"), Request->ValueInt32, INDEX_NONE);
+	OtherAbility->ValueBool = false;
+	Duplicates.ExecuteSystem(0, Stores);
+	TestFalse(TEXT("Empty slot cannot replay incoming event"), OtherAbility->ValueBool);
+
 	InitNotify(Second, Stores, 7, TAG_NotifyTestOtherRequest, TAG_NotifyTestOtherAbility);
 	OtherRequest->ValueInt32 = 7;
 	Duplicates.ExecuteSystem(0, Stores);
