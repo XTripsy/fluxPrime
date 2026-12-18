@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/World.h"
 #include "Generics/Systems/Animation/FluxPrimeBaseAnimationNotifySystem.h"
 #include "Systems/Notify/FluxPrimeCrowdsNotifyAbility.h"
 #include "Systems/Notify/FluxPrimeCrowdsNotifyDead.h"
@@ -20,6 +21,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeAnimationNotifySystemsContext
 	
 	FGetNotifyID getNotifyID = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
+	bool hasAuthority = true;
 };
 
 USTRUCT(BlueprintType)
@@ -27,15 +29,78 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsAnimationNotifySystem : public FFluxP
 {
 	GENERATED_BODY()
 	
+public:
+	void Initialized(const FFluxPrimeAnimationNotifySystemsContext& Context)
+	{
+		check(Context.world);
+		check(Context.getNotifyID);
+		check(Context.dataStores);
+		IsAllDataValid = true;
+		BlockedRequests.Reset();
+		RegisterAbilityExecutors(*Context.dataStores, Context.world, Context.getNotifyID,
+			Context.hasAuthority && Context.world->GetNetMode() != NM_Client);
+	}
+
+	virtual void ExecuteSystem(float DeltaTime, TArray<FFluxPrimeArchetypeDataStore>& Stores) override
+	{
+		// Only a client profile containing gameplay handlers needs this pass. The server-only
+		// ability and pool buffers need not exist on this machine.
+		for (const auto& Blocked : BlockedRequests)
+		{
+			auto& Store = Stores[Blocked.Archetype];
+			auto* Requests = reinterpret_cast<FFluxPrimeWrapperInt32*>(Store.GetRawBufferData(Blocked.Buffer));
+			const int32 Count = FMath::Min(Store.GetActiveEntityCount(), Store.GetElementCount(Blocked.Buffer));
+			for (int32 Row = 0; Row < Count; ++Row)
+			{
+				if (Requests[Row].ValueInt32 == Blocked.NotifyID) Requests[Row].ValueInt32 = INDEX_NONE;
+			}
+		}
+		FFluxPrimeBaseAnimationNotifySystem::ExecuteSystem(DeltaTime, Stores);
+	}
+
+	bool HasValidExecutors(TConstArrayView<int16> RequestIDs) const
+	{
+		for (const auto& Executor : NotifyExecutors)
+		{
+			const auto* Handler = Executor.Data->GetPtr<FFluxPrimeNotifyBase>();
+			if (!Handler || !Handler->CanSkipEmptyRequest() || !Executor.GetRequestDataID) return false;
+			for (int32 Index = 0; Index < RequestIDs.Num(); ++Index)
+			{
+				if (Executor.GetRequestDataID(*Executor.Data, Index) != RequestIDs[Index]) return false;
+			}
+		}
+		return true;
+	}
+
 private:
-	void RegisterAbilityExecutors(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const TObjectPtr<UWorld> world, const FGetNotifyID& getNotifyID)
+	void RegisterAbilityExecutors(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const TObjectPtr<UWorld> world,
+		const FGetNotifyID& getNotifyID, bool bAuthority)
 	{
 		NotifyExecutors.Reset();
 		NotifyExecutors.Reserve(NotifyFragments.Num());
 		
 		for (int i = 0; i < NotifyFragments.Num(); ++i)
 		{
-			if (NotifyFragments[i].GetPtr<FFluxPrimeCrowdsNotifyAbility>())
+			const auto* Ability = NotifyFragments[i].GetPtr<FFluxPrimeCrowdsNotifyAbility>();
+			const auto* Dead = NotifyFragments[i].GetPtr<FFluxPrimeCrowdsNotifyDead>();
+			if (!bAuthority && (Ability || Dead))
+			{
+				const auto& Binding = Ability ? Ability->DataTagConfig.EntityDataRequestNotifyConfig
+					: Dead->DataTagConfig.EntityDataRequestNotifyConfig;
+				const int32 ID = getNotifyID(Ability ? Ability->GetNotifyTag() : Dead->GetNotifyTag());
+				if (ID == INDEX_NONE) continue;
+				for (int32 Index = 0; Index < dataStores.Num(); ++Index)
+				{
+					int16 Buffer;
+					if (dataStores[Index].GetDataID(Binding.EntityDataTag) <= MAX_int16
+						&& dataStores[Index].TryResolveTag(Binding.EntityDataTag, FFluxPrimeWrapperInt32::StaticStruct(), Buffer))
+					{
+						BlockedRequests.Add(FBlockedRequest{ Index, Buffer, ID });
+					}
+				}
+				continue;
+			}
+			if (Ability)
 			{
 				const int32 executorIndex = RegisterAbility<FFluxPrimeCrowdsNotifyAbility>(NotifyFragments[i]);
 				
@@ -48,7 +113,7 @@ private:
 				ability.Initialized(context);
 			}
 			
-			if (NotifyFragments[i].GetPtr<FFluxPrimeCrowdsNotifyDead>())
+			if (Dead)
 			{
 				const int32 executorIndex = RegisterAbility<FFluxPrimeCrowdsNotifyDead>(NotifyFragments[i]);
 				
@@ -61,7 +126,7 @@ private:
 				ability.Initialized(context);
 			}
 			
-			if (NotifyFragments[i].GetPtr<FFluxPrimeCrowdsNotifySpawnSFX>())
+			if (NotifyFragments[i].GetScriptStruct() == FFluxPrimeCrowdsNotifySpawnSFX::StaticStruct())
 			{
 				const int32 executorIndex = RegisterAbility<FFluxPrimeCrowdsNotifySpawnSFX>(NotifyFragments[i]);
 				
@@ -75,7 +140,7 @@ private:
 				ability.Initialized(context);
 			}
 			
-			if (NotifyFragments[i].GetPtr<FFluxPrimeCrowdsNotifySpawnVFX>())
+			if (NotifyFragments[i].GetScriptStruct() == FFluxPrimeCrowdsNotifySpawnVFX::StaticStruct())
 			{
 				const int32 executorIndex = RegisterAbility<FFluxPrimeCrowdsNotifySpawnVFX>(NotifyFragments[i]);
 				
@@ -90,19 +155,16 @@ private:
 			}
 		}
 	}
-	
-public:
-	void Initialized(FFluxPrimeAnimationNotifySystemsContext contex)
-	{
-		check(contex.world);
-		check(contex.getNotifyID);
-		check(contex.dataStores);
-		
-		IsAllDataValid = true;
-		
-		RegisterAbilityExecutors(*contex.dataStores, contex.world, contex.getNotifyID);
-	}
 
+	struct FBlockedRequest
+	{
+		int32 Archetype;
+		int16 Buffer;
+		int32 NotifyID;
+	};
+	TArray<FBlockedRequest> BlockedRequests;
+
+public:
 	virtual void GetConfigurationFacts(FFluxPrimeSystemFacts& Out) const override
 	{
 		Out.bServer = AvailableOnLocalServer;

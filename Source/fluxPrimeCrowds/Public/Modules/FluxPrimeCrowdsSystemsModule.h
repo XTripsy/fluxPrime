@@ -244,6 +244,9 @@ public:
 				FFluxPrimeAnimationSystemsContext tempContext;
 				tempContext.hasAuthority = context.hasAuthority;
 				tempContext.networked = context.world->GetNetMode() != NM_Standalone;
+				tempContext.replicatedPlayback = tempContext.networked
+					&& (!context.hasAuthority || context.onOutboundPayload)
+					&& HasPlaybackOrder(true) && HasPlaybackOrder(false);
 				tempContext.sessionSeed = context.world->GetUniqueID();
 				// Inspect both roles before registration order or authority filtering hides a handler.
 				for (const auto& Configured : SystemsConfiguration->SystemFragments)
@@ -274,6 +277,7 @@ public:
 				
 				FFluxPrimeAnimationNotifySystemsContext tempContext;
 				tempContext.world = context.world;
+				tempContext.hasAuthority = context.hasAuthority;
 				tempContext.getNotifyID = context.getNotifyID;
 				tempContext.dataStores = context.dataStores;
 				
@@ -451,6 +455,23 @@ public:
 		
 		// Duplicate animation fragments share the same ISM buffer; relocate it once per move.
 		FFluxPrimeAnimationSystem* Animation = GetSystem<FFluxPrimeAnimationSystem>();
+		if (Animation && Animation->IsAllDataValid && Animation->UsesReplicatedPlayback())
+		{
+			// Bind only after both fragments have initialized. A bad playback profile must
+			// leave the transform snapshot path usable.
+			auto* Snapshot = GetSystem<FFluxPrimeCrowdsSnapshotSystem>();
+			TArray<FFluxPrimeCrowdsAnimationNotifySystem*> Dispatchers;
+			GetSystems(Dispatchers);
+			const bool bHandlersValid = !Dispatchers.ContainsByPredicate([Animation](const auto* Dispatcher)
+			{
+				return !Dispatcher->HasValidExecutors(Animation->GetNotifyRequestIDs());
+			});
+			if (!bHandlersValid || !Snapshot || !Snapshot->BindPlayback(*Animation, *context.dataStores))
+			{
+				Animation->IsAllDataValid = false;
+				UE_LOG(LogFluxPrime, Error, TEXT("Animation requires replicated gameplay playback. Check notify handlers and matching snapshot and playback bindings."));
+			}
+		}
 		TArray<FFluxPrimeCrowdsCompactSystem*> CompactSystems;
 		GetSystems(CompactSystems);
 		for (FFluxPrimeCrowdsCompactSystem* Compact : CompactSystems)
@@ -467,6 +488,54 @@ public:
 	}
 
 private:
+	/** Inspect both role projections of the asset without reordering any executors. */
+	bool HasPlaybackOrder(bool bServer) const
+	{
+		int32 Animations = 0;
+		int32 Snapshots = 0;
+		int32 LastKey = INDEX_NONE;
+		bool bNeedsAbility = false;
+		bool bHasAbility = false;
+		for (const auto& Fragment : SystemsConfiguration->SystemFragments)
+		{
+			const auto* System = Fragment.GetPtr<FFluxPrimeBaseSystem>();
+			if (!System || !(bServer ? System->AvailableOnLocalServer : System->AvailableOnLocalClient)) continue;
+			using EOrder = EFluxPrimeOrderClass;
+			const EOrder Order = Fragment.GetPtr<FFluxPrimeCrowdsCompactSystem>() ? EOrder::Compact : System->GetOrderClass();
+			switch (Order)
+			{
+			case EOrder::Animation:
+				if (const auto* Config = Fragment.GetPtr<FFluxPrimeAnimationSystem>(); !Config || !Config->HasPlaybackBindings()) return false;
+				++Animations;
+				break;
+			case EOrder::Snapshot:
+				if (!Fragment.GetPtr<FFluxPrimeCrowdsSnapshotSystem>()) return false;
+				++Snapshots;
+				break;
+			case EOrder::Ability: bHasAbility = true; break;
+			case EOrder::Notify:
+				if (const auto* Notify = Fragment.GetPtr<FFluxPrimeCrowdsAnimationNotifySystem>(); bServer && Notify)
+				{
+					bNeedsAbility |= Notify->GetNotifyFragments().ContainsByPredicate([](const FInstancedStruct& Handler)
+					{
+						return Handler.GetPtr<FFluxPrimeCrowdsNotifyAbility>() != nullptr;
+					});
+				}
+				break;
+			case EOrder::StateMachine:
+			case EOrder::Compact:
+			case EOrder::Interpolation:
+			case EOrder::Render:
+				break;
+			default: continue;
+			}
+			const int32 Key = FluxPrimeCapabilities::GetOrderClassSortKey(Order);
+			if (Key < LastKey) return false;
+			LastKey = Key;
+		}
+		return Animations == 1 && Snapshots == 1 && (!bNeedsAbility || bHasAbility);
+	}
+
 	template <typename T>
 	bool CanRunInCurrentAuthority(const T* SystemConfig, bool bIsAuthority)
 	{

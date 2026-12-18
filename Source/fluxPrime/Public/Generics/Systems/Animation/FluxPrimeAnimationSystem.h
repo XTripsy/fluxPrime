@@ -202,6 +202,8 @@ struct FLUXPRIME_API FFluxPrimeAnimationSystemsContext
 	int32 globalStateCount = 0;
 	bool hasAuthority = true;
 	bool networked = false;
+	/** The domain has an ordered sender and receiver for this profile. */
+	bool replicatedPlayback = false;
 	uint32 sessionSeed = 0;
 	FFluxPrimeSystemFacts notifyFacts;
 	
@@ -381,7 +383,8 @@ public:
 					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d loop reroll requires proven cosmetic playback."), Archetype, State);
 					return false;
 				}
-				if (Range.Count == 1) continue;
+				// Unbound legacy profiles still run their one baked clip.
+				if (Range.Count == 1 && (!bNetworked || DataTagConfig.PlaybackRows.IsEmpty())) continue;
 				if (DataTagConfig.PlaybackRows.Num() != 1)
 				{
 					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d requires variant playback bindings."), Archetype, State);
@@ -392,9 +395,15 @@ public:
 					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d has missing or conflicting notify roles or inconsistent gameplay events."), Archetype, State);
 					return false;
 				}
-				if (Range.AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Gameplay && (bNetworked || !bHasAuthority))
+				if (Range.AuthorityPolicy != EFluxPrimeAnimationAuthorityPolicy::Gameplay || (!bNetworked && bHasAuthority)) continue;
+				if (!bReplicatedPlayback)
 				{
 					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d requires replicated gameplay playback."), Archetype, State);
+					return false;
+				}
+				if (Range.Count > int32(MAX_uint8) + 1)
+				{
+					UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state %d has %d replicated clips, exceeding the limit of 256."), Archetype, State, Range.Count);
 					return false;
 				}
 			}
@@ -407,6 +416,73 @@ public:
 	const FFluxPrimeRuntimeAnimationNotifyTable& GetRuntimeNotifyTable() const
 	{
 		return Compiled.Table;
+	}
+
+	const FFluxPrimeRuntimeStateClipRange* FindRange(int32 Archetype, int32 State) const
+	{
+		const auto& Table = Compiled.Table;
+		if (Archetype < 0 || Archetype > MAX_int8 || State < 0 || State >= Table.GlobalStateCount) return nullptr;
+		const int32 Slot = Archetype * Table.GlobalStateCount + State;
+		if (!Table.StateClipRanges.IsValidIndex(Slot)) return nullptr;
+		const auto& Range = Table.StateClipRanges[Slot];
+		return Range.Count > 0 ? &Range : nullptr;
+	}
+
+	/** Borrowed SoA columns for the lifetime of the initialized pool. */
+	struct FPlaybackBuffers
+	{
+		// A count or generation can precede the row's first state in a later batch.
+		// Ordinary spawns have a known state and reset the cursor to -1 instead.
+		static constexpr float AwaitingState = -3.f;
+		static constexpr float HoldingPose = -2.f;
+
+		FFluxPrimeWrapperInt32* Clips = nullptr;
+		FFluxPrimeWrapperUint32* Serials = nullptr;
+		FFluxPrimeWrapperUint32* Cycles = nullptr;
+		FFluxPrimePendingAnimationSample* Pending = nullptr;
+		FFluxPrimeWrapperInt8* AnimStates = nullptr;
+		FFluxPrimeWrapperFloat* Starts = nullptr;
+		FFluxPrimeWrapperFloat* Cursors = nullptr;
+		FFluxPrimeWrapperInt32* Requests = nullptr;
+
+		void Invalidate(int32 Row) const
+		{
+			Clips[Row].ValueInt32 = INDEX_NONE;
+			Serials[Row].ValueUint32 = 0;
+			Cycles[Row].ValueUint32 = 0;
+			Pending[Row] = {};
+			AnimStates[Row].ValueInt8 = INDEX_NONE;
+			Starts[Row].ValueFloat = 0.f;
+			Cursors[Row].ValueFloat = AwaitingState;
+			Requests[Row].ValueInt32 = INDEX_NONE;
+		}
+	};
+
+	bool HasPlaybackBindings() const { return DataTagConfig.PlaybackRows.Num() == 1 && DataTagConfig.PlaybackRows[0].IsValid(); }
+	bool UsesReplicatedPlayback() const { return bReplicatedPlayback; }
+	TConstArrayView<int16> GetNotifyRequestIDs() const { return EntityDataRequestAnimationNotifyID; }
+
+	bool BindReplicatedPlayback(const FFluxPrimeArchetypeDataStore& Store, int32 Archetype,
+		int16 StateID, bool bAuthority, FPlaybackBuffers& Out) const
+	{
+		if (!IsAllDataValid || !bReplicatedPlayback || bAuthority != bHasAuthority
+			|| !PlaybackRowIDs.IsValidIndex(Archetype) || StateID != EntityDataStateID[Archetype]) return false;
+		Out = GetPlaybackBuffers(Store, Archetype);
+		return true;
+	}
+
+	float ClipDuration(const FFluxPrimeRuntimeAnimationClip& Clip) const
+	{
+		return ClipLength(Clip) / SourceFrameRate;
+	}
+
+	float ClipPhase(const FFluxPrimeRuntimeAnimationClip& Clip, float Start, float Now) const
+	{
+		const double Frames = ElapsedFrames(Start, Now);
+		const int32 Length = ClipLength(Clip);
+		const float Phase = float((Frames - FMath::FloorToDouble(Frames / Length) * Length) / SourceFrameRate);
+		// A float rounded to the exclusive end represents the next loop.
+		return Phase == ClipDuration(Clip) ? 0.f : Phase;
 	}
 
 	/** Ticks where more than one notify triggered for a single entity (Option A diagnostics). */
@@ -451,6 +527,7 @@ public:
 		GetNotifyID = context.getNotifyID;
 		bHasAuthority = context.hasAuthority;
 		bNetworked = context.networked;
+		bReplicatedPlayback = bNetworked && context.replicatedPlayback && HasPlaybackBindings();
 		SessionSeed = context.sessionSeed;
 		LastGameTime = -1.f;
 		
@@ -502,6 +579,12 @@ public:
 			TryInitializedData(dataStore, DataTagConfig.EntityDataCellIdConfig, EntityDataCellIdID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataTargetLocationConfig, EntityDataTargetLocationID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataRequestAnimationNotifyConfig, EntityDataRequestAnimationNotifyID[indexDataId]);
+			if (bReplicatedPlayback && IsAllDataValid && !ValidatePlaybackColumns(dataStore, indexDataId))
+			{
+				UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d requires distinct, pool-sized playback columns of the correct types."), indexDataId);
+				IsAllDataValid = false;
+				return;
+			}
 			indexDataId++;
 		}
 	}
@@ -525,42 +608,41 @@ public:
 		{
 			FFluxPrimeWrapperInt16* entityDataId = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataIdID[indexDataID]));
 			FFluxPrimeWrapperInt8* entityDataState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataStateID[indexDataID]));
-			FFluxPrimeWrapperInt8* entityDataAnimState = reinterpret_cast<FFluxPrimeWrapperInt8*>(dataStore.GetRawBufferData(EntityDataAnimStateID[indexDataID]));
-			FFluxPrimeWrapperFloat* entityDataStartTimeAnim = reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataStartTimeAnimID[indexDataID]));
-			FFluxPrimeWrapperFloat* entityDataPreviousFrameAnim = reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataPreviousFrameAnimID[indexDataID]));
 			FFluxPrimeWrapperInt32* entityDataCellId = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataCellIdID[indexDataID]));
 			FVector* entityDataTargetLocation = reinterpret_cast<FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]));
-			FFluxPrimeWrapperInt32* entityDataRequestAnimationNotify = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(EntityDataRequestAnimationNotifyID[indexDataID]));
+			const FPlaybackBuffers Playback = GetPlaybackBuffers(dataStore, indexDataID);
 			
 			check(entityDataId);
 			check(entityDataState);
-			check(entityDataAnimState);
-			check(entityDataStartTimeAnim);
-			check(entityDataPreviousFrameAnim);
+			check(Playback.AnimStates);
+			check(Playback.Starts);
+			check(Playback.Cursors);
 			check(entityDataCellId);
 			check(entityDataTargetLocation);
-			check(entityDataRequestAnimationNotify);
-
-			FPlaybackBuffers Playback;
-			if (!PlaybackRowIDs.IsEmpty())
-			{
-				const auto& IDs = PlaybackRowIDs[indexDataID];
-				Playback.Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(dataStore.GetRawBufferData(IDs.ActiveClipIndex));
-				Playback.Serials = reinterpret_cast<FFluxPrimeWrapperUint32*>(dataStore.GetRawBufferData(IDs.RestartSerial));
-				Playback.Cycles = reinterpret_cast<FFluxPrimeWrapperUint32*>(dataStore.GetRawBufferData(IDs.Cycle));
-			}
+			check(Playback.Requests);
 
 			for (int16 i = 0; i < dataStore.GetActiveEntityCount(); ++i)
 			{
 				const int8 State = entityDataState[i].ValueInt8;
-				int8& AnimState = entityDataAnimState[i].ValueInt8;
-				float& Start = entityDataStartTimeAnim[i].ValueFloat;
-				float& Cursor = entityDataPreviousFrameAnim[i].ValueFloat;
-				int32& Request = entityDataRequestAnimationNotify[i].ValueInt32;
+				int8& AnimState = Playback.AnimStates[i].ValueInt8;
+				float& Start = Playback.Starts[i].ValueFloat;
+				float& Cursor = Playback.Cursors[i].ValueFloat;
+				int32& Request = Playback.Requests[i].ValueInt32;
 				Request = INDEX_NONE;
 
 				const auto* Target = FindRange(indexDataID, State);
 				const int16 EntityID = entityDataId[i].ValueInt16;
+				if (bReplicatedPlayback && !bHasAuthority)
+				{
+					if (!Target || Target->AuthorityPolicy != EFluxPrimeAnimationAuthorityPolicy::Cosmetic
+						|| Cursor <= FPlaybackBuffers::HoldingPose)
+					{
+						UpdateReplicatedAnimation(i, indexDataID, State, Target, Playback, Now);
+						if (Playback.Pending[i].ClipIndex != INDEX_NONE) Playback.Pending[i] = {};
+						continue;
+					}
+					if (Playback.Pending[i].ClipIndex != INDEX_NONE) Playback.Pending[i] = {};
+				}
 				const int32 ClipIndex = Target && FMath::IsFinite(Now) ? UpdateAnimation(i, indexDataID, EntityID,
 					State, *Target, Playback, AnimState, Start, Cursor, Now) : INDEX_NONE;
 				if (ClipIndex == INDEX_NONE || !FMath::IsFinite(Start) || Start > Now || !FMath::IsFinite(Cursor))
@@ -578,8 +660,11 @@ public:
 				}
 				if (Now == LastGameTime) continue; // Freeze unpaid loops during a pause too.
 
+				// Authoritative gameplay must advance and dispatch even with no viewer in this cell.
+				const bool bGameplay = Target->AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Gameplay;
 				const bool bEmit = (bHasAuthority || Target->AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Cosmetic)
-					&& (Target->bForceNotify || entityDataCellId[i].ValueInt32 == SpatialGridSystem.GetSpatialGridSystemsCellID(entityDataTargetLocation[i]));
+					&& (Target->bForceNotify || (bReplicatedPlayback && bGameplay)
+						|| entityDataCellId[i].ValueInt32 == SpatialGridSystem.GetSpatialGridSystemsCellID(entityDataTargetLocation[i]));
 				FNotifyHits Hits;
 				if (Target->bRerollOnLoop && Target->Count > 1)
 				{
@@ -646,21 +731,41 @@ private:
 		TSet<int32> Gameplay, Cosmetic, Conflicts;
 	};
 
-	struct FPlaybackBuffers
+	bool ValidatePlaybackColumns(const FFluxPrimeArchetypeDataStore& Store, int32 Index) const
 	{
-		FFluxPrimeWrapperInt32* Clips = nullptr;
-		FFluxPrimeWrapperUint32* Serials = nullptr;
-		FFluxPrimeWrapperUint32* Cycles = nullptr;
-	};
+		const auto Valid = [&](const FFluxPrimeDataConfig& Config, UScriptStruct* Type, int16 ID)
+		{
+			return Config.ExpectedStructType == Type && Store.GetDataID(Config.EntityDataTag) == ID
+				&& Store.GetElementCount(ID) == Store.GetTotalEntityCount();
+		};
+		return SpatialGridSystem.IsDataValid()
+			&& EntityDataStateID[Index] != EntityDataAnimStateID[Index]
+			&& EntityDataStartTimeAnimID[Index] != EntityDataPreviousFrameAnimID[Index]
+			&& EntityDataCellIdID[Index] != EntityDataRequestAnimationNotifyID[Index]
+			&& Valid(DataTagConfig.EntityDataIdConfig, FFluxPrimeWrapperInt16::StaticStruct(), EntityDataIdID[Index])
+			&& Valid(DataTagConfig.EntityDataStateConfig, FFluxPrimeWrapperInt8::StaticStruct(), EntityDataStateID[Index])
+			&& Valid(DataTagConfig.EntityDataAnimStateConfig, FFluxPrimeWrapperInt8::StaticStruct(), EntityDataAnimStateID[Index])
+			&& Valid(DataTagConfig.EntityDataStartTimeAnimConfig, FFluxPrimeWrapperFloat::StaticStruct(), EntityDataStartTimeAnimID[Index])
+			&& Valid(DataTagConfig.EntityDataPreviousFrameAnimConfig, FFluxPrimeWrapperFloat::StaticStruct(), EntityDataPreviousFrameAnimID[Index])
+			&& Valid(DataTagConfig.EntityDataCellIdConfig, FFluxPrimeWrapperInt32::StaticStruct(), EntityDataCellIdID[Index])
+			&& Valid(DataTagConfig.EntityDataTargetLocationConfig, TBaseStructure<FVector>::Get(), EntityDataTargetLocationID[Index])
+			&& Valid(DataTagConfig.EntityDataRequestAnimationNotifyConfig, FFluxPrimeWrapperInt32::StaticStruct(), EntityDataRequestAnimationNotifyID[Index]);
+	}
 
-	const FFluxPrimeRuntimeStateClipRange* FindRange(int32 Archetype, int32 State) const
+	FPlaybackBuffers GetPlaybackBuffers(const FFluxPrimeArchetypeDataStore& Store, int32 Archetype) const
 	{
-		const auto& Table = Compiled.Table;
-		if (State < 0 || State >= Table.GlobalStateCount) return nullptr;
-		const int32 Slot = Archetype * Table.GlobalStateCount + State;
-		if (!Table.StateClipRanges.IsValidIndex(Slot)) return nullptr;
-		const auto& Range = Table.StateClipRanges[Slot];
-		return Range.Count > 0 ? &Range : nullptr;
+		FPlaybackBuffers Result;
+		Result.AnimStates = reinterpret_cast<FFluxPrimeWrapperInt8*>(Store.GetRawBufferData(EntityDataAnimStateID[Archetype]));
+		Result.Starts = reinterpret_cast<FFluxPrimeWrapperFloat*>(Store.GetRawBufferData(EntityDataStartTimeAnimID[Archetype]));
+		Result.Cursors = reinterpret_cast<FFluxPrimeWrapperFloat*>(Store.GetRawBufferData(EntityDataPreviousFrameAnimID[Archetype]));
+		Result.Requests = reinterpret_cast<FFluxPrimeWrapperInt32*>(Store.GetRawBufferData(EntityDataRequestAnimationNotifyID[Archetype]));
+		if (PlaybackRowIDs.IsEmpty()) return Result;
+		const auto& IDs = PlaybackRowIDs[Archetype];
+		Result.Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(Store.GetRawBufferData(IDs.ActiveClipIndex));
+		Result.Serials = reinterpret_cast<FFluxPrimeWrapperUint32*>(Store.GetRawBufferData(IDs.RestartSerial));
+		Result.Cycles = reinterpret_cast<FFluxPrimeWrapperUint32*>(Store.GetRawBufferData(IDs.Cycle));
+		Result.Pending = reinterpret_cast<FFluxPrimePendingAnimationSample*>(Store.GetRawBufferData(IDs.PendingSample));
+		return Result;
 	}
 
 	struct FNotifyHits
@@ -781,6 +886,66 @@ private:
 		Cursor = !bEmit && bInDebt ? Clip->StartFrame + float(Remaining) : FMath::Max(Cursor, Current);
 	}
 	
+	/** Clients never select or scan gameplay clips. Corrections only move the presentation clock. */
+	void UpdateReplicatedAnimation(int16 Row, int32 Archetype, int8 State,
+		const FFluxPrimeRuntimeStateClipRange* Target, const FPlaybackBuffers& Playback, float Now)
+	{
+		const auto& Sample = Playback.Pending[Row];
+		int8& AnimState = Playback.AnimStates[Row].ValueInt8;
+		float& Start = Playback.Starts[Row].ValueFloat;
+		float& Cursor = Playback.Cursors[Row].ValueFloat;
+		int32& Active = Playback.Clips[Row].ValueInt32;
+		uint32& Serial = Playback.Serials[Row].ValueUint32;
+		uint32& Cycle = Playback.Cycles[Row].ValueUint32;
+		const auto* Previous = AnimState == State ? Target : FindRange(Archetype, AnimState);
+		const bool bHasSource = Previous && Active >= Previous->Start && Active < Previous->Start + Previous->Count
+			&& Cursor >= 0.f && FMath::IsFinite(Start) && Start <= Now;
+		const bool bHasSample = Target && Target->AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Gameplay
+			&& Sample.ClipIndex >= Target->Start && Sample.ClipIndex < Target->Start + Target->Count
+			&& FMath::IsFinite(Sample.LocalStartSeconds) && Sample.LocalStartSeconds <= Now;
+		const bool bContinuing = bHasSource && AnimState == State;
+		if (!FMath::IsFinite(Now) || (!bHasSample && !bContinuing))
+		{
+			// Write a stationary frame once, including after a pool reset. No clip is selected.
+			if (Cursor != FPlaybackBuffers::HoldingPose || Active != INDEX_NONE)
+			{
+				SwitchAnimation(Row, Archetype, 0, 0, 0, 0, 0.f, 0.f);
+				Playback.Invalidate(Row);
+				Cursor = FPlaybackBuffers::HoldingPose;
+			}
+			return;
+		}
+
+		const auto& Clips = Compiled.Table.FlatClips;
+		if (bHasSample)
+		{
+			const auto& Clip = Clips[Sample.ClipIndex];
+			if (!bContinuing || Active != Sample.ClipIndex || Serial != Sample.RestartSerial)
+			{
+				const auto& Source = bHasSource ? Clips[Active] : Clip;
+				SwitchAnimation(Row, Archetype, Clip.StartFrame, Clip.EndFrame, Source.StartFrame, Source.EndFrame,
+					bHasSource ? Start : Sample.LocalStartSeconds, Sample.LocalStartSeconds);
+				Active = Sample.ClipIndex;
+				Serial = Sample.RestartSerial;
+				Start = Sample.LocalStartSeconds;
+				AnimState = State;
+			}
+			else
+			{
+				// Compare across the wrap and keep the previous blend source intact on a clock correction.
+				const float Drift = FMath::Abs(ClipPhase(Clip, Start, Now) - ClipPhase(Clip, Sample.LocalStartSeconds, Now));
+				if (FMath::Min(Drift, ClipDuration(Clip) - Drift) > 0.5f / SourceFrameRate)
+				{
+					Start = Sample.LocalStartSeconds;
+					(*ComponentsISMC)[Archetype]->SetCustomDataValue(Row, 3, Start, false);
+				}
+			}
+		}
+
+		FNotifyHits Ignored;
+		AdvanceFixedClip(Clips[Active], Start, Cursor, Now, &Cycle, false, Ignored);
+	}
+
 	int32 UpdateAnimation(int16 Row, int32 Archetype, int16 EntityID, int8 State,
 		const FFluxPrimeRuntimeStateClipRange& Target, const FPlaybackBuffers& Playback,
 		int8& AnimState, float& Start, float& Cursor, float Now)
@@ -796,6 +961,8 @@ private:
 		// Resetting just the cursor requests a restart while retaining the bound clip for blending.
 		if (AnimState == State && bHasSource && Cursor >= 0.f) return OldIndex;
 
+		// The system counter survives pool resets. Reusing a row with the same state and
+		// ordinal still publishes a new serial, while ordinary loops keep the stored value.
 		const uint32 Serial = ++SelectionSerial;
 		const int32 Selected = Target.Count == 1 ? Target.Start
 			: FluxPrimeAnimationNotifyCompile::SelectClip(Compiled, SessionSeed, Archetype, uint32(EntityID), State, Serial);
@@ -876,6 +1043,7 @@ private:
 	FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Compiled;
 	bool bHasAuthority = true;
 	bool bNetworked = false;
+	bool bReplicatedPlayback = false;
 	uint32 SessionSeed = 0;
 	uint32 SelectionSerial = 0;
 	float LastGameTime = -1.f;

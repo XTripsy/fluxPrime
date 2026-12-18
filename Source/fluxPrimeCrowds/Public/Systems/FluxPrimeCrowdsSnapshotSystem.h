@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "Generics/Systems/FluxPrimeSpatialGridSystem.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "Framework/Systems/FluxPrimeSnapshotSystem.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
@@ -232,7 +233,97 @@ private:
 	{
 		if (!dataStores.IsValidIndex(row.CrowdType)) return false;
 		const int32 limit = GetBufferRowLimit(dataStores[row.CrowdType], row.CrowdType);
-		return row.CrowdIndex >= 0 && row.CrowdIndex < limit;
+		return row.CrowdIndex >= 0 && row.CrowdIndex < limit
+			&& row.CrowdIndex < dataStores[row.CrowdType].GetActiveEntityCount();
+	}
+
+	// The module owns both fragments and their fixed-size pools through the next initialization.
+	const FFluxPrimeAnimationSystem* Animation = nullptr;
+	TArray<FFluxPrimeAnimationSystem::FPlaybackBuffers> PlaybackViews;
+	bool bAuthority = false;
+
+public:
+	bool BindPlayback(const FFluxPrimeAnimationSystem& System, const TArray<FFluxPrimeArchetypeDataStore>& Stores)
+	{
+		Animation = nullptr;
+		PlaybackViews.Reset();
+		if (!IsAllDataValid || Stores.Num() != EntityDataStateID.Num()
+			|| DataTagConfig.EntityDataConditionAliveConfig.ExpectedStructType != FFluxPrimeWrapperBool::StaticStruct()) return false;
+		PlaybackViews.SetNum(Stores.Num());
+		for (int32 Index = 0; Index < Stores.Num(); ++Index)
+		{
+			const auto& Store = Stores[Index];
+			if (GetBufferRowLimit(Store, Index) != Store.GetTotalEntityCount()
+				|| !System.BindReplicatedPlayback(Store, Index, EntityDataStateID[Index], bAuthority, PlaybackViews[Index]))
+			{
+				PlaybackViews.Reset();
+				return false;
+			}
+		}
+		Animation = &System;
+		return true;
+	}
+
+private:
+	void CapturePlayback(FFluxPrimeCrowdsSnapshotData& Row) const
+	{
+		if (!Animation || !bAuthority || !Row.CrowdConditionAlive) return;
+		const auto* Range = Animation->FindRange(Row.CrowdType, Row.CrowdState);
+		if (!Range || Range->AuthorityPolicy != EFluxPrimeAnimationAuthorityPolicy::Gameplay) return;
+
+		const auto& View = PlaybackViews[Row.CrowdType];
+		const int32 Index = Row.CrowdIndex;
+		const int32 ClipIndex = View.Clips[Index].ValueInt32;
+		const float Start = View.Starts[Index].ValueFloat;
+		const float Now = GetSnapshotSampleTime();
+		if (View.AnimStates[Index].ValueInt8 != Row.CrowdState || ClipIndex < Range->Start
+			|| ClipIndex >= Range->Start + Range->Count || ClipIndex - Range->Start > MAX_uint8
+			|| !FMath::IsFinite(View.Cursors[Index].ValueFloat) || View.Cursors[Index].ValueFloat < 0.f
+			|| !FMath::IsFinite(Start) || !FMath::IsFinite(Now) || Start > Now) return;
+
+		const auto& Clip = Animation->GetRuntimeNotifyTable().FlatClips[ClipIndex];
+		const float Phase = Animation->ClipPhase(Clip, Start, Now);
+		if (!FMath::IsFinite(Phase) || Phase < 0.f || Phase >= Animation->ClipDuration(Clip)) return;
+		Row.VariantOrdinal = static_cast<uint8>(ClipIndex - Range->Start);
+		Row.PhaseSeconds = Phase;
+		Row.RestartSerial = View.Serials[Index].ValueUint32;
+		Row.bHasPlayback = true;
+	}
+
+	void StagePlayback(const FFluxPrimeCrowdsSnapshotData& Row, int8 OldState, bool bWasAlive, float Arrival) const
+	{
+		const auto& View = PlaybackViews[Row.CrowdType];
+		const int32 Index = Row.CrowdIndex;
+		if (bWasAlive != Row.CrowdConditionAlive || (!Row.CrowdConditionAlive && View.Clips[Index].ValueInt32 != INDEX_NONE))
+		{
+			View.Invalidate(Index);
+		}
+		if (!Row.CrowdConditionAlive) return;
+
+		// Several batches can arrive before the next animation tick. A previous state's
+		// correction must not survive a round trip through a different state.
+		auto& Pending = View.Pending[Index];
+		if (OldState != Row.CrowdState) Pending = {};
+		const auto* Range = Animation->FindRange(Row.CrowdType, Row.CrowdState);
+		if (!Range) return;
+		if (Range->AuthorityPolicy == EFluxPrimeAnimationAuthorityPolicy::Cosmetic)
+		{
+			if (View.Cursors[Index].ValueFloat <= FFluxPrimeAnimationSystem::FPlaybackBuffers::HoldingPose)
+			{
+				View.Cursors[Index].ValueFloat = -1.f;
+			}
+			return;
+		}
+		if (!Row.bHasPlayback || Range->AuthorityPolicy != EFluxPrimeAnimationAuthorityPolicy::Gameplay
+			|| Row.VariantOrdinal >= Range->Count || !FMath::IsFinite(Row.PhaseSeconds) || Row.PhaseSeconds < 0.f) return;
+
+		const int32 ClipIndex = Range->Start + Row.VariantOrdinal;
+		const auto& Clip = Animation->GetRuntimeNotifyTable().FlatClips[ClipIndex];
+		const float LocalStart = Arrival - Row.PhaseSeconds;
+		if (Row.PhaseSeconds >= Animation->ClipDuration(Clip) || !FMath::IsFinite(LocalStart)) return;
+		Pending.ClipIndex = ClipIndex;
+		Pending.RestartSerial = Row.RestartSerial;
+		Pending.LocalStartSeconds = LocalStart;
 	}
 
 protected:
@@ -242,7 +333,11 @@ protected:
 	{
 		// Exact active prefix. The old "+1 sentinel row" existed only to cover a spawn whose count
 		// had not arrived yet; counts now travel in the same payload as the rows.
-		return FMath::Min(dataStore.GetActiveEntityCount(), GetBufferRowLimit(dataStore, archetype));
+		int32 Limit = FMath::Min(dataStore.GetActiveEntityCount(), GetBufferRowLimit(dataStore, archetype));
+		Limit = FMath::Min(Limit, dataStore.GetElementCount(BufferID(EntityDataCellIdID, archetype)));
+		Limit = FMath::Min(Limit, dataStore.GetElementCount(BufferID(EntityDataTargetLocationID, archetype)));
+		Limit = FMath::Min(Limit, dataStore.GetElementCount(BufferID(EntityDataLocationID, archetype)));
+		return FMath::Min(Limit, dataStore.GetElementCount(BufferID(EntityDataRotationID, archetype)));
 	}
 
 	virtual int32 GetApplyRowLimit(const FFluxPrimeArchetypeDataStore& dataStore, int32 archetype) const override
@@ -253,6 +348,9 @@ protected:
 	virtual void OnSnapshotInitialized(const FFluxPrimeSnapshotInitContext& Context) override
 	{
 		IsAllDataValid = true;
+		bAuthority = Context.HasAuthority;
+		Animation = nullptr;
+		PlaybackViews.Reset();
 		const int32 archetypeCount = Context.DataStores ? Context.DataStores->Num() : 0;
 
 		EntityDataIdID.Init(INDEX_NONE, archetypeCount);
@@ -363,9 +461,11 @@ protected:
 		if (!DstRow) return;
 
 		// Core counts this slot even on early return. Reconstruct it in reused staging so
-		// invalid rows keep INDEX_NONE and playback stays absent until authority is wired.
+		// invalid rows keep INDEX_NONE and cannot inherit playback from an earlier batch.
 		auto* row = new (DstRow) FFluxPrimeCrowdsSnapshotData{};
-		if (!ArchetypeViews.IsValidIndex(View.Archetype)) return;
+		if (!ArchetypeViews.IsValidIndex(View.Archetype) || View.Archetype > MAX_int8 || !View.Store
+			|| View.Row < 0 || View.Row >= MAX_int16 || View.Row >= View.Store->GetActiveEntityCount()
+			|| View.Row >= View.Store->GetTotalEntityCount()) return;
 
 		const FArchetypeView& view = ArchetypeViews[View.Archetype];
 		if (!view.State || !view.Alive || !view.Location) return;
@@ -376,6 +476,7 @@ protected:
 		row->CrowdConditionAlive = view.Alive[View.Row].ValueBool;
 		row->CrowdNewWaypointLocation = view.Location[View.Row];
 		row->CrowdYaw = view.Rotation ? view.Rotation[View.Row].Yaw : 0.0f;
+		CapturePlayback(*row);
 	}
 
 	virtual void FlushBatch(TConstArrayView<uint8> Rows, int32 RowCount,
@@ -445,6 +546,7 @@ protected:
 
 			for (int32 i = 0; i < activeCount; ++i)
 			{
+				if (Animation && !bAuthority) PlaybackViews[archetype].Invalidate(i);
 				if (prevLocations && waypoints) prevLocations[i] = waypoints[i];
 				if (prevRotations && targetRotations) prevRotations[i] = targetRotations[i];
 				if (targetRotations && rotations) targetRotations[i] = rotations[i];
@@ -484,14 +586,23 @@ protected:
 			}
 		}
 
-		// Counts and rows travel together, so applying the count first cannot expose a row the
-		// client has not received yet.
+		// Counts repeat in every batch. Only invalidate rows crossing the active boundary.
 		for (int32 index = 0; index < counts.Num(); ++index)
 		{
+			if (Animation && !bAuthority)
+			{
+				const int32 OldCount = FMath::Clamp(DataStores[index].GetActiveEntityCount(), 0, GetApplyRowLimit(DataStores[index], index));
+				const int32 End = FMath::Max(OldCount, counts[index]);
+				for (int32 Row = FMath::Min(OldCount, counts[index]); Row < End; ++Row)
+				{
+					PlaybackViews[index].Invalidate(Row);
+				}
+			}
 			DataStores[index].SetActiveEntityCount(counts[index]);
 		}
 
 		int32 rejectedEntries = 0;
+		const float Arrival = static_cast<float>(GetSampleArrivalTime());
 
 		for (const FFluxPrimeCrowdsSnapshotData& row : data->SnapshotDatas)
 		{
@@ -539,6 +650,10 @@ protected:
 				prevRotation[row.CrowdIndex] = targetRotation[row.CrowdIndex];
 			}
 
+			if (Animation && !bAuthority)
+			{
+				StagePlayback(row, state[row.CrowdIndex].ValueInt8, alive[row.CrowdIndex].ValueBool, Arrival);
+			}
 			currentWaypoint[row.CrowdIndex] = row.CrowdNewWaypointLocation;
 			state[row.CrowdIndex].ValueInt8 = row.CrowdState;
 			alive[row.CrowdIndex].ValueBool = row.CrowdConditionAlive;
@@ -547,7 +662,7 @@ protected:
 			{
 				sampleTime[row.CrowdIndex].ValueFloat = data->Envelope.SampleTime;
 				targetRotation[row.CrowdIndex] = FRotator(0.0f, row.CrowdYaw, 0.0f);
-				arrivalTime[row.CrowdIndex].ValueFloat = static_cast<float>(GetSampleArrivalTime());
+				arrivalTime[row.CrowdIndex].ValueFloat = Arrival;
 			}
 		}
 
