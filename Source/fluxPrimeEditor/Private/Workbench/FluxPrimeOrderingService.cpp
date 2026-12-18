@@ -146,35 +146,26 @@ FFluxPrimeOrderPreview FFluxPrimeOrderingService::PreviewSystemOrder(const FFlux
 	Indices.Reserve(Systems.Num());
 	for (int32 Index = 0; Index < Systems.Num(); ++Index) Indices.Add(Index);
 
-	// Stable sort by constraint class: prerequisites, snapshots, neutral, interpolation, render.
-	auto Key = [&Systems](int32 Index)
-	{
-		const FInstancedStruct& Fragment = Systems[Index];
-		const FFluxPrimeBaseSystem* Base = Fragment.GetPtr<FFluxPrimeBaseSystem>();
-		if (!Base) return 5;
-		switch (Base->GetOrderClass())
-		{
-		case EFluxPrimeOrderClass::Prerequisite: return 0;
-		case EFluxPrimeOrderClass::Snapshot: return 1;
-		case EFluxPrimeOrderClass::Interpolation: return 3;
-		case EFluxPrimeOrderClass::Render: return 4;
-		default: return 2;
-		}
-	};
-	Algo::StableSortBy(Indices, [&Key](const int32 Index) { return Key(Index); });
-
-	Preview.Order = Indices;
+	TArray<int32> SortKeys;
+	SortKeys.Reserve(Systems.Num());
 	for (const int32 Index : Indices)
 	{
-		const UScriptStruct* Struct = Systems[Index].GetScriptStruct();
-		Preview.Labels.Add(Struct ? Struct->GetName() : TEXT("null"));
-		if (Key(Index) == 5)
+		const FFluxPrimeBaseSystem* Base = Systems[Index].GetPtr<FFluxPrimeBaseSystem>();
+		if (!Base)
 		{
 			Preview.Error = FString::Printf(
 				TEXT("SystemFragments[%d] is not a FluxPrime system fragment; remove or replace it before sorting."),
 				Index);
 			return Preview;
 		}
+		SortKeys.Add(FluxPrimeCapabilities::GetOrderClassSortKey(Base->GetOrderClass()));
+	}
+
+	Algo::StableSortBy(Indices, [&SortKeys](int32 Index) { return SortKeys[Index]; });
+	Preview.Order = MoveTemp(Indices);
+	for (const int32 Index : Preview.Order)
+	{
+		Preview.Labels.Add(Systems[Index].GetScriptStruct()->GetName());
 	}
 
 	// Reuse the validation service on a transient candidate so Workbench and Data Validation agree.

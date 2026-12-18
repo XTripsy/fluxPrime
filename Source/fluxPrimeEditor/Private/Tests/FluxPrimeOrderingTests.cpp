@@ -61,6 +61,12 @@ namespace
 	}
 }
 
+#include "Framework/Systems/FluxPrimeSnapshotSystem.h"
+#include "Framework/Systems/StateMachine/FluxPrimeBaseStateMachineSystem.h"
+#include "Generics/Systems/Ability/FluxPrimeBaseAbilitySystem.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
+#include "Generics/Systems/Animation/FluxPrimeBaseAnimationNotifySystem.h"
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeOrderPreviewReadOnlyTest, "FluxPrime.Editor.Ordering.PreviewLeavesPackagesUnchanged",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -85,15 +91,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeOrderSortTest, "FluxPrime.Editor.Orde
 bool FFluxPrimeOrderSortTest::RunTest(const FString& Parameters)
 {
 	FOrderingFixture Fixture;
-	Fixture.AddSystem<FFluxPrimeRenderSystem>(true, true);          // 0
-	Fixture.AddSystem<FFluxPrimeMovementSystem>(true, true);        // 1
-	Fixture.AddSystem<FFluxPrimeVisualInterpolationSystem>(true, true); // 2
+	Fixture.AddSystem<FFluxPrimeRenderSystem>(true, true);               // 0
+	Fixture.AddSystem<FFluxPrimeVisualInterpolationSystem>(false, true); // 1
+	Fixture.AddSystem<FFluxPrimeSnapshotSystem>(true, true);             // 2
+	Fixture.AddSystem<FFluxPrimeBaseAbilitySystem>(true, false);         // 3
+	Fixture.AddSystem<FFluxPrimeBaseAnimationNotifySystem>(true, true);  // 4
+	Fixture.AddSystem<FFluxPrimeMovementSystem>(true, true);             // 5
+	Fixture.AddSystem<FFluxPrimeAnimationSystem>(true, true);            // 6
+	Fixture.AddSystem<FFluxPrimeMovementSystem>(true, true);             // 7
+	Fixture.AddSystem<FFluxPrimeBaseStateMachineSystem>(true, true);     // 8
 
 	const FFluxPrimeOrderPreview Preview = FFluxPrimeOrderingService::PreviewSystemOrder(Fixture.Context);
-	TestTrue(TEXT("Preview succeeds"), Preview.bSucceeded);
-	TestEqual(TEXT("Prerequisite runs first"), Preview.Order[0], 1);
-	TestEqual(TEXT("Interpolation runs next"), Preview.Order[1], 2);
-	TestEqual(TEXT("Render runs last"), Preview.Order[2], 0);
+	TestTrue(TEXT("Rank 5 prerequisites are valid"), Preview.bSucceeded);
+	TestTrue(TEXT("Shared order preserves both prerequisites and places animation before snapshot on both roles"),
+		Preview.Order == TArray<int32>{8, 5, 7, 6, 4, 3, 2, 1, 0});
+	TestTrue(TEXT("Preview leaves snapshot in its original slot"),
+		Fixture.Base.Systems->SystemFragments[2].GetPtr<FFluxPrimeSnapshotSystem>() != nullptr);
+	TestFalse(TEXT("Preview leaves the package clean"), Fixture.Base.Package->IsDirty());
 	TestFalse(TEXT("Preview reports no server errors"), Preview.Server.HasErrors());
 	TestFalse(TEXT("Preview reports no client errors"), Preview.Client.HasErrors());
 	return true;
@@ -111,7 +125,12 @@ bool FFluxPrimeOrderUnrecognizedTest::RunTest(const FString& Parameters)
 
 	const FFluxPrimeOrderPreview Preview = FFluxPrimeOrderingService::PreviewSystemOrder(Fixture.Context);
 	TestFalse(TEXT("Unrecognized fragment blocks the preview"), Preview.bSucceeded);
-	TestFalse(TEXT("Rejection explains the fragment"), Preview.Error.IsEmpty());
+	TestTrue(TEXT("Rejection identifies the source slot"), Preview.Error.Contains(TEXT("SystemFragments[2]")));
+	Fixture.Base.Systems->SystemFragments[2].Reset();
+	const FFluxPrimeOrderPreview Empty = FFluxPrimeOrderingService::PreviewSystemOrder(Fixture.Context);
+	TestFalse(TEXT("An empty fragment also blocks preview"), Empty.bSucceeded);
+	TestTrue(TEXT("Invalid input produces no partial order"), Empty.Order.IsEmpty());
+	TestFalse(TEXT("Rejected previews leave the package clean"), Fixture.Base.Package->IsDirty());
 	return true;
 }
 
@@ -168,19 +187,28 @@ bool FFluxPrimeOrderApplyTest::RunTest(const FString& Parameters)
 	FOrderingFixture Fixture;
 	Fixture.AddSystem<FFluxPrimeRenderSystem>(true, true);
 	Fixture.AddSystem<FFluxPrimeMovementSystem>(true, true);
-	Fixture.AddSystem<FFluxPrimeVisualInterpolationSystem>(true, true);
+	Fixture.AddSystem<FFluxPrimeSnapshotSystem>(true, true);
+	Fixture.AddSystem<FFluxPrimeAnimationSystem>(true, true);
 
 	const FFluxPrimeOrderPreview Preview = FFluxPrimeOrderingService::PreviewSystemOrder(Fixture.Context);
 	FString Error;
-	TestTrue(TEXT("Apply succeeds"), FFluxPrimeOrderingService::ApplySystemOrder(Fixture.Context, Preview, Error));
+	if (!TestTrue(TEXT("Apply succeeds"), FFluxPrimeOrderingService::ApplySystemOrder(Fixture.Context, Preview, Error)))
+	{
+		return false;
+	}
 	TestTrue(TEXT("Movement now runs first"),
 		Fixture.Base.Systems->SystemFragments[0].GetPtr<FFluxPrimeMovementSystem>() != nullptr);
+	TestTrue(TEXT("Animation runs before snapshot"),
+		Fixture.Base.Systems->SystemFragments[1].GetPtr<FFluxPrimeAnimationSystem>() != nullptr &&
+		Fixture.Base.Systems->SystemFragments[2].GetPtr<FFluxPrimeSnapshotSystem>() != nullptr);
 	TestTrue(TEXT("Render now runs last"),
-		Fixture.Base.Systems->SystemFragments[2].GetPtr<FFluxPrimeRenderSystem>() != nullptr);
+		Fixture.Base.Systems->SystemFragments[3].GetPtr<FFluxPrimeRenderSystem>() != nullptr);
 
 	TestTrue(TEXT("Apply is undoable"), GEditor && GEditor->UndoTransaction());
 	TestTrue(TEXT("Undo restores render first"),
 		Fixture.Base.Systems->SystemFragments[0].GetPtr<FFluxPrimeRenderSystem>() != nullptr);
+	TestTrue(TEXT("Undo restores animation last"),
+		Fixture.Base.Systems->SystemFragments[3].GetPtr<FFluxPrimeAnimationSystem>() != nullptr);
 
 	FString ReapplyError;
 	TestTrue(TEXT("Undo-equivalent values accept the original preview"), FFluxPrimeOrderingService::ApplySystemOrder(Fixture.Context, Preview, ReapplyError));

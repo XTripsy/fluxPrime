@@ -44,7 +44,35 @@ namespace FluxPrimeWorkbench
 		FPropertyEditorModule& PropertyEditor = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
 		AssetDetails = PropertyEditor.CreateDetailView(DetailsArgs);
 		Details = PropertyEditor.CreateDetailView(DetailsArgs);
+		// During rollout the serialized array is inspectable, but its children must stay read-only.
+		const FProperty* Variants = FFluxPrimeAnimationDefinition::StaticStruct()->FindPropertyByName(
+			GET_MEMBER_NAME_CHECKED(FFluxPrimeAnimationDefinition, Variants));
+		DetailsArgs.bForceHiddenPropertyVisibility = Variants && !Variants->HasAnyPropertyFlags(CPF_Edit);
 		VATDetails = PropertyEditor.CreateDetailView(DetailsArgs);
+		if (DetailsArgs.bForceHiddenPropertyVisibility)
+		{
+			VATDetails->SetIsPropertyVisibleDelegate(FIsPropertyVisible::CreateLambda(
+				[Variants](const FPropertyAndParent& Row)
+				{
+					return Row.Property.HasAnyPropertyFlags(CPF_Edit) || Row.Property.GetOwnerProperty() == Variants;
+				}));
+			VATDetails->SetIsPropertyReadOnlyDelegate(FIsPropertyReadOnly::CreateLambda(
+				[Variants](const FPropertyAndParent& Row)
+				{
+					return Row.Property.GetOwnerProperty() == Variants || Row.ParentProperties.Contains(Variants);
+				}));
+		}
+
+		// A soft-linked VAT can live outside every package retained by the session.
+		FCoreUObjectDelegates::OnObjectPropertyChanged.AddSPLambda(this,
+			[this](UObject* Object, FPropertyChangedEvent& Change)
+			{
+				if (Object && !(Change.ChangeType & EPropertyChangeType::Interactive) &&
+					VATDetails->GetSelectedObjects().Contains(Object))
+				{
+					bStale = true;
+				}
+			});
 
 		for (const auto& View : { AssetDetails, Details, VATDetails })
 		{
@@ -738,7 +766,8 @@ namespace FluxPrimeWorkbench
 				}
 			}
 		}
-		VATDetails->SetObject(Animation);
+		// The deferred refresh after a nested edit or undo can select the same object again.
+		VATDetails->SetObject(Animation, /*bForceRefresh=*/true);
 
 		if (GraphPanel.IsValid())
 		{
