@@ -3,6 +3,14 @@
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 FLUXPRIME_REGISTER_DEBUG_SYSTEM(FFluxPrimeAnimationDebugSystem)
+
+FFluxPrimeAnimationDebugSystem::FFluxPrimeAnimationDebugSystem()
+{
+#if !UE_BUILD_SHIPPING
+	ActiveClipIndex.ExpectedStructType = FFluxPrimeWrapperInt32::StaticStruct();
+#endif
+}
+
 void FFluxPrimeAnimationDebugSystem::Initialized(const FFluxPrimeDebugInitContext& Context)
 {
 #if !UE_BUILD_SHIPPING
@@ -35,7 +43,19 @@ void FFluxPrimeAnimationDebugSystem::ExecuteDebug(const FFluxPrimeDebugExecuteCo
 		const FString AnimText = Anims ? FString::FromInt(Anims[Ref.Row].ValueInt8) : TEXT("n/a");
 		const FString TimeText = Times ? FString::Printf(TEXT("%.2f"), Times[Ref.Row].ValueFloat) : TEXT("n/a");
 		const FString NotifyText = Notifies ? FString::FromInt(Notifies[Ref.Row].ValueInt32) : TEXT("n/a");
-		FluxPrimeAddDebugLabel(Frame, Ref.Archetype, Ref.Row, Ref.Location, FString::Printf(TEXT("Anim #%d | state=%d | anim=%s | t=%s | notify=%s"), Ref.Row, States[Ref.Row].ValueInt8, *AnimText, *TimeText, *NotifyText), DebugColor, FontScale);
+		TCHAR ClipText[16] = TEXT("n/a");
+		FFluxPrimeDebugBufferView ClipView;
+		if (ActiveClipIndex.EntityDataTag.IsValid() && Context.View->TryBind(Ref.Archetype, ActiveClipIndex, ClipView))
+		{
+			const auto* Clips = ClipView.As<FFluxPrimeWrapperInt32>(FFluxPrimeWrapperInt32::StaticStruct());
+			if (Clips && Ref.Row < ClipView.Count && Clips[Ref.Row].ValueInt32 >= 0)
+			{
+				FCString::Snprintf(ClipText, UE_ARRAY_COUNT(ClipText), TEXT("%d"), Clips[Ref.Row].ValueInt32);
+			}
+		}
+		FluxPrimeAddDebugLabel(Frame, Ref.Archetype, Ref.Row, Ref.Location,
+			FString::Printf(TEXT("Anim #%d | state=%d | anim=%s | clip=%s | t=%s | notify=%s"),
+				Ref.Row, States[Ref.Row].ValueInt8, *AnimText, ClipText, *TimeText, *NotifyText), DebugColor, FontScale);
 		if (bDrawTargetLine && Context.View->TryBind(Ref.Archetype, TargetLocation, Target))
 		{
 			if (const auto* Targets = Target.As<FVector>(TBaseStructure<FVector>::Get()))
