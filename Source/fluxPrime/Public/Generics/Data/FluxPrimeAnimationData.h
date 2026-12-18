@@ -48,6 +48,60 @@ struct FLUXPRIME_API FFluxPrimeRuntimeNotifyRange
 	int32 Count = 0;
 };
 
+/** Only states proven cosmetic may select clips locally on clients. */
+UENUM()
+enum class EFluxPrimeAnimationAuthorityPolicy : uint8
+{
+	Unknown,
+	Cosmetic,
+	Gameplay
+};
+
+/** One baked VAT clip with inclusive frame bounds and its own flat notify slice. */
+USTRUCT()
+struct FLUXPRIME_API FFluxPrimeRuntimeAnimationClip
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 VATIndex = INDEX_NONE;
+
+	UPROPERTY()
+	uint16 StartFrame = 0;
+
+	UPROPERTY()
+	uint16 EndFrame = 0;
+
+	UPROPERTY()
+	FFluxPrimeRuntimeNotifyRange NotifyRange;
+};
+
+/** Half-open slice of FlatClips for one archetype/state slot. Zero count denotes a hole. */
+USTRUCT()
+struct FLUXPRIME_API FFluxPrimeRuntimeStateClipRange
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 Start = 0;
+
+	UPROPERTY()
+	int32 Count = 0;
+
+	UPROPERTY()
+	bool bForceNotify = false;
+
+	UPROPERTY()
+	bool bRerollOnLoop = false;
+
+	UPROPERTY()
+	EFluxPrimeAnimationAuthorityPolicy AuthorityPolicy = EFluxPrimeAnimationAuthorityPolicy::Unknown;
+
+	/** Single clips and equal weights need no alias table. */
+	UPROPERTY()
+	int32 SamplerOffset = INDEX_NONE;
+};
+
 /**
  * Compiled notify lookup: one flat table for every archetype.
  * Built by FluxPrimeAnimationNotifyCompile::Compile and never authored by hand.
@@ -67,6 +121,13 @@ struct FLUXPRIME_API FFluxPrimeRuntimeAnimationNotifyTable
 	/** Every notify for every archetype; each state slice is sorted by frame. */
 	UPROPERTY()
 	TArray<FFluxCrowdsRuntimeAnimationNotify> FlatNotifies;
+
+	/** Indexed by Archetype * GlobalStateCount + State, alongside the legacy StateRanges. */
+	UPROPERTY(Transient)
+	TArray<FFluxPrimeRuntimeStateClipRange> StateClipRanges;
+
+	UPROPERTY(Transient)
+	TArray<FFluxPrimeRuntimeAnimationClip> FlatClips;
 
 	FORCEINLINE bool IsValid(int32 Archetype, int32 State) const
 	{
@@ -120,6 +181,29 @@ struct FLUXPRIME_API FFluxPrimeCrowdsAnimationMapping
 };
 
 USTRUCT(BlueprintType)
+struct FLUXPRIME_API FFluxPrimeAnimationVariant
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere)
+	int32 AnimationIndex = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
+	int32 AnimationStartFrame = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
+	int32 AnimationEndFrame = 0;
+
+	/** Relative selection weight. Must be finite and strictly positive. */
+	UPROPERTY(EditAnywhere)
+	float Weight = 1.0f;
+
+	/** Absolute VAT frames within this clip's inclusive bounds. */
+	UPROPERTY(EditAnywhere, Category = "Notify")
+	TArray<FFluxCrowdsAnimationNotify> Notifies;
+};
+
+USTRUCT(BlueprintType)
 struct FLUXPRIME_API FFluxPrimeAnimationDefinition
 {
 	GENERATED_BODY()
@@ -127,19 +211,27 @@ struct FLUXPRIME_API FFluxPrimeAnimationDefinition
 	UPROPERTY(EditAnywhere)
 	FGameplayTag StateTag;
 	
-	UPROPERTY(EditAnywhere)
+	/** Legacy clip fields retain their serialized names and types for migration. */
+	UPROPERTY()
 	int8 AnimationIndex = 0;
 	
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
+	UPROPERTY(BlueprintReadOnly)
 	int32 AnimationStartFrame = 0;
 	
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
+	UPROPERTY(BlueprintReadOnly)
 	int32 AnimationEndFrame = 0;
 	
 	UPROPERTY(EditAnywhere)
 	bool AnimationForceNotify = false;
 
-	/** Authored notify list. Unbounded; the runtime compiles it into a flat table. */
-	UPROPERTY(EditAnywhere, Category = "Notify")
+	/** Legacy state-level notify list. */
+	UPROPERTY()
 	TArray<FFluxCrowdsAnimationNotify> Notifies;
+
+	// Keep both properties serialized but out of Details until variant consumers are ready.
+	UPROPERTY()
+	bool bRerollOnLoop = false;
+
+	UPROPERTY()
+	TArray<FFluxPrimeAnimationVariant> Variants;
 };

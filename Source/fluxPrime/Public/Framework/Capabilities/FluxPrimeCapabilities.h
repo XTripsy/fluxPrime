@@ -169,6 +169,10 @@ struct FLUXPRIME_API FFluxPrimeSystemFacts
 	TArray<FString> FieldPaths;
 	bool bServer = false;
 	bool bClient = false;
+
+	/** Explicit handler classifications by role. Missing or conflicting facts are unknown. */
+	TArray<FFluxPrimeTagFact> GameplayNotifyTags;
+	TArray<FFluxPrimeTagFact> CosmeticNotifyTags;
 };
 
 /** Ordered facts about one entity configuration. */
