@@ -160,6 +160,10 @@ bool FFluxPrimeRegistrationUndoTest::RunTest(const FString& Parameters)
 	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(CatalogPackage);
 	UFluxPrimeStateConfiguration* State = NewObject<UFluxPrimeStateConfiguration>(ContentPackage);
 	UFluxPrimeAnimationData* VAT = NewObject<UFluxPrimeAnimationData>(VATPackage, TEXT("VAT"));
+	VAT->SampleRate = 30.f;
+	VAT->NumFrames = 1;
+	auto& Bake = VAT->Animations.AddDefaulted_GetRef();
+	Bake.StartFrame = Bake.EndFrame = 0;
 	UFluxPrimeEditorTestIdentity* Identity = NewObject<UFluxPrimeEditorTestIdentity>(ContentPackage);
 	Identity->Identity = TEXT("Undoable");
 	Identity->Size = 1;

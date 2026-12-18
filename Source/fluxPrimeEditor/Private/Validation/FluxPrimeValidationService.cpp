@@ -842,159 +842,421 @@ namespace
 		}
 	}
 
+}
+
+#include "Materials/MaterialInterface.h"
+
+namespace FluxPrimeVATValidation
+{
+	// Keep this pass independent of the domain that supplied the role facts.
+	void ValidateVariants(const UFluxPrimeAnimationData& Asset, int32 DefinitionIndex,
+		const FFluxPrimeGlobalRegistry& Registry, const FFluxPrimeSystemFacts& Handlers,
+		FFluxPrimeValidationReport& Report)
+	{
+		const auto& Definition = Asset.DataAnimations[DefinitionIndex];
+		const auto Variants = UFluxPrimeAnimationData::GetEffectiveVariants(Definition);
+		const FString StateField = FString::Printf(TEXT("DataAnimations[%d]"), DefinitionIndex);
+		const FString ListField = StateField + TEXT(".Variants");
+		auto Issue = [&](FName Code, const FString& Path, const FString& Message,
+			EFluxPrimeDiagnosticSeverity Severity = EFluxPrimeDiagnosticSeverity::Error)
+		{
+			Report.Add(Severity, Code, FString::Printf(TEXT("%s %s: %s"), *Asset.GetName(), *Path, *Message),
+				EFluxPrimeValidationRole::Any, &Asset, Path);
+		};
+
+		if (Variants.IsEmpty())
+		{
+			Issue(TEXT("VAT.VariantsEmpty"), ListField, TEXT("Select at least one baked clip."));
+			return;
+		}
+
+		bool bUnknown = false;
+		TMap<FGameplayTag, int32> RequiredCounts;
+		TArray<TArray<FGameplayTag>> Gameplay;
+		int32 Reference = 0;
+		for (int32 Index = 0; Index < Variants.Num(); ++Index)
+		{
+			const auto& Variant = Variants[Index];
+			const FString Field = FString::Printf(TEXT("%s[%d]"), *ListField, Index);
+			if (!FMath::IsFinite(Variant.Weight) || Variant.Weight <= 0.f)
+			{
+				Issue(TEXT("VAT.Weight"), Field + TEXT(".Weight"), TEXT("Use a finite positive weight."));
+			}
+			const bool bBaked = Asset.Animations.IsValidIndex(Variant.AnimationIndex);
+			if (!bBaked)
+			{
+				Issue(Variant.AnimationIndex < 0 ? TEXT("VAT.AnimationIndexNegative") : TEXT("VAT.AnimationIndexOutOfRange"),
+					Field + TEXT(".AnimationIndex"), FString::Printf(TEXT("No baked clip at index %d."), Variant.AnimationIndex));
+			}
+			const int32 Start = Variant.AnimationStartFrame;
+			const int32 End = Variant.AnimationEndFrame;
+			if (Start < 0 || End < Start || End >= Asset.NumFrames || End >= MaxFrameIndex)
+			{
+				Issue(TEXT("VAT.FrameRange"), Field + (Start < 0 ? TEXT(".AnimationStartFrame") : TEXT(".AnimationEndFrame")),
+					FString::Printf(TEXT("Invalid inclusive bounds [%d, %d] for %d frames."), Start, End, Asset.NumFrames));
+			}
+			else if (bBaked)
+			{
+				const auto& Clip = Asset.Animations[Variant.AnimationIndex];
+				if (Start != Clip.StartFrame || End != Clip.EndFrame)
+				{
+					Issue(TEXT("VAT.FrameOutsideClip"), Field + (Start != Clip.StartFrame
+						? TEXT(".AnimationStartFrame") : TEXT(".AnimationEndFrame")),
+						FString::Printf(TEXT("Refresh bounds to [%d, %d] and review absolute notify frames."), Clip.StartFrame, Clip.EndFrame));
+				}
+			}
+
+			const FString EventsField = Field + TEXT(".Notifies");
+			if (Variant.Notifies.Num() > 16)
+			{
+				Issue(TEXT("VAT.NotifyDense"), EventsField, TEXT("More than 16 notifies share a single pending event slot."),
+					EFluxPrimeDiagnosticSeverity::Warning);
+			}
+
+			TSet<int32> Frames;
+			TArray<int32> GameplayIndices;
+			for (int32 Event = 0; Event < Variant.Notifies.Num(); ++Event)
+			{
+				const auto& Notify = Variant.Notifies[Event];
+				const FString Path = FString::Printf(TEXT("%s[%d]"), *EventsField, Event);
+				const int32 Frame = Notify.AnimationNotifyFrame;
+				if (Frame < Start || Frame > End || (bBaked && (Frame < Asset.Animations[Variant.AnimationIndex].StartFrame
+					|| Frame > Asset.Animations[Variant.AnimationIndex].EndFrame)))
+				{
+					Issue(TEXT("VAT.NotifyOutsideClip"), Path + TEXT(".AnimationNotifyFrame"),
+						FString::Printf(TEXT("Move absolute frame %d inside the selected clip."), Frame));
+				}
+				bool bDuplicate = false;
+				Frames.Add(Frame, &bDuplicate);
+				if (bDuplicate)
+				{
+					Issue(TEXT("VAT.NotifyOverlap"), Path + TEXT(".AnimationNotifyFrame"),
+						FString::Printf(TEXT("Several events use frame %d. Only the last can dispatch."), Frame));
+				}
+
+				const FGameplayTag Tag = Notify.AnimationNotifyTag;
+				const FString TagPath = Path + TEXT(".AnimationNotifyTag");
+				if (!Tag.IsValid() || !Registry.HasNotify(Tag))
+				{
+					Issue(TEXT("VAT.NotifyTagUnregistered"), TagPath, TEXT("Select a registered notify tag."));
+					bUnknown = true;
+					continue;
+				}
+				auto Matches = [Tag](const TArray<FFluxPrimeTagFact>& Tags, EFluxPrimeConfigRole Role)
+				{
+					return Tags.ContainsByPredicate([Tag, Role](const FFluxPrimeTagFact& Fact)
+					{
+						return Fact.Tag == Tag && (Fact.Role == Role || Fact.Role == EFluxPrimeConfigRole::Any);
+					});
+				};
+				const bool bGameplay = Matches(Handlers.GameplayNotifyTags, EFluxPrimeConfigRole::Server);
+				const bool bClientGameplay = Handlers.GameplayNotifyTags.ContainsByPredicate([Tag](const FFluxPrimeTagFact& Fact)
+				{
+					return Fact.Tag == Tag && Fact.Role == EFluxPrimeConfigRole::Client;
+				});
+				const bool bServerFX = Matches(Handlers.CosmeticNotifyTags, EFluxPrimeConfigRole::Server);
+				const bool bClientFX = Matches(Handlers.CosmeticNotifyTags, EFluxPrimeConfigRole::Client);
+				const bool bValidGameplay = bGameplay && Handlers.bServer && !bServerFX && !bClientFX;
+				const bool bValidCosmetic = !bGameplay && (Handlers.bServer || Handlers.bClient)
+					&& (!Handlers.bServer || bServerFX) && (!Handlers.bClient || bClientFX);
+				if (bClientGameplay || (!bValidGameplay && !bValidCosmetic))
+				{
+					bUnknown = true;
+					Issue(TEXT("VAT.NotifyRole"), TagPath, FString::Printf(
+						TEXT("'%s' needs a server gameplay handler or cosmetic handlers on each playback role, without conflicts."),
+						*Tag.ToString()));
+				}
+				if (bGameplay)
+				{
+					GameplayIndices.Add(Event);
+					if (Frame == Start)
+					{
+						Issue(TEXT("VAT.FirstSample"), Path + TEXT(".AnimationNotifyFrame"),
+							TEXT("First-sample suppression can skip this gameplay event."), EFluxPrimeDiagnosticSeverity::Warning);
+					}
+				}
+			}
+
+			// Compare actual dispatch order, preserving authored order for ties without editing the asset.
+			GameplayIndices.StableSort([&Variant](int32 A, int32 B)
+			{
+				return Variant.Notifies[A].AnimationNotifyFrame < Variant.Notifies[B].AnimationNotifyFrame;
+			});
+			auto& Sequence = Gameplay.AddDefaulted_GetRef();
+			TMap<FGameplayTag, int32> Counts;
+			for (int32 Event : GameplayIndices)
+			{
+				const FGameplayTag Tag = Variant.Notifies[Event].AnimationNotifyTag;
+				Sequence.Add(Tag);
+				int32& Required = RequiredCounts.FindOrAdd(Tag);
+				Required = FMath::Max(Required, ++Counts.FindOrAdd(Tag));
+			}
+			if (Sequence.Num() > Gameplay[Reference].Num()) Reference = Index;
+		}
+
+		const bool bGameplayState = !Gameplay[Reference].IsEmpty();
+		if (Definition.bRerollOnLoop && (bUnknown || bGameplayState))
+		{
+			Issue(TEXT("VAT.RerollPolicy"), StateField + TEXT(".bRerollOnLoop"), TEXT("Loop reroll requires a proven cosmetic state."));
+		}
+		if (!bGameplayState) return;
+		if (!Definition.AnimationForceNotify)
+		{
+			Issue(TEXT("VAT.GameplayForce"), StateField + TEXT(".AnimationForceNotify"),
+				TEXT("Enable force notify so cell filtering cannot skip gameplay events."));
+		}
+		if (Variants.Num() > MAX_uint8 + 1)
+		{
+			Issue(TEXT("VAT.VariantOrdinal"), ListField, TEXT("Replicated gameplay supports ordinals 0 through 255."));
+		}
+
+		// A requirement can first appear in any variant. No single clip is necessarily complete.
+		int64 RequiredTotal = 0;
+		for (const auto& Pair : RequiredCounts) RequiredTotal += Pair.Value;
+		for (int32 Index = 0; Index < Gameplay.Num(); ++Index)
+		{
+			const FString Path = FString::Printf(TEXT("%s[%d].Notifies"), *ListField, Index);
+			if (Gameplay[Index].Num() < RequiredTotal)
+			{
+				TMap<FGameplayTag, int32> Counts;
+				for (FGameplayTag Tag : Gameplay[Index]) ++Counts.FindOrAdd(Tag);
+				for (const auto& Pair : RequiredCounts)
+				{
+					if (Counts.FindRef(Pair.Key) < Pair.Value)
+					{
+						Issue(TEXT("VAT.GameplayCoverage"), Path, FString::Printf(
+							TEXT("Every variant requires %d occurrence(s) of '%s'."), Pair.Value, *Pair.Key.ToString()));
+					}
+				}
+			}
+			else if (Gameplay[Index] != Gameplay[Reference])
+			{
+				Issue(TEXT("VAT.GameplayCoverage"), Path,
+					FString::Printf(TEXT("Match the gameplay event order of variant %d."), Reference));
+			}
+		}
+	}
+}
+
+namespace
+{
+	FFluxPrimeSystemFacts CollectVATHandlers(const FFluxPrimeResolvedProfile& Context)
+	{
+		FFluxPrimeSystemFacts Handlers;
+		const auto* Systems = GetSystemFragments(Context);
+		if (!Systems) return Handlers;
+		for (const auto& Fragment : *Systems)
+		{
+			const auto* Base = Fragment.GetPtr<FFluxPrimeBaseSystem>();
+			if (!Base || (!Base->AvailableOnLocalServer && !Base->AvailableOnLocalClient)) continue;
+			if (Base->GetOrderClass() == EFluxPrimeOrderClass::Animation)
+			{
+				Handlers.bServer |= Base->AvailableOnLocalServer;
+				Handlers.bClient |= Base->AvailableOnLocalClient;
+			}
+			FFluxPrimeSystemFacts Facts;
+			Base->GetConfigurationFacts(Facts);
+			for (const auto& Fact : Facts.GameplayNotifyTags)
+			{
+				if ((Base->AvailableOnLocalServer && Fact.Role != EFluxPrimeConfigRole::Client)
+					|| (Base->AvailableOnLocalClient && Fact.Role == EFluxPrimeConfigRole::Client))
+				{
+					Handlers.GameplayNotifyTags.Add(Fact);
+				}
+			}
+			for (const auto& Fact : Facts.CosmeticNotifyTags)
+			{
+				auto AddRole = [&](EFluxPrimeConfigRole Role)
+				{
+					if (Fact.Role != Role && Fact.Role != EFluxPrimeConfigRole::Any) return;
+					auto& Copy = Handlers.CosmeticNotifyTags.Add_GetRef(Fact);
+					Copy.Role = Role;
+				};
+				if (Base->AvailableOnLocalServer) AddRole(EFluxPrimeConfigRole::Server);
+				if (Base->AvailableOnLocalClient) AddRole(EFluxPrimeConfigRole::Client);
+			}
+		}
+		return Handlers;
+	}
+
+	void ValidateVATMaterial(const UFluxPrimeBaseEntityConfiguration& Identity, const UFluxPrimeAnimationData& Asset,
+		FFluxPrimeValidationReport& Report)
+	{
+		const UStaticMesh* Mesh = Identity.Mesh.LoadSynchronous();
+		if (!Mesh) return;
+		for (const FStaticMaterial& Slot : Mesh->GetStaticMaterials())
+		{
+			const UMaterialInterface* Material = Slot.MaterialInterface;
+			if (!Material) continue;
+			TArray<FMaterialParameterInfo> Parameters;
+			TArray<FGuid> IDs;
+			Material->GetAllScalarParameterInfo(Parameters, IDs);
+			for (const auto& Parameter : Parameters)
+			{
+				if (Parameter.Name != AnimToTextureParamNames::SampleRate) continue;
+				float Rate = 0.f;
+				if (Material->GetScalarParameterValue(Parameter, Rate) &&
+					(!FMath::IsFinite(Rate) || Rate <= 0.f || !FMath::IsNearlyEqual(Rate, Asset.SampleRate)))
+				{
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.MaterialSampleRate"),
+						FString::Printf(TEXT("%s SampleRate %g differs from material %s (%g)."),
+							*Asset.GetName(), Asset.SampleRate, *Material->GetName(), Rate),
+						EFluxPrimeValidationRole::Any, &Asset, TEXT("SampleRate"));
+				}
+			}
+		}
+	}
+
+	void ValidateVATSystems(const FFluxPrimeResolvedProfile& Context, const TArray<const UFluxPrimeAnimationData*>& Assets,
+		FFluxPrimeValidationReport& Report)
+	{
+		if (Assets.IsEmpty()) return;
+		const bool bNeedsRows = Assets.ContainsByPredicate([](const UFluxPrimeAnimationData* Asset)
+		{
+			return Asset->DataAnimations.ContainsByPredicate([](const FFluxPrimeAnimationDefinition& State)
+			{
+				return UFluxPrimeAnimationData::GetEffectiveVariants(State).Num() > 1 || State.bRerollOnLoop;
+			});
+		});
+		const auto* Systems = GetSystemFragments(Context);
+		const auto* RateProperty = FindFProperty<FFloatProperty>(FFluxPrimeAnimationSystem::StaticStruct(), TEXT("SourceFrameRate"));
+		const auto* ConfigProperty = FindFProperty<FStructProperty>(FFluxPrimeAnimationSystem::StaticStruct(), TEXT("DataTagConfig"));
+		bool bFound = false;
+		for (int32 Index = 0; Systems && Index < Systems->Num(); ++Index)
+		{
+			const auto* System = (*Systems)[Index].GetPtr<FFluxPrimeAnimationSystem>();
+			if (!System || (!System->AvailableOnLocalServer && !System->AvailableOnLocalClient)) continue;
+			bFound = true;
+			const FString Path = FString::Printf(TEXT("SystemFragments[%d]"), Index);
+			const float Rate = RateProperty ? RateProperty->GetPropertyValue_InContainer(System) : 0.f;
+			for (const auto* Asset : Assets)
+			{
+				if (!FMath::IsFinite(Rate) || Rate <= 0.f || !FMath::IsNearlyEqual(Rate, Asset->SampleRate))
+				{
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.SourceFrameRate"),
+						FString::Printf(TEXT("%s.SourceFrameRate (%g) must match %s SampleRate (%g)."),
+							*Path, Rate, *Asset->GetName(), Asset->SampleRate),
+						EFluxPrimeValidationRole::Any, Context.SystemsConfiguration, Path + TEXT(".SourceFrameRate"));
+				}
+			}
+
+			const auto* Config = ConfigProperty && ConfigProperty->Struct == FAnimationSystemDataTagConfig::StaticStruct()
+				? ConfigProperty->ContainerPtrToValuePtr<FAnimationSystemDataTagConfig>(System) : nullptr;
+			if (Config && Config->PlaybackRows.IsEmpty() && !bNeedsRows) continue;
+			const FString RowsPath = Path + TEXT(".DataTagConfig.PlaybackRows");
+			if (!Config || Config->PlaybackRows.Num() != 1)
+			{
+				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.PlaybackRows"),
+					TEXT("Variant playback requires exactly one set of playback bindings."),
+					EFluxPrimeValidationRole::Any, Context.SystemsConfiguration, RowsPath);
+				continue;
+			}
+			const auto& Rows = Config->PlaybackRows[0];
+			if (!Rows.IsValid() || Rows.ActiveClipIndex.EntityDataTag == Config->EntityDataCellIdConfig.EntityDataTag ||
+				Rows.ActiveClipIndex.EntityDataTag == Config->EntityDataRequestAnimationNotifyConfig.EntityDataTag)
+			{
+				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.PlaybackBindings"),
+					TEXT("Bind distinct active clip, restart serial, cycle and pending sample columns with their declared types."),
+					EFluxPrimeValidationRole::Any, Context.SystemsConfiguration, RowsPath + TEXT("[0]"));
+			}
+		}
+		if (bNeedsRows && !bFound)
+		{
+			Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.PlaybackRows"),
+				TEXT("Enable an animation system with playback bindings for the linked variants."),
+				EFluxPrimeValidationRole::Any, Context.SystemsConfiguration, TEXT("SystemFragments"));
+		}
+	}
+
+	void ValidateDataConfigAgainstSchema(const FFluxPrimeDataConfig& Config, const FString& Path, const UObject* Owner,
+		bool bServer, bool bClient, const UFluxPrimeDataStoreConfiguration* DataStore,
+		EFluxPrimeValidationRole Role, FFluxPrimeValidationReport& Report);
+
+	// The manager consumer walk covers active systems. Playback storage must also exist
+	// on clients for server-only systems and in partially resolved authoring profiles.
+	void ValidatePlaybackSchema(const FFluxPrimeResolvedProfile& Context, EFluxPrimeValidationRole Role,
+		FFluxPrimeValidationReport& Report)
+	{
+		const auto* Systems = GetSystemFragments(Context);
+		if (!Systems) return;
+		for (int32 Index = 0; Index < Systems->Num(); ++Index)
+		{
+			const auto& Fragment = (*Systems)[Index];
+			const auto* System = Fragment.GetPtr<FFluxPrimeAnimationSystem>();
+			if (!System || (!System->AvailableOnLocalServer && !System->AvailableOnLocalClient)) continue;
+			if (Context.ManagerConfiguration && Context.DataStoreIdentity && IsSystemActiveForRole(Fragment, Role)) continue;
+			TArray<FFluxPrimeConsumerConfig> Consumers;
+			const FString Path = FString::Printf(TEXT("SystemFragments[%d]"), Index);
+			CollectDataConfigsFromStruct(Fragment.GetScriptStruct(), Fragment.GetMemory(), Path,
+				true, true, Context.SystemsConfiguration, Consumers, 0);
+			for (const auto& Consumer : Consumers)
+			{
+				if (Consumer.Path.StartsWith(Path + TEXT(".DataTagConfig.PlaybackRows[")))
+				{
+					ValidateDataConfigAgainstSchema(*Consumer.Config, Consumer.Path, Consumer.Owner,
+						true, true, Context.DataStoreIdentity, Role, Report);
+				}
+			}
+		}
+	}
+
 	void ValidateVAT(const FFluxPrimeResolvedProfile& Context, const UFluxPrimeEntityCatalogConfiguration* Catalog,
-		const FFluxPrimeGlobalRegistry& Registry, FFluxPrimeValidationReport& Report)
+		const FFluxPrimeGlobalRegistry& Registry, TArray<const UFluxPrimeAnimationData*>& Assets,
+		FFluxPrimeValidationReport& Report)
 	{
 		if (!Catalog) return;
 
+		const auto Handlers = CollectVATHandlers(Context);
+		TMap<const UFluxPrimeAnimationData*, TSet<FGameplayTag>> StatesByAsset;
 		for (int32 Index = 0; Index < Catalog->ArchetypeEntityCatalog.Num(); ++Index)
 		{
-			const UFluxPrimeBaseEntityConfiguration* Identity =
-				Catalog->ArchetypeEntityCatalog[Index].EntityIdentity;
+			const UFluxPrimeBaseEntityConfiguration* Identity = Catalog->ArchetypeEntityCatalog[Index].EntityIdentity;
 			if (!Identity) continue;
 
 			const UFluxPrimeAnimationData* AnimationData = ResolveAnimationData(Identity);
 			if (!AnimationData) continue;
+			ValidateVATMaterial(*Identity, *AnimationData, Report);
 
-			TSet<FGameplayTag> AuthoredTags;
-
-			for (int32 DefinitionIndex = 0; DefinitionIndex < AnimationData->DataAnimations.Num(); ++DefinitionIndex)
+			if (!StatesByAsset.Contains(AnimationData))
 			{
-				const FFluxPrimeAnimationDefinition& Definition = AnimationData->DataAnimations[DefinitionIndex];
-				const FString Field = FString::Printf(TEXT("DataAnimations[%d]"), DefinitionIndex);
-
-				if (!Definition.StateTag.IsValid())
+				Assets.Add(AnimationData);
+				auto& Tags = StatesByAsset.Add(AnimationData);
+				FFluxPrimeAnimationNotifyCompileResult Bake;
+				FluxPrimeAnimationNotifyCompile::ValidateBake(*AnimationData, Index, Bake);
+				for (const auto& Error : Bake.Errors)
 				{
-					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.StateTagEmpty"),
-						FString::Printf(TEXT("VAT %s entry %d has an empty StateTag."),
-							*AnimationData->GetName(), DefinitionIndex),
-						EFluxPrimeValidationRole::Any, AnimationData, Field,
-						TEXT("Assign the state tag this clip plays."));
-				}
-				else if (!Registry.HasState(Definition.StateTag))
-				{
-					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.StateTagUnregistered"),
-						FString::Printf(TEXT("VAT %s plays state '%s', which no catalog state identity authors."),
-							*AnimationData->GetName(), *Definition.StateTag.ToString()),
-						EFluxPrimeValidationRole::Any, AnimationData, Field,
-						TEXT("Author the state in the archetype's state identity, or remove the VAT entry."));
+					const FName Code = Error.Field == TEXT("NumFrames") ? TEXT("VAT.NumFrames")
+						: Error.Field == TEXT("SampleRate") ? TEXT("VAT.SampleRate") : TEXT("VAT.BakedRange");
+					Report.Add(EFluxPrimeDiagnosticSeverity::Error, Code,
+						FString::Printf(TEXT("%s %s: %s"), *AnimationData->GetName(), *Error.Field, *Error.Message),
+						EFluxPrimeValidationRole::Any, AnimationData, Error.Field);
 				}
 
-				if (Definition.StateTag.IsValid())
+				for (int32 Entry = 0; Entry < AnimationData->DataAnimations.Num(); ++Entry)
 				{
-					if (AuthoredTags.Contains(Definition.StateTag))
+					const FGameplayTag Tag = AnimationData->DataAnimations[Entry].StateTag;
+					const FString Field = FString::Printf(TEXT("DataAnimations[%d].StateTag"), Entry);
+					if (!Tag.IsValid() || !Registry.HasState(Tag))
+					{
+						Report.Add(EFluxPrimeDiagnosticSeverity::Error,
+							Tag.IsValid() ? TEXT("VAT.StateTagUnregistered") : TEXT("VAT.StateTagEmpty"),
+							FString::Printf(TEXT("%s %s requires a registered state (found '%s')."),
+								*AnimationData->GetName(), *Field, *Tag.ToString()),
+							EFluxPrimeValidationRole::Any, AnimationData, Field);
+					}
+					if (Tag.IsValid() && Tags.Contains(Tag))
 					{
 						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.StateTagDuplicate"),
-							FString::Printf(TEXT("VAT %s authors state '%s' more than once."),
-								*AnimationData->GetName(), *Definition.StateTag.ToString()),
-							EFluxPrimeValidationRole::Any, AnimationData, Field,
-							TEXT("Keep one animation entry per state tag."));
+							FString::Printf(TEXT("%s %s repeats state '%s'. Keep one definition per state."),
+								*AnimationData->GetName(), *Field, *Tag.ToString()),
+							EFluxPrimeValidationRole::Any, AnimationData, Field);
 					}
-					else
-					{
-						AuthoredTags.Add(Definition.StateTag);
-					}
-				}
-
-				if (Definition.AnimationIndex < 0)
-				{
-					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.AnimationIndexNegative"),
-						FString::Printf(TEXT("VAT %s state '%s' has negative AnimationIndex %d."),
-							*AnimationData->GetName(), *Definition.StateTag.ToString(), Definition.AnimationIndex),
-						EFluxPrimeValidationRole::Any, AnimationData, Field,
-						TEXT("Set AnimationIndex to a clip index in the AnimToTexture asset."));
-				}
-				else if (!AnimationData->Animations.IsEmpty() &&
-					!AnimationData->Animations.IsValidIndex(Definition.AnimationIndex))
-				{
-					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.AnimationIndexOutOfRange"),
-						FString::Printf(TEXT("VAT %s state '%s' uses AnimationIndex %d but the asset has %d clips."),
-							*AnimationData->GetName(), *Definition.StateTag.ToString(), Definition.AnimationIndex,
-							AnimationData->Animations.Num()),
-						EFluxPrimeValidationRole::Any, AnimationData, Field,
-						TEXT("Select an existing clip index."));
-				}
-
-				if (Definition.AnimationStartFrame < 0 ||
-					Definition.AnimationEndFrame < Definition.AnimationStartFrame ||
-					Definition.AnimationEndFrame > MaxFrameIndex)
-				{
-					Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.FrameRange"),
-						FString::Printf(TEXT("VAT %s state '%s' has frames %d-%d; require 0 <= Start <= End <= %d."),
-							*AnimationData->GetName(), *Definition.StateTag.ToString(),
-							Definition.AnimationStartFrame, Definition.AnimationEndFrame, MaxFrameIndex),
-						EFluxPrimeValidationRole::Any, AnimationData, Field,
-						TEXT("Fix the frame range."));
-				}
-				else if (AnimationData->Animations.IsValidIndex(Definition.AnimationIndex))
-				{
-					const FAnimToTextureAnimInfo& Clip = AnimationData->Animations[Definition.AnimationIndex];
-					if (Definition.AnimationStartFrame < Clip.StartFrame ||
-						Definition.AnimationEndFrame > Clip.EndFrame)
-					{
-						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.FrameOutsideClip"),
-							FString::Printf(TEXT("VAT %s state '%s' frames %d-%d fall outside clip %d (%d-%d)."),
-								*AnimationData->GetName(), *Definition.StateTag.ToString(),
-								Definition.AnimationStartFrame, Definition.AnimationEndFrame,
-								Definition.AnimationIndex, Clip.StartFrame, Clip.EndFrame),
-							EFluxPrimeValidationRole::Any, AnimationData, Field,
-							TEXT("Use a range inside the selected clip."));
-					}
-				}
-
-				TArray<int32> NotifyFrames;
-				for (int32 NotifyIndex = 0; NotifyIndex < Definition.Notifies.Num(); ++NotifyIndex)
-				{
-					const FFluxCrowdsAnimationNotify& Notify = Definition.Notifies[NotifyIndex];
-					if (!Notify.AnimationNotifyTag.IsValid()) continue;
-
-					const FString NotifyField = FString::Printf(TEXT("%s.Notifies[%d]"), *Field, NotifyIndex);
-
-					if (!Registry.HasNotify(Notify.AnimationNotifyTag))
-					{
-						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.NotifyTagUnregistered"),
-							FString::Printf(TEXT("VAT %s state '%s' notify '%s' is not registered by any animation entry."),
-								*AnimationData->GetName(), *Definition.StateTag.ToString(),
-								*Notify.AnimationNotifyTag.ToString()),
-							EFluxPrimeValidationRole::Any, AnimationData, NotifyField,
-							TEXT("Register the notify tag on some VAT entry or remove it."));
-					}
-
-					if (Notify.AnimationNotifyFrame < Definition.AnimationStartFrame ||
-						Notify.AnimationNotifyFrame > Definition.AnimationEndFrame)
-					{
-						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.NotifyOutsideClip"),
-							FString::Printf(TEXT("VAT %s state '%s' notify '%s' frame %d is outside %d-%d."),
-								*AnimationData->GetName(), *Definition.StateTag.ToString(),
-								*Notify.AnimationNotifyTag.ToString(), Notify.AnimationNotifyFrame,
-								Definition.AnimationStartFrame, Definition.AnimationEndFrame),
-							EFluxPrimeValidationRole::Any, AnimationData, NotifyField,
-							TEXT("Move the notify inside the clip's frame range."));
-					}
-
-					if (NotifyFrames.Contains(Notify.AnimationNotifyFrame))
-					{
-						Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("VAT.NotifyOverlap"),
-							FString::Printf(TEXT("VAT %s state '%s' has several notifies on frame %d; the runtime stores one pending notify per row."),
-								*AnimationData->GetName(), *Definition.StateTag.ToString(), Notify.AnimationNotifyFrame),
-							EFluxPrimeValidationRole::Any, AnimationData, NotifyField,
-							TEXT("Space the notify frames so each event can dispatch."));
-					}
-					else
-					{
-						NotifyFrames.Add(Notify.AnimationNotifyFrame);
-					}
-				}
-
-				if (Definition.Notifies.Num() > 16)
-				{
-					Report.Add(EFluxPrimeDiagnosticSeverity::Warning, TEXT("VAT.NotifyDense"),
-						FString::Printf(TEXT("VAT %s state '%s' authors %d notifies; the runtime holds one pending notify per entity."),
-							*AnimationData->GetName(), *Definition.StateTag.ToString(), Definition.Notifies.Num()),
-						EFluxPrimeValidationRole::Any, AnimationData, Field,
-						TEXT("Keep clips sparse and space notify frames so each event can dispatch."));
+					if (Tag.IsValid()) Tags.Add(Tag);
+					FluxPrimeVATValidation::ValidateVariants(*AnimationData, Entry, Registry, Handlers, Report);
 				}
 			}
+
+			const auto& AuthoredTags = StatesByAsset.FindChecked(AnimationData);
 
 			if (Identity->StateIdentity)
 			{
@@ -1003,7 +1265,7 @@ namespace
 					if (!StateData.IdentityState.IsValid() || AuthoredTags.Contains(StateData.IdentityState)) continue;
 
 					Report.Add(EFluxPrimeDiagnosticSeverity::Warning, TEXT("VAT.MissingStateMapping"),
-						FString::Printf(TEXT("VAT %s has no clip for state '%s'; that state renders the previous animation."),
+						FString::Printf(TEXT("VAT %s has no clip for state '%s'."),
 							*AnimationData->GetName(), *StateData.IdentityState.ToString()),
 						EFluxPrimeValidationRole::Any, AnimationData, TEXT("DataAnimations"),
 						TEXT("Add an animation entry for the state."));
@@ -1588,7 +1850,9 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::Validate(const FFluxPrim
 	ValidateCatalog(Context, Context.EntityCatalog, Registry, Report);
 	ValidateDomains(Context, Context.EntityCatalog, Registry, Report);
 	ValidateState(Context, Context.EntityCatalog, Registry, Report);
-	ValidateVAT(Context, Context.EntityCatalog, Registry, Report);
+	TArray<const UFluxPrimeAnimationData*> AnimationAssets;
+	ValidateVAT(Context, Context.EntityCatalog, Registry, AnimationAssets, Report);
+	ValidateVATSystems(Context, AnimationAssets, Report);
 	ValidateDatastoreSchema(Context, Report);
 	ValidateSystems(Context, Registry, Report);
 	ValidateDebug(Context, Report);
@@ -1620,6 +1884,7 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateRole(const FFlux
 	Registry.Build(Context.EntityCatalog);
 
 	ValidateDatastoreConsumers(Context, Role, Report);
+	ValidatePlaybackSchema(Context, Role, Report);
 	ValidateNotifyRole(Context, Role, Registry, Report);
 	ValidateAbilityRole(Context, Role, Registry, Report);
 	ValidateSystemOrderRole(Context, Role, Report);
