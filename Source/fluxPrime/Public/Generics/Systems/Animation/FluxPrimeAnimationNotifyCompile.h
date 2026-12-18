@@ -105,15 +105,101 @@ namespace FluxPrimeAnimationNotifyCompile
 		}
 	}
 
+	struct FLUXPRIME_API FClipAlias
+	{
+		double Probability = 1.0;
+		int32 AliasOrdinal = INDEX_NONE;
+	};
+
+	/** SamplerOffset addresses FlatSamplers in the same compilation as the clip ranges. */
+	struct FLUXPRIME_API FCompiledAnimationTable
+	{
+		FFluxPrimeRuntimeAnimationNotifyTable Table;
+		TArray<FClipAlias> FlatSamplers;
+	};
+
+	// SplitMix64 finalizer. Use fixed-width arithmetic so replay does not depend on engine hash versions.
+	inline uint64 MixClipSeed(uint64 Value)
+	{
+		Value = (Value ^ (Value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+		Value = (Value ^ (Value >> 27)) * 0x94d049bb133111ebULL;
+		return Value ^ (Value >> 31);
+	}
+
+	/** Returns a global FlatClips index. Advance Serial on each entry or requested loop draw. */
+	inline int32 SelectClip(const FCompiledAnimationTable& Compiled, uint32 SessionSeed, int32 Archetype,
+		uint32 EntitySeed, int32 State, uint32 Serial)
+	{
+		const auto& Table = Compiled.Table;
+		if (Archetype < 0 || Archetype > MAX_int8 || State < 0 || State >= Table.GlobalStateCount
+			|| Table.GlobalStateCount > FluxPrimeMaxGlobalStateCount) return INDEX_NONE;
+		const int32 Slot = Archetype * Table.GlobalStateCount + State;
+		if (!Table.StateClipRanges.IsValidIndex(Slot)) return INDEX_NONE;
+		const auto& Range = Table.StateClipRanges[Slot];
+		if (Range.Count <= 0 || Range.Start < 0 || Range.Start > Table.FlatClips.Num() - Range.Count) return INDEX_NONE;
+		if (Range.Count == 1) return Range.Start;
+
+		// The high half selects a column by multiply-high. Only weighted states need the low half.
+		const uint64 Seed = MixClipSeed(((uint64(SessionSeed) << 32) | EntitySeed) + 0x9e3779b97f4a7c15ULL);
+		const uint64 Draw = MixClipSeed(Seed ^ (uint64(Archetype) << 48) ^ (uint64(State) << 32) ^ Serial);
+		const int32 Column = static_cast<int32>(((Draw >> 32) * uint64(Range.Count)) >> 32);
+		if (Range.SamplerOffset == INDEX_NONE) return Range.Start + Column;
+		if (Range.SamplerOffset < 0 || Range.SamplerOffset > Compiled.FlatSamplers.Num() - Range.Count) return INDEX_NONE;
+		const auto& Entry = Compiled.FlatSamplers[Range.SamplerOffset + Column];
+		const double Coin = static_cast<uint32>(Draw) * (1.0 / 4294967296.0);
+		const int32 Ordinal = Coin < Entry.Probability ? Column : Entry.AliasOrdinal;
+		return Ordinal >= 0 && Ordinal < Range.Count ? Range.Start + Ordinal : INDEX_NONE;
+	}
+
+	/** Walker/Vose alias construction for a validated, unequal-weight slice. */
+	inline bool BuildSampler(TConstArrayView<FFluxPrimeAnimationVariant> Variants, TArray<FClipAlias>& Entries)
+	{
+		double Total = 0.0;
+		for (const auto& Variant : Variants) Total += Variant.Weight;
+		if (!FMath::IsFinite(Total) || Total <= 0.0) return false;
+
+		const int32 Count = Variants.Num();
+		const int32 Offset = Entries.AddDefaulted(Count);
+		TArray<int32, TInlineAllocator<16>> Small, Large;
+		const double Scale = Count / Total;
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			auto& Entry = Entries[Offset + Index];
+			Entry.Probability = Variants[Index].Weight * Scale;
+			Entry.AliasOrdinal = Index;
+			(Entry.Probability < 1.0 ? Small : Large).Add(Index);
+		}
+		while (!Small.IsEmpty() && !Large.IsEmpty())
+		{
+			const int32 Under = Small.Pop(EAllowShrinking::No);
+			const int32 Over = Large.Pop(EAllowShrinking::No);
+			auto& Bucket = Entries[Offset + Under];
+			Bucket.AliasOrdinal = Over;
+			double& Remaining = Entries[Offset + Over].Probability;
+			Remaining = (Remaining - 1.0) + Bucket.Probability;
+			(Remaining < 1.0 ? Small : Large).Add(Over);
+		}
+		// Roundoff can leave full columns on either worklist. Their alias is the column itself.
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			auto& Entry = Entries[Offset + Index];
+			if (!FMath::IsFinite(Entry.Probability) || Entry.Probability <= 0.0
+				|| Entry.AliasOrdinal < 0 || Entry.AliasOrdinal >= Count) return false;
+			if (Entry.AliasOrdinal == Index) Entry.Probability = 1.0;
+			if (Entry.Probability > 1.0) return false;
+		}
+		return true;
+	}
+
 	inline FFluxPrimeAnimationNotifyCompileResult Compile(
 		const TArray<TObjectPtr<UFluxPrimeAnimationData>>& ResolvedAnimationData,
 		const FGetStateID& GetStateID,
 		const FGetNotifyID& GetNotifyID,
 		int32 GlobalStateCount,
-		FFluxPrimeRuntimeAnimationNotifyTable& Out)
+		FCompiledAnimationTable& Out)
 	{
 		FFluxPrimeAnimationNotifyCompileResult Result;
-		Out = FFluxPrimeRuntimeAnimationNotifyTable();
+		Out = FCompiledAnimationTable();
 		if (GlobalStateCount <= 0 || GlobalStateCount > FluxPrimeMaxGlobalStateCount)
 		{
 			AddError(Result, INDEX_NONE, {}, TEXT("GlobalStateCount"),
@@ -131,10 +217,16 @@ namespace FluxPrimeAnimationNotifyCompile
 		}
 
 		const int32 SlotCount = static_cast<int32>(int64(ArchetypeCount) * GlobalStateCount);
-		TArray<int32> DefinitionIndices;
-		DefinitionIndices.Init(INDEX_NONE, SlotCount);
+		struct FSlot
+		{
+			int32 DefinitionIndex = INDEX_NONE;
+			bool bWeighted = false;
+		};
+		TArray<FSlot> Slots;
+		Slots.SetNum(SlotCount);
 		int64 TotalClips = 0;
 		int64 TotalNotifies = 0;
+		int64 TotalSamplers = 0;
 		for (int32 Archetype = 0; Archetype < ArchetypeCount; ++Archetype)
 		{
 			const UFluxPrimeAnimationData* Data = ResolvedAnimationData[Archetype];
@@ -158,15 +250,15 @@ namespace FluxPrimeAnimationNotifyCompile
 					continue;
 				}
 
-				int32& Existing = DefinitionIndices[Archetype * GlobalStateCount + State];
-				if (Existing != INDEX_NONE)
+				auto& Pending = Slots[Archetype * GlobalStateCount + State];
+				if (Pending.DefinitionIndex != INDEX_NONE)
 				{
 					AddError(Result, Archetype, Tag, Field + TEXT(".StateTag"),
 						FString::Printf(TEXT("Duplicate state slot %d already authored at DataAnimations[%d].StateTag."),
-							State, Existing));
+							State, Pending.DefinitionIndex));
 					continue;
 				}
-				Existing = Index;
+				Pending.DefinitionIndex = Index;
 
 				const auto Variants = UFluxPrimeAnimationData::GetEffectiveVariants(Definition);
 				TotalClips += Variants.Num();
@@ -179,6 +271,7 @@ namespace FluxPrimeAnimationNotifyCompile
 				for (int32 Ordinal = 0; Ordinal < Variants.Num(); ++Ordinal)
 				{
 					const auto& Variant = Variants[Ordinal];
+					if (Variant.Weight != Variants[0].Weight) Pending.bWeighted = true;
 					const FString ClipField = Field + FString::Printf(TEXT(".Variants[%d]"), Ordinal);
 					if (!FMath::IsFinite(Variant.Weight) || Variant.Weight <= 0.0f)
 					{
@@ -203,11 +296,15 @@ namespace FluxPrimeAnimationNotifyCompile
 						return Result;
 					}
 				}
+				// A subset of the checked flat clip count, at most one entry per clip.
+				if (Pending.bWeighted) TotalSamplers += Variants.Num();
 			}
 		}
 		if (!Result.Errors.IsEmpty()) return Result;
 
-		FFluxPrimeRuntimeAnimationNotifyTable Table;
+		FCompiledAnimationTable Compiled;
+		auto& Table = Compiled.Table;
+		Compiled.FlatSamplers.Reserve(static_cast<int32>(TotalSamplers));
 		Table.GlobalStateCount = GlobalStateCount;
 		Table.StateClipRanges.SetNum(SlotCount);
 		Table.StateRanges.SetNum(SlotCount);
@@ -215,7 +312,7 @@ namespace FluxPrimeAnimationNotifyCompile
 		Table.FlatNotifies.Reserve(static_cast<int32>(TotalNotifies));
 		for (int32 Slot = 0; Slot < SlotCount; ++Slot)
 		{
-			const int32 Index = DefinitionIndices[Slot];
+			const int32 Index = Slots[Slot].DefinitionIndex;
 			if (Index == INDEX_NONE) continue;
 
 			const int32 Archetype = Slot / GlobalStateCount;
@@ -226,6 +323,16 @@ namespace FluxPrimeAnimationNotifyCompile
 			Range.Count = Variants.Num();
 			Range.bForceNotify = Definition.AnimationForceNotify;
 			Range.bRerollOnLoop = Definition.bRerollOnLoop;
+			if (Slots[Slot].bWeighted)
+			{
+				Range.SamplerOffset = Compiled.FlatSamplers.Num();
+				if (!BuildSampler(Variants, Compiled.FlatSamplers))
+				{
+					AddError(Result, Archetype, Definition.StateTag, FString::Printf(TEXT("DataAnimations[%d].Variants"), Index),
+						TEXT("Could not build a valid weighted clip sampler."));
+					return Result;
+				}
+			}
 			for (int32 Ordinal = 0; Ordinal < Variants.Num(); ++Ordinal)
 			{
 				EmitClip(Variants[Ordinal], FString::Printf(TEXT("DataAnimations[%d].Variants[%d]"), Index, Ordinal),
@@ -238,13 +345,30 @@ namespace FluxPrimeAnimationNotifyCompile
 			}
 		}
 		if (!Result.Errors.IsEmpty()) return Result;
-		if (Table.FlatClips.Num() != TotalClips || Table.FlatNotifies.Num() != TotalNotifies)
+		if (Table.FlatClips.Num() != TotalClips || Table.FlatNotifies.Num() != TotalNotifies
+			|| Compiled.FlatSamplers.Num() != TotalSamplers)
 		{
-			AddError(Result, INDEX_NONE, {}, TEXT("DataAnimations"), TEXT("Compiled clip or notify count changed during compilation."));
+			AddError(Result, INDEX_NONE, {}, TEXT("DataAnimations"), TEXT("Compiled clip, notify or sampler count changed during compilation."));
 			return Result;
 		}
-		Out = MoveTemp(Table);
+		Out = MoveTemp(Compiled);
 		Result.bSuccess = true;
+		return Result;
+	}
+
+	/** Legacy notify-only callers cannot retain sampler offsets without their backing storage. */
+	inline FFluxPrimeAnimationNotifyCompileResult Compile(
+		const TArray<TObjectPtr<UFluxPrimeAnimationData>>& ResolvedAnimationData,
+		const FGetStateID& GetStateID, const FGetNotifyID& GetNotifyID, int32 GlobalStateCount,
+		FFluxPrimeRuntimeAnimationNotifyTable& Out)
+	{
+		FCompiledAnimationTable Compiled;
+		auto Result = Compile(ResolvedAnimationData, GetStateID, GetNotifyID, GlobalStateCount, Compiled);
+		Out = MoveTemp(Compiled.Table);
+		if (!Compiled.FlatSamplers.IsEmpty())
+		{
+			for (auto& Range : Out.StateClipRanges) Range.SamplerOffset = INDEX_NONE;
+		}
 		return Result;
 	}
 }

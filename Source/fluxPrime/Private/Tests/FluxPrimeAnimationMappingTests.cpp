@@ -128,6 +128,134 @@ struct FAnimationMappingFixture
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationClipSelectionTest, "FluxPrime.High.AnimationClipSelection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationClipSelectionTest::RunTest(const FString& Parameters)
+{
+	using namespace FluxPrimeAnimationNotifyCompile;
+	auto* Data = NewObject<UFluxPrimeAnimationData>();
+	Data->SampleRate = 30.0f;
+	Data->NumFrames = 101;
+	Data->Animations.SetNum(2);
+	Data->Animations[0].StartFrame = Data->Animations[0].EndFrame = 0;
+	Data->Animations[1].StartFrame = 1;
+	Data->Animations[1].EndFrame = 100;
+	Data->DataAnimations.SetNum(2);
+	auto& Walk = Data->DataAnimations[0];
+	auto& Attack = Data->DataAnimations[1];
+	Walk.StateTag = TAG_AnimationMappingWalk;
+	Attack.StateTag = TAG_AnimationMappingAttack;
+	Walk.Variants.SetNum(2);
+	auto& LongClip = Walk.Variants[1];
+	LongClip.AnimationIndex = 1;
+	LongClip.AnimationStartFrame = 1;
+	LongClip.AnimationEndFrame = 100;
+	Attack.Variants.Add(LongClip);
+
+	TArray<TObjectPtr<UFluxPrimeAnimationData>> Resolved;
+	Resolved.Add(Data);
+	FCompiledAnimationTable Compiled;
+	const auto Recompile = [&]()
+	{
+		return Compile(Resolved, [](FGameplayTag Tag) { return Tag == TAG_AnimationMappingWalk ? 1 : 2; },
+			FGetNotifyID(), 3, Compiled);
+	};
+	const auto Pick = [&](int32 State, uint32 Serial)
+	{
+		return SelectClip(Compiled, 12345u, 0, 6789u, State, Serial);
+	};
+	if (!TestTrue(TEXT("Single and equal weights compile"), Recompile().bSuccess)) return false;
+	TestTrue(TEXT("Uniform choices have no sampler storage"), Compiled.FlatSamplers.IsEmpty());
+	TestEqual(TEXT("Unauthored slot cannot select"), Pick(0, 0), INDEX_NONE);
+	TestEqual(TEXT("Invalid state cannot select"), Pick(3, 0), INDEX_NONE);
+	TestEqual(TEXT("Single clip returns its nonzero start"), Pick(2, 0), 2);
+	TestEqual(TEXT("Single clip ignores all draw inputs"), SelectClip(Compiled, 0, 0, 0, 2, MAX_uint32), 2);
+
+	constexpr int32 DrawCount = 16384;
+	int32 ShortPicks = 0;
+	bool bRepeated = false;
+	int32 Previous = INDEX_NONE;
+	for (int32 Serial = 0; Serial < DrawCount; ++Serial)
+	{
+		const int32 Clip = Pick(1, Serial);
+		if (Clip != 0 && Clip != 1)
+		{
+			AddError(FString::Printf(TEXT("Equal draw %d escaped its state with index %d."), Serial, Clip));
+			return false;
+		}
+		if (Clip == 0) ++ShortPicks;
+		if (Clip == Previous) bRepeated = true;
+		Previous = Clip;
+	}
+	TestTrue(TEXT("One and 100 frames have equal entry odds"), FMath::Abs(ShortPicks - DrawCount / 2) < DrawCount / 50);
+	TestTrue(TEXT("Adjacent serials may repeat the same clip"), bRepeated);
+
+	Walk.Variants[1].Weight = 3.0f;
+	Attack.Variants.Add(Walk.Variants[0]);
+	Attack.Variants.Add(LongClip);
+	Attack.Variants[1].Weight = 2.0f;
+	Attack.Variants[2].Weight = 5.0f;
+	if (!TestTrue(TEXT("Two weighted slices compile"), Recompile().bSuccess)) return false;
+	TestEqual(TEXT("One alias per weighted clip"), Compiled.FlatSamplers.Num(), 5);
+	TestEqual(TEXT("First sampler starts at zero"), Compiled.Table.StateClipRanges[1].SamplerOffset, 0);
+	TestEqual(TEXT("Second sampler follows the first"), Compiled.Table.StateClipRanges[2].SamplerOffset, 2);
+	int32 Hits[3] = {};
+	TArray<int32> Replay;
+	Replay.Reserve(DrawCount);
+	for (int32 Serial = 0; Serial < DrawCount; ++Serial)
+	{
+		const int32 Clip = Pick(2, Serial);
+		if (Clip < 2 || Clip >= 5)
+		{
+			AddError(FString::Printf(TEXT("Weighted draw %d escaped its state with index %d."), Serial, Clip));
+			return false;
+		}
+		++Hits[Clip - 2];
+		Replay.Add(Clip);
+	}
+	TestTrue(TEXT("Weight one receives about one eighth"), FMath::Abs(Hits[0] - DrawCount / 8) < DrawCount / 50);
+	TestTrue(TEXT("Weight two receives about two eighths"), FMath::Abs(Hits[1] - DrawCount / 4) < DrawCount / 50);
+	TestTrue(TEXT("Weight five receives about five eighths"), FMath::Abs(Hits[2] - DrawCount * 5 / 8) < DrawCount / 50);
+	// Reverse the durations without changing the weights, then replay the same entries in reverse order.
+	Data->Animations[0].EndFrame = 99;
+	Data->Animations[1].StartFrame = 100;
+	for (auto& Definition : Data->DataAnimations)
+	{
+		for (auto& Variant : Definition.Variants)
+		{
+			const auto& Bake = Data->Animations[Variant.AnimationIndex];
+			Variant.AnimationStartFrame = Bake.StartFrame;
+			Variant.AnimationEndFrame = Bake.EndFrame;
+		}
+	}
+	if (!TestTrue(TEXT("Weighted recompile succeeds"), Recompile().bSuccess)) return false;
+	for (int32 Serial = DrawCount - 1; Serial >= 0; --Serial)
+	{
+		if (Pick(2, Serial) != Replay[Serial])
+		{
+			AddError(FString::Printf(TEXT("Entry %d changed with duration or call order."), Serial));
+			return false;
+		}
+	}
+
+	const float InvalidWeights[] = {
+		0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()
+	};
+	for (float Weight : InvalidWeights)
+	{
+		Attack.Variants[1].Weight = Weight;
+		const auto Result = Recompile();
+		TestFalse(TEXT("Invalid weight fails compilation"), Result.bSuccess);
+		TestTrue(TEXT("Weight error identifies the variant"), !Result.Errors.IsEmpty()
+			&& Result.Errors[0].Field == TEXT("DataAnimations[1].Variants[1].Weight"));
+		TestTrue(TEXT("Failed compile clears clips and samplers"), Compiled.Table.FlatClips.IsEmpty()
+			&& Compiled.FlatSamplers.IsEmpty());
+		TestEqual(TEXT("No stale selection"), Pick(2, 0), INDEX_NONE);
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationPauseClockTest, "FluxPrime.Pause.AnimationClock",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
