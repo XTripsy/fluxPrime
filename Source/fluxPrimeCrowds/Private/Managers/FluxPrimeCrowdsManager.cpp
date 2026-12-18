@@ -202,7 +202,8 @@ void UFluxPrimeCrowdsManager::Initialize()
 		UFluxPrimeCrowdsIdentity* identity = ResolvedCrowdIdentities[i];
 		ResolvedAnimationData.Add(CrowdsAnimationSoftRef.FindChecked(identity->Identity).Get());
 	}
-	
+
+	FFluxPrimeGlobalTagSnapshot globalTags;
 	for (int i = 0; i < entityCatalogCount; ++i)
 	{
 		UFluxPrimeCrowdsIdentity* identity = ResolvedCrowdIdentities[i];
@@ -212,17 +213,10 @@ void UFluxPrimeCrowdsManager::Initialize()
 			RegisterStateID(pairState.IdentityState);
 		}
 		
-		if (UFluxPrimeAnimationData* dataAnim = CrowdsAnimationSoftRef.FindChecked(identity->Identity).Get())
-		{
-			for (auto& pairAnimation : dataAnim->DataAnimations)
-			{
-				for (const FFluxCrowdsAnimationNotify& pairNotify : pairAnimation.Notifies)
-				{
-					RegisterNotifyID(pairNotify.AnimationNotifyTag);
-				}
-			}
-		}
+		identity->GetGlobalTags(globalTags);
 	}
+	// GetNotifyID uses the array index. Adopt the same first-seen order as profile validation.
+	NotifyID = MoveTemp(globalTags.NotifyTags);
 	
 	InitializedModules();
 }

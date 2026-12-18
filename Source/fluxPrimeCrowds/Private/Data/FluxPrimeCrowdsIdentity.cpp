@@ -51,12 +51,17 @@ void UFluxPrimeCrowdsIdentity::GetGlobalTags(FFluxPrimeGlobalTagSnapshot& Out) c
 
 	for (int32 DefinitionIndex = 0; DefinitionIndex < Animation->DataAnimations.Num(); ++DefinitionIndex)
 	{
-		const FFluxPrimeAnimationDefinition& Definition = Animation->DataAnimations[DefinitionIndex];
-		for (int32 NotifyIndex = 0; NotifyIndex < Definition.Notifies.Num(); ++NotifyIndex)
+		const auto Variants = UFluxPrimeAnimationData::GetEffectiveVariants(Animation->DataAnimations[DefinitionIndex]);
+		for (int32 VariantIndex = 0; VariantIndex < Variants.Num(); ++VariantIndex)
 		{
-			FluxPrimeCapabilities::AddNotifyTag(Out, Definition.Notifies[NotifyIndex].AnimationNotifyTag,
-				FString::Printf(TEXT("Animation.DataAnimations[%d].Notifies[%d]"),
-					DefinitionIndex, NotifyIndex));
+			const auto& Notifies = Variants[VariantIndex].Notifies;
+			for (int32 NotifyIndex = 0; NotifyIndex < Notifies.Num(); ++NotifyIndex)
+			{
+				const FGameplayTag Tag = Notifies[NotifyIndex].AnimationNotifyTag;
+				FluxPrimeCapabilities::AddNotifyTag(Out, Tag, Tag.IsValid() ? FString() :
+					FString::Printf(TEXT("Animation.DataAnimations[%d].Variants[%d].Notifies[%d].AnimationNotifyTag"),
+						DefinitionIndex, VariantIndex, NotifyIndex));
+			}
 		}
 	}
 }

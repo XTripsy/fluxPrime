@@ -108,16 +108,45 @@ public:
 		Out.bServer = AvailableOnLocalServer;
 		Out.bClient = AvailableOnLocalClient;
 
-		for (const FInstancedStruct& NotifyFragment : NotifyFragments)
+		bool bRequiresAbilityExecutor = false;
+		for (int32 Index = 0; Index < NotifyFragments.Num(); ++Index)
 		{
-			if (NotifyFragment.GetPtr<FFluxPrimeCrowdsNotifyAbility>())
+			const FInstancedStruct& Fragment = NotifyFragments[Index];
+			const FFluxPrimeNotifyBase* Handler = Fragment.GetPtr<FFluxPrimeNotifyBase>();
+			if (!Handler) continue;
+
+			const bool bAbility = Fragment.GetPtr<FFluxPrimeCrowdsNotifyAbility>() != nullptr;
+			bRequiresAbilityExecutor = bRequiresAbilityExecutor || bAbility;
+			const bool bGameplay = bAbility || Fragment.GetPtr<FFluxPrimeCrowdsNotifyDead>();
+			const UScriptStruct* Type = Fragment.GetScriptStruct();
+			// Only the known presentation handlers prove a tag cosmetic. Keep conflicts visible.
+			const bool bCosmetic = Type == FFluxPrimeCrowdsNotifySpawnSFX::StaticStruct()
+				|| Type == FFluxPrimeCrowdsNotifySpawnVFX::StaticStruct();
+			const FGameplayTag Tag = Handler->GetNotifyTag();
+			if ((!bGameplay && !bCosmetic) || !Tag.IsValid()) continue;
+
+			FFluxPrimeTagFact Fact;
+			Fact.Tag = Tag;
+			Fact.Owner = Type->GetName();
+			Fact.Field = FString::Printf(TEXT("NotifyFragments[%d].NotifyTag"), Index);
+			if (Out.bServer)
 			{
-				FFluxPrimeCapabilityFact Cap;
-				Cap.Capability = FName(TEXT("AbilityExecutor"));
-				Cap.Field = TEXT("SystemFragments");
-				Out.RequiredCapabilities.Add(MoveTemp(Cap));
-				break;
+				Fact.Role = EFluxPrimeConfigRole::Server;
+				(bGameplay ? Out.GameplayNotifyTags : Out.CosmeticNotifyTags).Add(Fact);
 			}
+			if (Out.bClient && bCosmetic)
+			{
+				Fact.Role = EFluxPrimeConfigRole::Client;
+				Out.CosmeticNotifyTags.Add(MoveTemp(Fact));
+			}
+		}
+
+		if (bRequiresAbilityExecutor)
+		{
+			FFluxPrimeCapabilityFact Cap;
+			Cap.Capability = FName(TEXT("AbilityExecutor"));
+			Cap.Field = TEXT("SystemFragments");
+			Out.RequiredCapabilities.Add(MoveTemp(Cap));
 		}
 	}
 };
