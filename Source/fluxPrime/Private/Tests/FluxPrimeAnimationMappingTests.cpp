@@ -73,27 +73,35 @@ struct FAnimationMappingFixture
 		Components[0]->AddInstance(FTransform::Identity);
 
 		UFluxPrimeAnimationData* Animation = NewObject<UFluxPrimeAnimationData>();
+		Animation->SampleRate = 30.0f;
+		Animation->NumFrames = 31;
+		Animation->Animations.SetNum(2);
+		Animation->Animations[0].EndFrame = 10;
+		Animation->Animations[1].StartFrame = 20;
+		Animation->Animations[1].EndFrame = 30;
 		Animation->DataAnimations.SetNum(2);
 
 		FFluxPrimeAnimationDefinition& Walk = Animation->DataAnimations[0];
 		Walk.StateTag = TAG_AnimationMappingWalk;
-		Walk.AnimationStartFrame = 0;
-		Walk.AnimationEndFrame = 10;
+		auto& WalkClip = Walk.Variants.AddDefaulted_GetRef();
+		WalkClip.AnimationEndFrame = 10;
 		Walk.AnimationForceNotify = true;
-		FFluxCrowdsAnimationNotify& WalkNotify = Walk.Notifies.AddDefaulted_GetRef();
+		FFluxCrowdsAnimationNotify& WalkNotify = WalkClip.Notifies.AddDefaulted_GetRef();
 		WalkNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
 		WalkNotify.AnimationNotifyFrame = 5;
 		if (DuplicateNotify)
 		{
-			FFluxCrowdsAnimationNotify& SecondNotify = Walk.Notifies.AddDefaulted_GetRef();
+			FFluxCrowdsAnimationNotify& SecondNotify = WalkClip.Notifies.AddDefaulted_GetRef();
 			SecondNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
 			SecondNotify.AnimationNotifyFrame = 5;
 		}
 
 		FFluxPrimeAnimationDefinition& Attack = Animation->DataAnimations[1];
 		Attack.StateTag = MissingState ? TAG_AnimationMappingMissing : TAG_AnimationMappingAttack;
-		Attack.AnimationStartFrame = 20;
-		Attack.AnimationEndFrame = 30;
+		auto& AttackClip = Attack.Variants.AddDefaulted_GetRef();
+		AttackClip.AnimationIndex = 1;
+		AttackClip.AnimationStartFrame = 20;
+		AttackClip.AnimationEndFrame = 30;
 		Animations.Add(Animation);
 
 		FFluxPrimeAnimationSystemsContext Context;
@@ -190,6 +198,7 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 	FFluxPrimeAnimationSystem system;
 	TArray<TObjectPtr<UFluxPrimeAnimationData>> resolved;
 
+	AddExpectedError(TEXT("Expected 1 to 128 animation archetypes"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestFalse(TEXT("Empty catalog cannot resolve a mapping"), system.InitializeAnimationMapping(resolved, 4));
 
 	resolved.Add(nullptr);
@@ -198,6 +207,8 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 
 	resolved.Reset();
 	resolved.Add(NewObject<UFluxPrimeAnimationData>(outer));
+	resolved[0]->NumFrames = 1;
+	resolved[0]->Animations.SetNum(1);
 	TestTrue(TEXT("A fully resolved archetype set builds a mapping"), system.InitializeAnimationMapping(resolved, 4));
 	TestEqual(TEXT("Animation arrays are sized by the global state count"),
 		system.GetRuntimeAnimationMapping()[0].AnimationStart.Num(), 4);
@@ -220,6 +231,30 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("Unused global id 3 is a hole"), Mapping.AnimationStateValid[3]);
 		TestFalse(TEXT("Unused global id 4 is a hole"), Mapping.AnimationStateValid[4]);
 		TestTrue(TEXT("Attack marks its global id valid"), Mapping.AnimationStateValid[5]);
+
+		const auto& Table = Fixture.System.GetRuntimeNotifyTable();
+		TestEqual(TEXT("The compiled attack uses the second bake"), Table.FlatClips[Table.StateClipRanges[5].Start].VATIndex, 1);
+		TestEqual(TEXT("Walk has a single compatibility slice"), Table.GetRange(0, 2).Count, 1);
+		auto& Variants = Fixture.Animations[0]->DataAnimations[1].Variants;
+		const auto AttackCopy = Variants[0];
+		Variants.Add(AttackCopy);
+		AddExpectedError(TEXT("requires variant playback"), EAutomationExpectedErrorFlags::Contains, 1);
+		TestFalse(TEXT("Multi-clip playback stays gated"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
+		TestTrue(TEXT("No partial compatibility mapping"), Fixture.System.GetRuntimeAnimationMapping().IsEmpty());
+		TestTrue(TEXT("No stale playback clips"), Table.FlatClips.IsEmpty());
+		Variants.SetNum(1);
+		TestTrue(TEXT("Single clip reinitializes"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
+		Fixture.Animations[0]->SampleRate = 24.0f;
+		AddExpectedError(TEXT("differs from SourceFrameRate"), EAutomationExpectedErrorFlags::Contains, 1);
+		TestFalse(TEXT("Sample rate mismatch fails"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
+		TestTrue(TEXT("Failed rate check clears notifies"), Table.FlatNotifies.IsEmpty());
+		Fixture.Animations[0]->SampleRate = 30.0f;
+		TestTrue(TEXT("Corrected rate reinitializes"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
+		Variants.Reset();
+		AddExpectedError(TEXT("DataAnimations[1].Variants"), EAutomationExpectedErrorFlags::Contains, 1, /* IsRegex */ false);
+		TestFalse(TEXT("Empty state cannot revive legacy frames"), Fixture.System.InitializeAnimationMapping(Fixture.Animations, 6));
+		TestTrue(TEXT("Failed compile clears mapping"), Fixture.System.GetRuntimeAnimationMapping().IsEmpty());
+		TestTrue(TEXT("Failed compile clears table"), Table.StateClipRanges.IsEmpty());
 	}
 
 	{

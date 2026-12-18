@@ -77,15 +77,23 @@ struct FAnimationRelocationFixture
 			Components.Add(Component);
 
 			UFluxPrimeAnimationData* AnimData = NewObject<UFluxPrimeAnimationData>();
+			AnimData->SampleRate = 30.0f;
+			AnimData->NumFrames = 130;
+			AnimData->Animations.SetNum(2);
 			AnimData->DataAnimations.SetNum(2);
 			for (int32 State = 0; State < 2; ++State)
 			{
 				auto& Definition = AnimData->DataAnimations[State];
 				Definition.StateTag = State == 0 ? TAG_RelocationState : TAG_RelocationAnim;
-				Definition.AnimationStartFrame = State * 100;
-				Definition.AnimationEndFrame = State * 100 + 29;
+				auto& Bake = AnimData->Animations[State];
+				Bake.StartFrame = State * 100;
+				Bake.EndFrame = State * 100 + 29;
+				auto& Clip = Definition.Variants.AddDefaulted_GetRef();
+				Clip.AnimationIndex = State;
+				Clip.AnimationStartFrame = Bake.StartFrame;
+				Clip.AnimationEndFrame = Bake.EndFrame;
 				Definition.AnimationForceNotify = true;
-				FFluxCrowdsAnimationNotify& Notify = Definition.Notifies.AddDefaulted_GetRef();
+				FFluxCrowdsAnimationNotify& Notify = Clip.Notifies.AddDefaulted_GetRef();
 				Notify.AnimationNotifyTag = TAG_RelocationNotify;
 				Notify.AnimationNotifyFrame = State * 100 + 15;
 			}

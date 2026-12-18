@@ -21,13 +21,7 @@ struct FFluxPrimeAnimationNotifyCompileResult
 	TArray<FFluxPrimeAnimationNotifyCompileError> Errors;
 };
 
-/**
- * Pure authoring -> runtime compile step.
- *
- * Resolves authored notify tags to runtime ids, packs every (archetype, state)
- * slice into one contiguous flat buffer, and sorts each slice by frame.
- * No world, no datastores, no UObject ownership: safe to unit test.
- */
+/** Compile in slot order, then authored variant order. Publish only a complete table. */
 namespace FluxPrimeAnimationNotifyCompile
 {
 	inline void AddError(FFluxPrimeAnimationNotifyCompileResult& Result, int32 Archetype,
@@ -40,6 +34,77 @@ namespace FluxPrimeAnimationNotifyCompile
 		Error.Message = MoveTemp(Message);
 	}
 
+	inline void ValidateBake(const UFluxPrimeAnimationData& Data, int32 Archetype,
+		FFluxPrimeAnimationNotifyCompileResult& Result)
+	{
+		if (!FMath::IsFinite(Data.SampleRate) || Data.SampleRate <= 0.0f)
+		{
+			AddError(Result, Archetype, {}, TEXT("SampleRate"), TEXT("Expected a finite positive VAT sample rate."));
+		}
+		if (Data.NumFrames < 1 || Data.NumFrames > MAX_uint16)
+		{
+			AddError(Result, Archetype, {}, TEXT("NumFrames"),
+				FString::Printf(TEXT("Baked VAT frame count %d is outside [1, 65535]."), Data.NumFrames));
+		}
+		if (Data.Animations.IsEmpty())
+		{
+			AddError(Result, Archetype, {}, TEXT("Animations"), TEXT("No baked VAT clips."));
+		}
+		for (int32 Index = 0; Index < Data.Animations.Num(); ++Index)
+		{
+			const auto& Bake = Data.Animations[Index];
+			if (Bake.StartFrame < 0 || Bake.EndFrame < Bake.StartFrame || Bake.EndFrame >= Data.NumFrames)
+			{
+				AddError(Result, Archetype, {}, FString::Printf(TEXT("Animations[%d]"), Index),
+					FString::Printf(TEXT("Invalid baked range [%d, %d] for %d frames."),
+						Bake.StartFrame, Bake.EndFrame, Data.NumFrames));
+			}
+		}
+	}
+
+	inline void EmitClip(const FFluxPrimeAnimationVariant& Variant, const FString& Field,
+		int32 Archetype, const FGameplayTag& StateTag, const FGetNotifyID& GetNotifyID,
+		FFluxPrimeRuntimeAnimationNotifyTable& Table, FFluxPrimeAnimationNotifyCompileResult& Result)
+	{
+		auto& Clip = Table.FlatClips.AddDefaulted_GetRef();
+		Clip.VATIndex = Variant.AnimationIndex;
+		Clip.StartFrame = static_cast<uint16>(Variant.AnimationStartFrame);
+		Clip.EndFrame = static_cast<uint16>(Variant.AnimationEndFrame);
+		auto& Range = Clip.NotifyRange;
+		Range.Start = Table.FlatNotifies.Num();
+		for (int32 Index = 0; Index < Variant.Notifies.Num(); ++Index)
+		{
+			const auto& Notify = Variant.Notifies[Index];
+			const int32 ID = GetNotifyID.IsSet() && Notify.AnimationNotifyTag.IsValid()
+				? GetNotifyID(Notify.AnimationNotifyTag) : INDEX_NONE;
+			if (ID < 0)
+			{
+				AddError(Result, Archetype, StateTag, Field + FString::Printf(TEXT(".Notifies[%d].AnimationNotifyTag"), Index),
+					FString::Printf(TEXT("Notify tag '%s' is not registered."), *Notify.AnimationNotifyTag.ToString()));
+				continue;
+			}
+			if (Notify.AnimationNotifyFrame < Clip.StartFrame || Notify.AnimationNotifyFrame > Clip.EndFrame)
+			{
+				AddError(Result, Archetype, StateTag, Field + FString::Printf(TEXT(".Notifies[%d].AnimationNotifyFrame"), Index),
+					FString::Printf(TEXT("Notify frame %d is outside clip [%d, %d]."),
+						Notify.AnimationNotifyFrame, Clip.StartFrame, Clip.EndFrame));
+				continue;
+			}
+			auto& Runtime = Table.FlatNotifies.AddDefaulted_GetRef();
+			Runtime.AnimationNotifyID = ID;
+			Runtime.AnimationNotifyFrame = Notify.AnimationNotifyFrame;
+		}
+		Range.Count = Table.FlatNotifies.Num() - Range.Start;
+		if (Range.Count > 1)
+		{
+			Algo::StableSort(MakeArrayView(&Table.FlatNotifies[Range.Start], Range.Count),
+				[](const FFluxCrowdsRuntimeAnimationNotify& A, const FFluxCrowdsRuntimeAnimationNotify& B)
+				{
+					return A.AnimationNotifyFrame < B.AnimationNotifyFrame;
+				});
+		}
+	}
+
 	inline FFluxPrimeAnimationNotifyCompileResult Compile(
 		const TArray<TObjectPtr<UFluxPrimeAnimationData>>& ResolvedAnimationData,
 		const FGetStateID& GetStateID,
@@ -49,178 +114,137 @@ namespace FluxPrimeAnimationNotifyCompile
 	{
 		FFluxPrimeAnimationNotifyCompileResult Result;
 		Out = FFluxPrimeRuntimeAnimationNotifyTable();
-
-		if (GlobalStateCount <= 0)
+		if (GlobalStateCount <= 0 || GlobalStateCount > FluxPrimeMaxGlobalStateCount)
 		{
-			AddError(Result, INDEX_NONE, FGameplayTag(), TEXT("GlobalStateCount"),
-				TEXT("Animation notify compile needs a non-empty global state table."));
-			return Result;
-		}
-
-		if (GlobalStateCount > FluxPrimeMaxGlobalStateCount)
-		{
-			AddError(Result, INDEX_NONE, FGameplayTag(), TEXT("GlobalStateCount"),
-				FString::Printf(TEXT("Animation notify compile global state count %d exceeds the int8 runtime ")
-					TEXT("carrier limit of %d."), GlobalStateCount, FluxPrimeMaxGlobalStateCount));
+			AddError(Result, INDEX_NONE, {}, TEXT("GlobalStateCount"),
+				FString::Printf(TEXT("Global state count %d is empty or exceeds the int8 runtime carrier limit of %d."),
+					GlobalStateCount, FluxPrimeMaxGlobalStateCount));
 			return Result;
 		}
 
 		const int32 ArchetypeCount = ResolvedAnimationData.Num();
-		Out.GlobalStateCount = GlobalStateCount;
-		Out.StateRanges.SetNumZeroed(ArchetypeCount * GlobalStateCount);
-		Out.FlatNotifies.Reset();
-
-		struct FSelectedDefinition
+		if (ArchetypeCount == 0 || ArchetypeCount > MAX_int8 + 1)
 		{
-			const FFluxPrimeAnimationDefinition* Definition = nullptr;
-			int32 DefinitionIndex = INDEX_NONE;
-		};
+			AddError(Result, INDEX_NONE, {}, TEXT("ResolvedAnimationData"),
+				TEXT("Expected 1 to 128 animation archetypes for int8 indexing."));
+			return Result;
+		}
 
-		TArray<FSelectedDefinition> Selected;
-		Selected.SetNum(ArchetypeCount * GlobalStateCount);
-
-		// Pass 1: resolve one definition per (archetype, state). Last duplicate wins.
+		const int32 SlotCount = static_cast<int32>(int64(ArchetypeCount) * GlobalStateCount);
+		TArray<int32> DefinitionIndices;
+		DefinitionIndices.Init(INDEX_NONE, SlotCount);
+		int64 TotalClips = 0;
+		int64 TotalNotifies = 0;
 		for (int32 Archetype = 0; Archetype < ArchetypeCount; ++Archetype)
 		{
-			const UFluxPrimeAnimationData* AnimationData = ResolvedAnimationData[Archetype];
-			if (!AnimationData)
+			const UFluxPrimeAnimationData* Data = ResolvedAnimationData[Archetype];
+			if (!Data)
 			{
-				AddError(Result, Archetype, FGameplayTag(), TEXT("AnimationData"),
-					FString::Printf(TEXT("Animation notify compile archetype %d has no resolved animation asset."),
-						Archetype));
+				AddError(Result, Archetype, {}, TEXT("AnimationData"), TEXT("no animation asset is resolved."));
 				continue;
 			}
+			ValidateBake(*Data, Archetype, Result);
 
-			for (int32 DefinitionIndex = 0; DefinitionIndex < AnimationData->DataAnimations.Num(); ++DefinitionIndex)
+			for (int32 Index = 0; Index < Data->DataAnimations.Num(); ++Index)
 			{
-				const FFluxPrimeAnimationDefinition& Definition = AnimationData->DataAnimations[DefinitionIndex];
-				const FString Field = FString::Printf(TEXT("DataAnimations[%d]"), DefinitionIndex);
-
-				if (!GetStateID.IsSet())
+				const auto& Definition = Data->DataAnimations[Index];
+				const FGameplayTag Tag = Definition.StateTag;
+				const FString Field = FString::Printf(TEXT("DataAnimations[%d]"), Index);
+				const int32 State = GetStateID.IsSet() && Tag.IsValid() ? GetStateID(Tag) : INDEX_NONE;
+				if (State < 0 || State >= GlobalStateCount)
 				{
-					AddError(Result, Archetype, Definition.StateTag, Field,
-						TEXT("Animation notify compile needs a state-id resolver."));
+					AddError(Result, Archetype, Tag, Field + TEXT(".StateTag"),
+						TEXT("State is not registered in the global state table."));
 					continue;
 				}
 
-				const int32 StateID = GetStateID(Definition.StateTag);
-				if (StateID == INDEX_NONE || StateID < 0 || StateID >= GlobalStateCount)
+				int32& Existing = DefinitionIndices[Archetype * GlobalStateCount + State];
+				if (Existing != INDEX_NONE)
 				{
-					AddError(Result, Archetype, Definition.StateTag, Field,
-						FString::Printf(TEXT("Animation notify compile archetype %d: state tag '%s' is not ")
-							TEXT("registered in the global state table (count %d)."),
-							Archetype, *Definition.StateTag.ToString(), GlobalStateCount));
+					AddError(Result, Archetype, Tag, Field + TEXT(".StateTag"),
+						FString::Printf(TEXT("Duplicate state slot %d already authored at DataAnimations[%d].StateTag."),
+							State, Existing));
 					continue;
 				}
+				Existing = Index;
 
-				if (Definition.AnimationStartFrame < 0 ||
-					Definition.AnimationEndFrame < Definition.AnimationStartFrame)
+				const auto Variants = UFluxPrimeAnimationData::GetEffectiveVariants(Definition);
+				TotalClips += Variants.Num();
+				if (Variants.IsEmpty() || TotalClips > MAX_int32)
 				{
-					AddError(Result, Archetype, Definition.StateTag, Field,
-						FString::Printf(TEXT("Animation notify compile archetype %d: state '%s' has invalid ")
-							TEXT("frames %d-%d."), Archetype, *Definition.StateTag.ToString(),
-							Definition.AnimationStartFrame, Definition.AnimationEndFrame));
-					continue;
+					AddError(Result, Archetype, Tag, Field + TEXT(".Variants"),
+						TEXT("Expected at least one variant and an int32 flat clip count."));
+					return Result;
 				}
-
-				FSelectedDefinition& Slot = Selected[Archetype * GlobalStateCount + StateID];
-				Slot.Definition = &Definition;
-				Slot.DefinitionIndex = DefinitionIndex;
-			}
-		}
-
-		// Pass 2: validate notifies and count the flat buffer size.
-		int32 TotalNotifies = 0;
-		for (int32 SlotIndex = 0; SlotIndex < Selected.Num(); ++SlotIndex)
-		{
-			const FSelectedDefinition& Slot = Selected[SlotIndex];
-			if (!Slot.Definition) continue;
-
-			const int32 Archetype = SlotIndex / GlobalStateCount;
-			FFluxPrimeRuntimeNotifyRange& Range = Out.StateRanges[SlotIndex];
-			Range.Start = 0;
-			Range.Count = 0;
-
-			for (int32 NotifyIndex = 0; NotifyIndex < Slot.Definition->Notifies.Num(); ++NotifyIndex)
-			{
-				const FFluxCrowdsAnimationNotify& Notify = Slot.Definition->Notifies[NotifyIndex];
-				if (!Notify.AnimationNotifyTag.IsValid()) continue;
-
-				const FString Field = FString::Printf(TEXT("DataAnimations[%d].Notifies[%d]"),
-					Slot.DefinitionIndex, NotifyIndex);
-
-				if (!GetNotifyID.IsSet())
+				for (int32 Ordinal = 0; Ordinal < Variants.Num(); ++Ordinal)
 				{
-					AddError(Result, Archetype, Slot.Definition->StateTag, Field,
-						TEXT("Animation notify compile needs a notify-id resolver."));
-					continue;
-				}
-
-				if (GetNotifyID(Notify.AnimationNotifyTag) == INDEX_NONE)
-				{
-					AddError(Result, Archetype, Slot.Definition->StateTag, Field,
-						FString::Printf(TEXT("Animation notify compile: notify tag '%s' is not registered."),
-							*Notify.AnimationNotifyTag.ToString()));
-					continue;
-				}
-
-				if (Notify.AnimationNotifyFrame < Slot.Definition->AnimationStartFrame ||
-					Notify.AnimationNotifyFrame > Slot.Definition->AnimationEndFrame)
-				{
-					AddError(Result, Archetype, Slot.Definition->StateTag, Field,
-						FString::Printf(TEXT("Animation notify compile: notify '%s' frame %d is outside clip %d-%d."),
-							*Notify.AnimationNotifyTag.ToString(), Notify.AnimationNotifyFrame,
-							Slot.Definition->AnimationStartFrame, Slot.Definition->AnimationEndFrame));
-					continue;
-				}
-
-				++Range.Count;
-				++TotalNotifies;
-			}
-		}
-
-		// Pass 3: fill the flat buffer and sort each slice by frame.
-		Out.FlatNotifies.SetNum(TotalNotifies);
-		int32 Cursor = 0;
-
-		for (int32 SlotIndex = 0; SlotIndex < Selected.Num(); ++SlotIndex)
-		{
-			const FSelectedDefinition& Slot = Selected[SlotIndex];
-			FFluxPrimeRuntimeNotifyRange& Range = Out.StateRanges[SlotIndex];
-			Range.Start = Cursor;
-
-			if (Slot.Definition && GetNotifyID.IsSet())
-			{
-				for (const FFluxCrowdsAnimationNotify& Notify : Slot.Definition->Notifies)
-				{
-					if (!Notify.AnimationNotifyTag.IsValid()) continue;
-
-					const int32 NotifyID = GetNotifyID(Notify.AnimationNotifyTag);
-					if (NotifyID == INDEX_NONE) continue;
-					if (Notify.AnimationNotifyFrame < Slot.Definition->AnimationStartFrame ||
-						Notify.AnimationNotifyFrame > Slot.Definition->AnimationEndFrame) continue;
-
-					FFluxCrowdsRuntimeAnimationNotify& RuntimeNotify = Out.FlatNotifies[Cursor++];
-					RuntimeNotify.AnimationNotifyID = NotifyID;
-					RuntimeNotify.AnimationNotifyFrame = Notify.AnimationNotifyFrame;
-				}
-			}
-
-			Range.Count = Cursor - Range.Start;
-
-			if (Range.Count > 1)
-			{
-				Algo::StableSort(
-					MakeArrayView(&Out.FlatNotifies[Range.Start], Range.Count),
-					[](const FFluxCrowdsRuntimeAnimationNotify& A, const FFluxCrowdsRuntimeAnimationNotify& B)
+					const auto& Variant = Variants[Ordinal];
+					const FString ClipField = Field + FString::Printf(TEXT(".Variants[%d]"), Ordinal);
+					if (!FMath::IsFinite(Variant.Weight) || Variant.Weight <= 0.0f)
 					{
-						return A.AnimationNotifyFrame < B.AnimationNotifyFrame;
-					});
+						AddError(Result, Archetype, Tag, ClipField + TEXT(".Weight"), TEXT("Expected a finite positive weight."));
+					}
+					if (!Data->Animations.IsValidIndex(Variant.AnimationIndex))
+					{
+						AddError(Result, Archetype, Tag, ClipField + TEXT(".AnimationIndex"), TEXT("Unknown baked VAT index."));
+						continue;
+					}
+					const auto& Bake = Data->Animations[Variant.AnimationIndex];
+					if (Variant.AnimationStartFrame != Bake.StartFrame || Variant.AnimationEndFrame != Bake.EndFrame)
+					{
+						AddError(Result, Archetype, Tag, ClipField,
+							FString::Printf(TEXT("Cached range [%d, %d] differs from baked range [%d, %d]."),
+								Variant.AnimationStartFrame, Variant.AnimationEndFrame, Bake.StartFrame, Bake.EndFrame));
+					}
+					TotalNotifies += Variant.Notifies.Num();
+					if (TotalNotifies > MAX_int32)
+					{
+						AddError(Result, Archetype, Tag, ClipField + TEXT(".Notifies"), TEXT("Flat notify count exceeds int32."));
+						return Result;
+					}
+				}
 			}
 		}
+		if (!Result.Errors.IsEmpty()) return Result;
 
-		check(Cursor == TotalNotifies);
-		Result.bSuccess = Result.Errors.IsEmpty();
+		FFluxPrimeRuntimeAnimationNotifyTable Table;
+		Table.GlobalStateCount = GlobalStateCount;
+		Table.StateClipRanges.SetNum(SlotCount);
+		Table.StateRanges.SetNum(SlotCount);
+		Table.FlatClips.Reserve(static_cast<int32>(TotalClips));
+		Table.FlatNotifies.Reserve(static_cast<int32>(TotalNotifies));
+		for (int32 Slot = 0; Slot < SlotCount; ++Slot)
+		{
+			const int32 Index = DefinitionIndices[Slot];
+			if (Index == INDEX_NONE) continue;
+
+			const int32 Archetype = Slot / GlobalStateCount;
+			const auto& Definition = ResolvedAnimationData[Archetype]->DataAnimations[Index];
+			const auto Variants = UFluxPrimeAnimationData::GetEffectiveVariants(Definition);
+			auto& Range = Table.StateClipRanges[Slot];
+			Range.Start = Table.FlatClips.Num();
+			Range.Count = Variants.Num();
+			Range.bForceNotify = Definition.AnimationForceNotify;
+			Range.bRerollOnLoop = Definition.bRerollOnLoop;
+			for (int32 Ordinal = 0; Ordinal < Variants.Num(); ++Ordinal)
+			{
+				EmitClip(Variants[Ordinal], FString::Printf(TEXT("DataAnimations[%d].Variants[%d]"), Index, Ordinal),
+					Archetype, Definition.StateTag, GetNotifyID, Table, Result);
+			}
+			// Legacy callers have no selected ordinal. Never expose a merged slice.
+			if (Range.Count == 1)
+			{
+				Table.StateRanges[Slot] = Table.FlatClips[Range.Start].NotifyRange;
+			}
+		}
+		if (!Result.Errors.IsEmpty()) return Result;
+		if (Table.FlatClips.Num() != TotalClips || Table.FlatNotifies.Num() != TotalNotifies)
+		{
+			AddError(Result, INDEX_NONE, {}, TEXT("DataAnimations"), TEXT("Compiled clip or notify count changed during compilation."));
+			return Result;
+		}
+		Out = MoveTemp(Table);
+		Result.bSuccess = true;
 		return Result;
 	}
 }
