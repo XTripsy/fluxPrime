@@ -184,6 +184,144 @@ struct FAnimationRelocationFixture
 };
 }
 
+#include "Modules/FluxPrimeCrowdsSpawnerModule.h"
+
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RelocationClip, "FluxPrime.Tests.Relocation.Clip");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RelocationSerial, "FluxPrime.Tests.Relocation.Serial");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RelocationCycle, "FluxPrime.Tests.Relocation.Cycle");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RelocationPending, "FluxPrime.Tests.Relocation.Pending");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RelocationRotation, "FluxPrime.Tests.Relocation.Rotation");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RelocationWaypoint, "FluxPrime.Tests.Relocation.Waypoint");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RelocationAbility, "FluxPrime.Tests.Relocation.Ability");
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationPlaybackRelocationTest, "FluxPrime.High.AnimationPlaybackRelocation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationPlaybackRelocationTest::RunTest(const FString& Parameters)
+{
+	constexpr int32 Count = 5;
+	FAnimationRelocationFixture F(true, false, 1, Count);
+	auto& Store = F.Stores[0];
+	auto* Compact = F.Module.GetSystem<FFluxPrimeCrowdsCompactSystem>();
+	auto* Animation = F.Module.GetSystem<FFluxPrimeAnimationSystem>();
+	if (!TestTrue(TEXT("Compaction and animation initialized"), Compact && Animation)) return false;
+
+	// Bind the client spawner to the same pool so reuse exercises the production reset.
+	FFluxPrimeCrowdsSpawnerModule Spawner;
+	auto& C = Spawner.DataTagConfig;
+	F.Add(C.EntityDataLocationConfig, TAG_RelocationLocation, TBaseStructure<FVector>::Get(), Count);
+	F.Add(C.EntityDataRotationConfig, TAG_RelocationRotation, TBaseStructure<FRotator>::Get(), Count);
+	F.Add(C.EntityDataCurrentWaypointLocationConfig, TAG_RelocationWaypoint, TBaseStructure<FVector>::Get(), Count);
+	F.Add(C.EntityDataStateConfig, TAG_RelocationState, FFluxPrimeWrapperInt8::StaticStruct(), Count);
+	F.Add(C.EntityDataConditionConfig, TAG_RelocationAlive, FFluxPrimeWrapperBool::StaticStruct(), Count);
+	F.Add(C.EntityDataRequestBackToPoolConfig, TAG_RelocationPool, FFluxPrimeWrapperBool::StaticStruct(), Count);
+	F.Add(C.EntityDataRequestAbilityConfig, TAG_RelocationAbility, FFluxPrimeWrapperBool::StaticStruct(), Count);
+	F.Add(C.EntityDataRequestAnimationNotifyConfig, TAG_RelocationNotify, FFluxPrimeWrapperInt32::StaticStruct(), Count);
+	F.Add(C.EntityDataStartTimeAnimationConfig, TAG_RelocationTime, FFluxPrimeWrapperFloat::StaticStruct(), Count);
+	F.Add(C.EntityDataPreviousAnimationFrameConfig, TAG_RelocationFrame, FFluxPrimeWrapperFloat::StaticStruct(), Count);
+	F.Add(C.EntityDataIdConfig, TAG_RelocationId, FFluxPrimeWrapperInt16::StaticStruct(), Count);
+	auto& Playback = C.PlaybackRows.AddDefaulted_GetRef();
+	F.Add(Playback.ActiveClipIndex, TAG_RelocationClip, FFluxPrimeWrapperInt32::StaticStruct(), Count);
+	F.Add(Playback.RestartSerial, TAG_RelocationSerial, FFluxPrimeWrapperUint32::StaticStruct(), Count);
+	F.Add(Playback.Cycle, TAG_RelocationCycle, FFluxPrimeWrapperUint32::StaticStruct(), Count);
+	F.Add(Playback.PendingSample, TAG_RelocationPending, FFluxPrimePendingAnimationSample::StaticStruct(), Count);
+	Spawner.Initialized(F.Stores, false);
+	if (!TestTrue(TEXT("Client playback bindings resolve"), Spawner.IsAllDataValid)) return false;
+
+	auto* Clips = F.Buffer<FFluxPrimeWrapperInt32>(TAG_RelocationClip);
+	auto* Serials = F.Buffer<FFluxPrimeWrapperUint32>(TAG_RelocationSerial);
+	auto* Cycles = F.Buffer<FFluxPrimeWrapperUint32>(TAG_RelocationCycle);
+	auto* Pending = F.Buffer<FFluxPrimePendingAnimationSample>(TAG_RelocationPending);
+	auto* Times = F.Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationTime);
+	auto* Frames = F.Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationFrame);
+	auto* Requests = F.Buffer<FFluxPrimeWrapperInt32>(TAG_RelocationNotify);
+	// Compact directly so playback cannot advance the cursor or consume a pending correction.
+	for (int32 Row = 0; Row < Count; ++Row)
+	{
+		Clips[Row].ValueInt32 = Row;
+		Serials[Row].ValueUint32 = 100u + Row;
+		Cycles[Row].ValueUint32 = 20u + Row;
+		Pending[Row].ClipIndex = (Row + 1) % Count;
+		Pending[Row].RestartSerial = 200u + Row;
+		Pending[Row].LocalStartSeconds = Row + 0.125f;
+		Times[Row].ValueFloat = 70000.625f + Row;
+		Frames[Row].ValueFloat = Row + 0.75f;
+		Requests[Row].ValueInt32 = 42 + Row;
+		F.Components[0]->SetCustomDataValue(Row, 3, Times[Row].ValueFloat, false);
+	}
+	auto CheckSurvivor = [&](int32 Row, int32 Original)
+	{
+		TestEqual(TEXT("Correct survivor"), int32(F.Buffer<FFluxPrimeWrapperInt16>(TAG_RelocationId)[Row].ValueInt16), Original);
+		TestEqual(TEXT("Active clip follows survivor"), Clips[Row].ValueInt32, Original);
+		TestEqual(TEXT("Serial follows survivor"), Serials[Row].ValueUint32, 100u + Original);
+		TestEqual(TEXT("Cycle follows survivor"), Cycles[Row].ValueUint32, 20u + Original);
+		TestEqual(TEXT("Pending clip remains separate"), Pending[Row].ClipIndex, (Original + 1) % Count);
+		TestEqual(TEXT("Pending serial follows survivor"), Pending[Row].RestartSerial, 200u + Original);
+		TestEqual(TEXT("Pending time follows survivor"), Pending[Row].LocalStartSeconds, Original + 0.125f);
+		TestEqual(TEXT("Start time follows survivor"), Times[Row].ValueFloat, 70000.625f + Original);
+		TestEqual(TEXT("Cursor follows survivor"), Frames[Row].ValueFloat, Original + 0.75f);
+		TestEqual(TEXT("Notify follows survivor"), Requests[Row].ValueInt32, 42 + Original);
+		const auto& Data = F.Components[0]->PerInstanceSMCustomData;
+		for (int32 Field = 0; Field < 6; ++Field)
+		{
+			const float Expected = Field == 3 ? 70000.625f + Original : Original * 100 + Field + 0.25f;
+			TestEqual(TEXT("VAT blend follows survivor"), Data[Row * 7 + Field], Expected);
+		}
+		TestEqual(TEXT("Seventh float stays in its slot"), Data[Row * 7 + 6], Row * 100 + 6.25f);
+	};
+
+	const uint32 Before = Store.GetCompactionGeneration();
+	F.Remove(0);
+	F.Remove(1);
+	Compact->ExecuteSystem(0.f, F.Stores);
+	TestEqual(TEXT("Two removals leave three rows"), Store.GetActiveEntityCount(), 3);
+	TestEqual(TEXT("Generation advances per swap"), Store.GetCompactionGeneration(), Before + 2u);
+	const auto Stats = Animation->GetLastRelocatorStats();
+	TestEqual(TEXT("Each moved survivor relocates once"), Stats.RelocatedRowCount, int64(2));
+	TestEqual(TEXT("One compact batch"), Stats.BatchFlushCount, int64(1));
+	TestEqual(TEXT("One dirty archetype"), Stats.MarkRenderStateDirtyCallCount, int64(1));
+	CheckSurvivor(0, 4);
+	CheckSurvivor(1, 3);
+	CheckSurvivor(2, 2);
+
+	F.Remove(2);
+	Compact->ExecuteSystem(0.f, F.Stores);
+	TestEqual(TEXT("Tail removed"), Store.GetActiveEntityCount(), 2);
+	TestEqual(TEXT("No generation change for tail"), Store.GetCompactionGeneration(), Before + 2u);
+	const auto TailStats = Animation->GetLastRelocatorStats();
+	TestEqual(TEXT("No tail relocation"), TailStats.RelocatedRowCount, Stats.RelocatedRowCount);
+	TestEqual(TEXT("No dirty call for tail"), TailStats.MarkRenderStateDirtyCallCount, Stats.MarkRenderStateDirtyCallCount);
+
+	TMap<FName, int8> Types;
+	F.Identities[0]->Identity = TEXT("Relocation");
+	Types.Add(F.Identities[0]->Identity, 0);
+	FFluxPrimeCrowdsSpawnerComponentContext Context{};
+	Context.getStateID = [](FGameplayTag) { return 0; };
+	Context.newState = TAG_RelocationState;
+	Context.identity = F.Identities[0];
+	Context.crowdsTypes = &Types;
+	Context.dataStores = &F.Stores;
+	// Reuse the unswapped tail first and then both swapped-out slots.
+	for (int32 Row = 2; Row < Count; ++Row)
+	{
+		Spawner.SpawnNetCrowd(Context);
+		TestEqual(TEXT("Reused slot becomes active"), Store.GetActiveEntityCount(), Row + 1);
+		TestEqual(TEXT("Clip invalidated"), Clips[Row].ValueInt32, INDEX_NONE);
+		TestEqual(TEXT("Serial reset"), Serials[Row].ValueUint32, 0u);
+		TestEqual(TEXT("Cycle reset"), Cycles[Row].ValueUint32, 0u);
+		TestEqual(TEXT("Pending clip cleared"), Pending[Row].ClipIndex, INDEX_NONE);
+		TestEqual(TEXT("Pending serial cleared"), Pending[Row].RestartSerial, 0u);
+		TestEqual(TEXT("Pending time cleared"), Pending[Row].LocalStartSeconds, 0.f);
+		TestEqual(TEXT("Start time reset"), Times[Row].ValueFloat, 0.f);
+		TestEqual(TEXT("Cursor reset"), Frames[Row].ValueFloat, -1.f);
+		TestEqual(TEXT("Notify cleared"), Requests[Row].ValueInt32, INDEX_NONE);
+	}
+	TestEqual(TEXT("Reuse does not swap rows"), Store.GetCompactionGeneration(), Before + 2u);
+	CheckSurvivor(0, 4);
+	CheckSurvivor(1, 3);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationRelocationTest, "FluxPrime.High.AnimationRelocation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -417,6 +555,8 @@ bool FFluxPrimeAnimationRelocationCoalescingTest::RunTest(const FString& Paramet
 		// 2d. Both archetypes have simultaneous kills (25 + 25 = 50 kills) -> exactly +2 dirty calls.
 		const int64 PrevRelocated = Stats.RelocatedRowCount;
 		const int64 PrevDirty = Stats.MarkRenderStateDirtyCallCount;
+		const int64 PrevFlushes = Stats.BatchFlushCount;
+		const uint32 Before[] = {F.Stores[0].GetCompactionGeneration(), F.Stores[1].GetCompactionGeneration()};
 		for (int32 Row = 0; Row < 25; ++Row)
 		{
 			F.Remove(Row, 0);
@@ -426,10 +566,12 @@ bool FFluxPrimeAnimationRelocationCoalescingTest::RunTest(const FString& Paramet
 		Stats = Animation->GetLastRelocatorStats();
 		TestEqual(TEXT("Two-archetype 50-kill relocates 50 additional rows"),
 			Stats.RelocatedRowCount - PrevRelocated, static_cast<int64>(50));
-		TestEqual(TEXT("Two-archetype 50-kill triggers at most 1 dirty call per archetype (+2 total)"),
+		TestEqual(TEXT("Two dirty archetypes share one batch flush"), Stats.BatchFlushCount - PrevFlushes, int64(1));
+		TestEqual(TEXT("Two-archetype 50-kill triggers one dirty call per archetype (+2 total)"),
 			Stats.MarkRenderStateDirtyCallCount - PrevDirty, static_cast<int64>(2));
 		for (int32 Arch = 0; Arch < 2; ++Arch)
 		{
+			TestEqual(TEXT("Each archetype records only its own swaps"), F.Stores[Arch].GetCompactionGeneration(), Before[Arch] + 25u);
 			for (int32 Row = 0; Row < F.Stores[Arch].GetActiveEntityCount(); ++Row)
 			{
 				const int32 Id = F.Buffer<FFluxPrimeWrapperInt16>(TAG_RelocationId, Arch)[Row].ValueInt16;
