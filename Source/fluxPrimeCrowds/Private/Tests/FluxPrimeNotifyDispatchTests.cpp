@@ -5,7 +5,11 @@
 #include "Systems/Notify/FluxPrimeCrowdsNotifyAbility.h"
 #include "Generics/Systems/Animation/FluxPrimeBaseAnimationNotifySystem.h"
 
+#include "Systems/FluxPrimeCrowdsAnimationNotifySystem.h"
+
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_NotifyTestRequest, "FluxPrime.Tests.Notify.Request");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_NotifyTestLocation, "FluxPrime.Tests.Notify.Location");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_NotifyTestPool, "FluxPrime.Tests.Notify.Pool");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_NotifyTestOtherRequest, "FluxPrime.Tests.Notify.OtherRequest");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_NotifyTestAbility, "FluxPrime.Tests.Notify.Ability");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_NotifyTestOtherAbility, "FluxPrime.Tests.Notify.OtherAbility");
@@ -39,6 +43,74 @@ void InitNotify(FInstancedStruct& Fragment, TArray<FFluxPrimeArchetypeDataStore>
 	Context.getNotifyID = [NotifyID](FGameplayTag) { return NotifyID; };
 	Notify.Initialized(Context);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeNotifyAuthorityTest, "FluxPrime.High.NotifyAuthority",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeNotifyAuthorityTest::RunTest(const FString& Parameters)
+{
+	struct FDispatcher : FFluxPrimeCrowdsAnimationNotifySystem
+	{
+		using FFluxPrimeCrowdsAnimationNotifySystem::NotifyFragments;
+	};
+
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	auto& Store = Stores.AddDefaulted_GetRef();
+	Store.SetTotalEntityCount(1);
+	Store.SetActiveEntityCount(1);
+	auto* Request = AddBuffer<FFluxPrimeWrapperInt32>(Store, TAG_NotifyTestRequest);
+	auto* Ability = AddBuffer<FFluxPrimeWrapperBool>(Store, TAG_NotifyTestAbility);
+	auto* Pool = AddBuffer<FFluxPrimeWrapperBool>(Store, TAG_NotifyTestPool);
+	if (!Request || !Ability || !Pool || !Store.AddBuffer(TAG_NotifyTestLocation, TBaseStructure<FVector>::Get(), sizeof(FVector), 1))
+		return false;
+	auto& Location = *reinterpret_cast<FVector*>(Store.GetRawBufferData(Store.GetDataID(TAG_NotifyTestLocation)));
+
+	FDispatcher Dispatcher;
+	auto AddHandler = [&Dispatcher]<typename T>(T& Handler, FGameplayTag Tag)
+	{
+		*FindFProperty<FStructProperty>(T::StaticStruct(), TEXT("NotifyTag"))
+			->ContainerPtrToValuePtr<FGameplayTag>(&Handler) = Tag;
+		Handler.DataTagConfig.EntityDataRequestNotifyConfig = { TAG_NotifyTestRequest, FFluxPrimeWrapperInt32::StaticStruct() };
+		Dispatcher.NotifyFragments.Add(FInstancedStruct::Make(Handler));
+	};
+	FFluxPrimeCrowdsNotifyAbility Attack;
+	Attack.DataTagConfig.EntityDataRequestAbilityConfig =
+		{ TAG_NotifyTestAbility, FFluxPrimeWrapperBool::StaticStruct() };
+	AddHandler(Attack, TAG_NotifyTestAbility);
+	FFluxPrimeCrowdsNotifyDead Death;
+	auto& Dead = Death.DataTagConfig;
+	Dead.EntityDataLocationConfig = { TAG_NotifyTestLocation, TBaseStructure<FVector>::Get() };
+	Dead.EntityDataRequestBackToPoolConfig = { TAG_NotifyTestPool, FFluxPrimeWrapperBool::StaticStruct() };
+
+	AddHandler(Death, TAG_NotifyTestPool);
+	FFluxPrimeAnimationNotifySystemsContext Context;
+	Context.world = UWorld::CreateWorld(EWorldType::Game, false);
+	Context.dataStores = &Stores;
+	Context.getNotifyID = [](FGameplayTag Tag) { return Tag == TAG_NotifyTestAbility ? 7 : Tag == TAG_NotifyTestPool ? 8 : INDEX_NONE; };
+	// Reinitialize the same configured executors to expose stale authority or blocked IDs.
+	for (bool bAuthority : { true, false, true })
+	{
+		Context.hasAuthority = bAuthority;
+		Dispatcher.Initialized(Context);
+		Location = FVector(1, 2, 3);
+		Ability->ValueBool = Pool->ValueBool = false;
+		Request->ValueInt32 = 7;
+		Dispatcher.ExecuteSystem(0.f, Stores);
+		TestEqual(TEXT("Only authority requests an ability"), Ability->ValueBool, bAuthority);
+		TestEqual(TEXT("Consumed or blocked ability clears the slot"), Request->ValueInt32, INDEX_NONE);
+		Ability->ValueBool = false;
+		Request->ValueInt32 = 8;
+		Dispatcher.ExecuteSystem(0.f, Stores);
+		TestEqual(TEXT("Only authority returns the entity to the pool"), Pool->ValueBool, bAuthority);
+		TestTrue(TEXT("Only authority moves the dead entity"), Location.Equals(bAuthority ? FVector::DownVector * 1000.0 : FVector(1, 2, 3)));
+		TestEqual(TEXT("Consumed or blocked death clears the slot"), Request->ValueInt32, INDEX_NONE);
+		Pool->ValueBool = false;
+		Dispatcher.ExecuteSystem(0.f, Stores);
+		TestFalse(TEXT("Idle dispatch repeats neither action"), Pool->ValueBool || Ability->ValueBool);
+	}
+	Context.world->DestroyWorld(false);
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeNotifyDispatchTest, "FluxPrime.Medium.NotifyDispatch",

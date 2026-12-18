@@ -26,6 +26,18 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotValidationPrevRotation, "FluxPrime.Tes
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotValidationInterval, "FluxPrime.Tests.SnapshotValidation.Interval");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotValidationArrivalTime, "FluxPrime.Tests.SnapshotValidation.ArrivalTime");
 
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotAnimState, "FluxPrime.Tests.SnapshotValidation.AnimState");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotStart, "FluxPrime.Tests.SnapshotValidation.Start");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotCursor, "FluxPrime.Tests.SnapshotValidation.Cursor");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotRequest, "FluxPrime.Tests.SnapshotValidation.Request");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotClip, "FluxPrime.Tests.SnapshotValidation.Clip");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotSerial, "FluxPrime.Tests.SnapshotValidation.Serial");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotCycle, "FluxPrime.Tests.SnapshotValidation.Cycle");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotPending, "FluxPrime.Tests.SnapshotValidation.Pending");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotIdle, "FluxPrime.Tests.SnapshotValidation.Idle");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotAttack, "FluxPrime.Tests.SnapshotValidation.Attack");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotHit, "FluxPrime.Tests.SnapshotValidation.Hit");
+
 namespace
 {
 struct FSnapshotValidationSystem : FFluxPrimeCrowdsSnapshotSystem
@@ -431,7 +443,7 @@ bool FFluxPrimeSnapshotPlaybackPayloadTest::RunTest(const FString& Parameters)
 	Server.System.WriteRow(reinterpret_cast<uint8*>(&Rows[0]), { 0, 0, &Server.Stores[0] });
 	Server.System.WriteRow(reinterpret_cast<uint8*>(&Rows[1]), { 0, 1, &Server.Stores[0] });
 
-	// Inject present samples only in this fixture while production sends absent samples.
+	// Inject present samples to isolate raw batching from the bound playback tests below.
 	Rows[0].bHasPlayback = true;
 	Rows[0].VariantOrdinal = 0;
 	Rows[1].bHasPlayback = true;
@@ -474,6 +486,381 @@ bool FFluxPrimeSnapshotPlaybackPayloadTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Client accepts counts alone"),
 		Client.System.ApplyPayload(Client.Stores, FInstancedStruct::Make(Server.Sent[1])));
 	TestEqual(TEXT("Empty batch updates the active prefix"), Client.Stores[0].GetActiveEntityCount(), 0);
+	return true;
+}
+
+namespace
+{
+struct FSnapshotPlaybackFixture : FSnapshotValidationFixture
+{
+	explicit FSnapshotPlaybackFixture(bool bAuthority = false) : FSnapshotValidationFixture(bAuthority)
+	{
+		auto& Config = Property<FAnimationSystemDataTagConfig>(Animation.StaticStruct(), &Animation, TEXT("DataTagConfig"));
+		const auto& Snapshot = Property<FSnapshotSystemDataTagConfig>(System.StaticStruct(), &System, TEXT("DataTagConfig"));
+		Config.EntityDataIdConfig = Snapshot.EntityDataIdConfig;
+		Config.EntityDataStateConfig = Snapshot.EntityDataStateConfig;
+		Config.EntityDataCellIdConfig = Snapshot.EntityDataCellIdConfig;
+		Config.EntityDataTargetLocationConfig = Snapshot.EntityDataTargetLocationConfig;
+		auto& Grid = Property<FFluxPrimeSpatialGridSystem>(Animation.StaticStruct(), &Animation, TEXT("SpatialGridSystem"));
+		auto& GridConfig = Property<FSpatialGridSystemDataTagConfig>(Grid.StaticStruct(), &Grid, TEXT("DataTagConfig"));
+		auto& SnapshotGrid = Property<FFluxPrimeSpatialGridSystem>(System.StaticStruct(), &System, TEXT("SpatialGridSystems"));
+		GridConfig = Property<FSpatialGridSystemDataTagConfig>(SnapshotGrid.StaticStruct(), &SnapshotGrid, TEXT("DataTagConfig"));
+
+		auto Bind = [this](FFluxPrimeDataConfig& Field, FGameplayTag Tag, UScriptStruct* Type)
+		{
+			Field = { Tag, Type };
+			for (auto& Store : Stores) AddBuffer(Store, Tag, Type);
+		};
+		Bind(Config.EntityDataAnimStateConfig, TAG_SnapshotAnimState, FFluxPrimeWrapperInt8::StaticStruct());
+		Bind(Config.EntityDataStartTimeAnimConfig, TAG_SnapshotStart, FFluxPrimeWrapperFloat::StaticStruct());
+		Bind(Config.EntityDataPreviousFrameAnimConfig, TAG_SnapshotCursor, FFluxPrimeWrapperFloat::StaticStruct());
+		Bind(Config.EntityDataRequestAnimationNotifyConfig, TAG_SnapshotRequest, FFluxPrimeWrapperInt32::StaticStruct());
+		auto& Rows = Config.PlaybackRows.AddDefaulted_GetRef();
+		Bind(Rows.ActiveClipIndex, TAG_SnapshotClip, FFluxPrimeWrapperInt32::StaticStruct());
+		Bind(Rows.RestartSerial, TAG_SnapshotSerial, FFluxPrimeWrapperUint32::StaticStruct());
+		Bind(Rows.Cycle, TAG_SnapshotCycle, FFluxPrimeWrapperUint32::StaticStruct());
+		Bind(Rows.PendingSample, TAG_SnapshotPending, FFluxPrimePendingAnimationSample::StaticStruct());
+
+		TArray<TObjectPtr<UFluxPrimeAnimationData>> Assets;
+		for (int32 Type = 0; Type < Stores.Num(); ++Type)
+		{
+			auto* Mesh = NewObject<UInstancedStaticMeshComponent>();
+			Mesh->SetNumCustomDataFloats(6);
+			Components.Add(Mesh);
+			for (int32 Row = 0; Row < Stores[Type].GetTotalEntityCount(); ++Row)
+			{
+				Mesh->AddInstance(FTransform::Identity);
+				State(Type, Row).ValueInt8 = 1;
+				Location(Type, Row) = Target(Type, Row) = FVector::ZeroVector;
+			}
+
+			// A cosmetic clip gives each gameplay slice a nonzero offset into the flat table.
+			auto* Data = NewObject<UFluxPrimeAnimationData>();
+			Assets.Add(Data);
+			Data->SampleRate = 30;
+			Data->NumFrames = 90;
+			Data->DataAnimations.SetNum(2);
+			Data->DataAnimations[0].StateTag = TAG_SnapshotIdle;
+			Data->DataAnimations[1].StateTag = TAG_SnapshotAttack;
+			for (int32 Index = 0; Index < 3; ++Index)
+			{
+				auto& Bake = Data->Animations.AddDefaulted_GetRef();
+				Bake.StartFrame = Index * 30;
+				Bake.EndFrame = Bake.StartFrame + 29;
+				auto& Variant = Data->DataAnimations[Index == 0 ? 0 : 1].Variants.AddDefaulted_GetRef();
+				Variant.AnimationIndex = Index;
+				Variant.AnimationStartFrame = Bake.StartFrame;
+				Variant.AnimationEndFrame = Bake.EndFrame;
+				if (Index > 0)
+				{
+					auto& Hit = Variant.Notifies.AddDefaulted_GetRef();
+					Hit.AnimationNotifyTag = TAG_SnapshotHit;
+					Hit.AnimationNotifyFrame = Bake.StartFrame + 12;
+				}
+			}
+			if (Type == 1)
+			{
+				auto& Variants = Data->DataAnimations[1].Variants;
+				const auto Extra = Variants.Last();
+				while (Variants.Num() < 256) Variants.Add(Extra);
+			}
+		}
+
+		FFluxPrimeAnimationSystemsContext Context;
+		Context.world = World;
+		Context.componentsISMC = &Components;
+		Context.resolvedAnimationData = &Assets;
+		Context.dataStores = &Stores;
+		Context.globalStateCount = 2;
+		Context.getStateID = [](FGameplayTag Tag) { return Tag == TAG_SnapshotIdle ? 0 : Tag == TAG_SnapshotAttack ? 1 : INDEX_NONE; };
+		Context.getNotifyID = [](FGameplayTag Tag) { return Tag == TAG_SnapshotHit ? 7 : INDEX_NONE; };
+		auto& Fact = Context.notifyFacts.GameplayNotifyTags.AddDefaulted_GetRef();
+		Fact.Tag = TAG_SnapshotHit;
+		Fact.Role = EFluxPrimeConfigRole::Server;
+		Context.hasAuthority = bAuthority;
+		Context.networked = Context.replicatedPlayback = true;
+		Animation.Initialized(Context);
+		if (!System.BindPlayback(Animation, Stores)) return;
+		for (int32 Type = 0; Type < Stores.Num(); ++Type)
+		{
+			if (!Animation.BindReplicatedPlayback(Stores[Type], Type, static_cast<int16>(Stores[Type].GetDataID(TAG_SnapshotValidationState)),
+				bAuthority, Views[Type])) return;
+			for (int32 Row = 0; Row < Stores[Type].GetTotalEntityCount(); ++Row) Views[Type].Invalidate(Row);
+		}
+		bBound = true;
+	}
+
+	void Tick(float Time)
+	{
+		World->TimeSeconds = Time;
+		Animation.ExecuteSystem(0.f, Stores);
+	}
+
+	FFluxPrimeCrowdsSnapshotDataPayload Sample(float Phase, uint32 Serial = 10, uint8 Ordinal = 1, int16 Row = 0)
+	{
+		FFluxPrimeCrowdsSnapshotDataPayload Payload;
+		Payload.Envelope.Sequence = ++NextSequence;
+		Payload.Envelope.SampleTime = 100.f + NextSequence * 0.25f;
+		Payload.Envelope.CompactionGeneration = System.GetLastAppliedCompactionGeneration();
+		Payload.SnapshotActiveEntityCountDatas = CurrentCounts();
+		auto& Entry = Payload.SnapshotDatas.AddDefaulted_GetRef();
+		Entry.CrowdIndex = Row;
+		Entry.CrowdType = 0;
+		Entry.CrowdState = 1;
+		Entry.CrowdConditionAlive = true;
+		Entry.bHasPlayback = true;
+		Entry.VariantOrdinal = Ordinal;
+		Entry.PhaseSeconds = Phase;
+		Entry.RestartSerial = Serial;
+		Entry.CrowdNewWaypointLocation = FVector(NextSequence, 8, 9);
+		Entry.CrowdYaw = 75.f;
+		return Payload;
+	}
+
+	bool Apply(const FFluxPrimeCrowdsSnapshotDataPayload& Payload)
+	{
+		return System.ApplyPayload(Stores, FInstancedStruct::Make(Payload));
+	}
+
+	FFluxPrimeAnimationSystem Animation;
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
+	FFluxPrimeAnimationSystem::FPlaybackBuffers Views[2];
+	bool bBound = false;
+};
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSnapshotPlaybackRecoveryTest, "FluxPrime.High.SnapshotPlaybackRecovery",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeSnapshotPlaybackRecoveryTest::RunTest(const FString& Parameters)
+{
+	FSnapshotPlaybackFixture Server(true), Client;
+	if (!TestTrue(TEXT("Both roles bind playback"), Server.bBound && Client.bBound)) return false;
+	auto& View = Client.Views[0];
+	Client.Tick(5.f);
+	TestEqual(TEXT("Late join waits for gameplay selection"), View.Clips[0].ValueInt32, INDEX_NONE);
+	TestEqual(TEXT("Waiting uses a stationary pose"), Client.Components[0]->PerInstanceSMCustomData[5], 0.f);
+
+	Server.State(0, 1).ValueInt8 = 0;
+	Server.Tick(100.f);
+	// Pin both byte endpoints independently of the random draw.
+	Server.Views[0].Clips[0].ValueInt32 = 1;
+	Server.Views[1].Clips[0].ValueInt32 = 4 + 255;
+	Server.Views[0].Cursors[0].ValueFloat = 30.f;
+	Server.Views[1].Cursors[0].ValueFloat = 60.f;
+	Server.Tick(100.5f);
+	TestEqual(TEXT("Authority crosses the gameplay event"), Server.Views[0].Requests[0].ValueInt32, 7);
+	Server.System.ExecuteSystem(0.2f, Server.Stores);
+	if (!TestEqual(TEXT("Late join batch sent"), Server.Sent.Num(), 1)) return false;
+	const auto& Batch = Server.Sent[0].SnapshotDatas;
+	if (!TestEqual(TEXT("Both archetypes are relevant"), Batch.Num(), 8)) return false;
+	TestTrue(TEXT("Server captures ordinal zero"), Batch[0].bHasPlayback && Batch[0].VariantOrdinal == 0);
+	TestTrue(TEXT("Server captures ordinal 255"), Batch[4].bHasPlayback && Batch[4].VariantOrdinal == 255);
+	TestFalse(TEXT("Cosmetic state omits playback"), Batch[1].bHasPlayback);
+	TestEqual(TEXT("Phase comes from the server sample clock"), Batch[0].PhaseSeconds, 0.5f);
+	const uint32 InitialSerial = Batch[0].RestartSerial;
+	TestTrue(TEXT("Late join applies"), Client.Apply(Server.Sent[0]));
+	TestEqual(TEXT("Staging preserves the previous selection"), View.Clips[0].ValueInt32, INDEX_NONE);
+	TestEqual(TEXT("Rebase uses arrival time"), View.Pending[0].LocalStartSeconds, 4.5f);
+	Client.Tick(5.25f);
+	TestEqual(TEXT("First sample selects the gameplay slice"), View.Clips[0].ValueInt32, 1);
+	TestEqual(TEXT("Ordinal 255 selects the last local clip"), Client.Views[1].Clips[0].ValueInt32, 259);
+	TestEqual(TEXT("Cosmetic playback starts locally"), View.Clips[1].ValueInt32, 0);
+	TestEqual(TEXT("Delay advances the sampled cursor"), View.Cursors[0].ValueFloat, 52.5f);
+	TestEqual(TEXT("No replay on late join"), View.Requests[0].ValueInt32, INDEX_NONE);
+
+	// Lose the restart, then deliver a batch where this row is outside the relevancy window.
+	Server.Views[0].Cursors[0].ValueFloat = -1.f;
+	Server.Tick(101.f);
+	Server.System.ExecuteSystem(0.2f, Server.Stores);
+	Server.Target(0, 0) = FVector(1000000, 0, 0);
+	Server.Tick(101.25f);
+	Server.System.ExecuteSystem(0.2f, Server.Stores);
+	if (!TestEqual(TEXT("Two further batches sent"), Server.Sent.Num(), 3)) return false;
+	TestFalse(TEXT("Distant row omitted"), Server.Sent[2].SnapshotDatas.ContainsByPredicate(
+		[](const auto& Row) { return Row.CrowdType == 0 && Row.CrowdIndex == 0; }));
+	TestTrue(TEXT("Other rows still apply"), Client.Apply(Server.Sent[2]));
+	Client.Tick(6.f);
+	TestEqual(TEXT("Omission preserves playback"), View.Serials[0].ValueUint32, InitialSerial);
+	Server.Target(0, 0) = FVector::ZeroVector;
+	Server.Tick(101.5f);
+	Server.System.ExecuteSystem(0.2f, Server.Stores);
+	if (!TestEqual(TEXT("Recovery batch sent"), Server.Sent.Num(), 4)) return false;
+	TestTrue(TEXT("Relevant row returns"), Client.Apply(Server.Sent[3]));
+	TestFalse(TEXT("Late restart packet dropped"), Client.Apply(Server.Sent[1]));
+	TestFalse(TEXT("Duplicate recovery dropped"), Client.Apply(Server.Sent[3]));
+	TestEqual(TEXT("Both stale sequences counted"), Client.System.GetDroppedStalePayloads(), 2);
+	Client.Tick(6.125f);
+	TestEqual(TEXT("First recovery restores selection"), View.Clips[0].ValueInt32, Server.Views[0].Clips[0].ValueInt32);
+	TestEqual(TEXT("First recovery restores restart"), View.Serials[0].ValueUint32, Server.Views[0].Serials[0].ValueUint32);
+	TestEqual(TEXT("Late packet cannot replace recovered phase"), View.Starts[0].ValueFloat, 5.5f);
+	TestEqual(TEXT("No skipped hit on return"), View.Requests[0].ValueInt32, INDEX_NONE);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSnapshotPlaybackDriftTest, "FluxPrime.High.SnapshotPlaybackDrift",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeSnapshotPlaybackDriftTest::RunTest(const FString& Parameters)
+{
+	FSnapshotPlaybackFixture Client;
+	if (!TestTrue(TEXT("Client binds playback"), Client.bBound)) return false;
+	auto& View = Client.Views[0];
+	const auto& VAT = Client.Components[0]->PerInstanceSMCustomData;
+	Client.Apply(Client.Sample(0.f));
+	Client.Tick(0.f);
+	TestEqual(TEXT("Second gameplay clip starts at frame 60"), VAT[4], 60.f);
+
+	// Exactly half a frame is inside the tolerance. A larger correction passes frame 72.
+	Client.Apply(Client.Sample(0.5f / 30.f));
+	Client.Tick(0.f);
+	TestEqual(TEXT("Half-frame drift leaves start untouched"), View.Starts[0].ValueFloat, 0.f);
+	TestEqual(TEXT("Half-frame drift leaves material untouched"), VAT[3], 0.f);
+	Client.Apply(Client.Sample(0.625f));
+	Client.Tick(0.f);
+	TestEqual(TEXT("Large drift corrects the clock"), View.Starts[0].ValueFloat, -0.625f);
+	TestEqual(TEXT("Correction updates current VAT time"), VAT[3], -0.625f);
+	TestEqual(TEXT("Correction preserves previous VAT time"), VAT[0], 0.f);
+	TestEqual(TEXT("Cursor seeks past the hit"), View.Cursors[0].ValueFloat, 78.75f);
+	TestEqual(TEXT("Skipped hit is suppressed"), View.Requests[0].ValueInt32, INDEX_NONE);
+	TestEqual(TEXT("Sample consumed once"), View.Pending[0].ClipIndex, INDEX_NONE);
+
+	// A serial change must switch even with the same state, ordinal and sub-frame drift.
+	Client.Apply(Client.Sample(0.6328125f, 11));
+	Client.Tick(0.f);
+	TestEqual(TEXT("Same ordinal retained"), View.Clips[0].ValueInt32, 2);
+	TestEqual(TEXT("Restart serial adopted"), View.Serials[0].ValueUint32, 11u);
+	TestEqual(TEXT("Restart refreshes playback time"), View.Starts[0].ValueFloat, -0.6328125f);
+	TestEqual(TEXT("Restart captures old blend source"), VAT[0], -0.625f);
+	TestEqual(TEXT("Restart writes new blend time"), VAT[3], -0.6328125f);
+	TestEqual(TEXT("Restart skips past hit"), View.Requests[0].ValueInt32, INDEX_NONE);
+
+	Client.Tick(0.375f); // Wrapped phase 1/128 s, just across the seam from 127/128 s.
+	Client.Apply(Client.Sample(0.9921875f, 11));
+	Client.Tick(0.375f);
+	TestEqual(TEXT("Wrapped drift within half a frame preserves time"), VAT[3], -0.6328125f);
+	Client.Apply(Client.Sample(0.984375f, 11));
+	Client.Tick(0.375f);
+	TestEqual(TEXT("Wrapped drift beyond half a frame corrects time"), VAT[3], -0.609375f);
+	Client.Tick(0.875f);
+	TestEqual(TEXT("Normal progression crosses the next hit"), View.Cursors[0].ValueFloat, 74.53125f);
+	TestEqual(TEXT("No deferred or locally generated gameplay"), View.Requests[0].ValueInt32, INDEX_NONE);
+	Client.Apply(Client.Sample(0.25f, 11, 0));
+	Client.Tick(0.875f);
+	TestEqual(TEXT("Ordinal change alone switches clip"), View.Clips[0].ValueInt32, 1);
+	TestEqual(TEXT("Previous clip retained for blending"), VAT[1], 60.f);
+	TestEqual(TEXT("New clip bounds reach VAT"), VAT[4], 30.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSnapshotPlaybackInvalidTest, "FluxPrime.High.SnapshotPlaybackInvalid",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeSnapshotPlaybackInvalidTest::RunTest(const FString& Parameters)
+{
+	FSnapshotPlaybackFixture Client;
+	if (!TestTrue(TEXT("Client binds playback"), Client.bBound)) return false;
+	auto& View = Client.Views[0];
+	auto Reject = [this, &Client, &View](const FFluxPrimeCrowdsSnapshotDataPayload& Payload)
+	{
+		TestTrue(TEXT("Malformed playback does not reject the envelope"), Client.Apply(Payload));
+		TestTrue(TEXT("Location still applies"), Client.Waypoint(0, 0).Equals(Payload.SnapshotDatas[0].CrowdNewWaypointLocation));
+		TestEqual(TEXT("Yaw still applies"), Client.TargetRotation(0, 0).Yaw, 75.0);
+		TestEqual(TEXT("No pending correction"), View.Pending[0].ClipIndex, INDEX_NONE);
+		Client.Tick(1.f);
+		TestEqual(TEXT("No gameplay fallback"), View.Clips[0].ValueInt32, INDEX_NONE);
+		TestEqual(TEXT("No gameplay event"), View.Requests[0].ValueInt32, INDEX_NONE);
+	};
+	for (float Phase : { -0.01f, 1.f, 1.5f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity() })
+		Reject(Client.Sample(Phase));
+	Reject(Client.Sample(0.f, 10, 2)); // In the flat table, but outside this state.
+	auto Missing = Client.Sample(0.25f);
+	Missing.SnapshotDatas[0].bHasPlayback = false;
+	Reject(Missing);
+	auto Unknown = Client.Sample(0.25f);
+	Unknown.SnapshotDatas[0].CrowdState = 2;
+	Reject(Unknown);
+
+	Client.Apply(Client.Sample(0.25f));
+	TestEqual(TEXT("Valid pending clip"), View.Pending[0].ClipIndex, 2);
+	auto Idle = Client.Sample(0.25f);
+	Idle.SnapshotDatas[0].CrowdState = 0;
+	Client.Apply(Idle);
+	TestEqual(TEXT("Cosmetic state rejects injected gameplay selection"), View.Pending[0].ClipIndex, INDEX_NONE);
+	auto Return = Client.Sample(0.25f);
+	Return.SnapshotDatas[0].bHasPlayback = false;
+	Reject(Return);
+	Client.Apply(Client.Sample(0.5f));
+	Client.Tick(1.f);
+	TestEqual(TEXT("First good sample recovers"), View.Clips[0].ValueInt32, 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeSnapshotPlaybackLifecycleTest, "FluxPrime.High.SnapshotPlaybackLifecycle",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeSnapshotPlaybackLifecycleTest::RunTest(const FString& Parameters)
+{
+	FSnapshotPlaybackFixture Client;
+	if (!TestTrue(TEXT("Client binds playback"), Client.bBound)) return false;
+	auto& View = Client.Views[0];
+	auto CheckCleared = [this, &View](int32 Row)
+	{
+		TestEqual(TEXT("Old selection invalidated"), View.Clips[Row].ValueInt32, INDEX_NONE);
+		TestEqual(TEXT("Pending sample invalidated"), View.Pending[Row].ClipIndex, INDEX_NONE);
+		TestEqual(TEXT("Old serial invalidated"), View.Serials[Row].ValueUint32, 0u);
+		TestEqual(TEXT("Old request invalidated"), View.Requests[Row].ValueInt32, INDEX_NONE);
+	};
+	Client.Apply(Client.Sample(0.25f));
+	Client.Apply(Client.Sample(0.5f, 20, 0, 3));
+	Client.Tick(2.f);
+	TestEqual(TEXT("Tail starts active"), View.Clips[3].ValueInt32, 1);
+	Client.Apply(Client.Sample(0.25f, 21, 1, 3));
+	View.Requests[3].ValueInt32 = 7;
+	auto Counts = Client.Sample(0.f);
+	Counts.SnapshotDatas.Reset();
+	Counts.SnapshotActiveEntityCountDatas[0] = 3;
+	Client.Apply(Counts);
+	CheckCleared(3);
+	TestEqual(TEXT("Shrink preserves survivor"), View.Clips[0].ValueInt32, 2);
+	Counts = Client.Sample(0.f);
+	Counts.SnapshotDatas.Reset();
+	Counts.SnapshotActiveEntityCountDatas[0] = 4;
+	Client.Apply(Counts);
+	Client.Tick(2.25f);
+	CheckCleared(3);
+	Client.Apply(Client.Sample(0.125f, 22, 1, 3));
+	Client.Tick(2.25f);
+	TestEqual(TEXT("Reused tail adopts its own serial"), View.Serials[3].ValueUint32, 22u);
+
+	Client.Apply(Client.Sample(0.5f, 23, 0, 3));
+	View.Requests[3].ValueInt32 = 7;
+	auto Relocated = Client.Sample(0.375f, 24, 0);
+	++Relocated.Envelope.CompactionGeneration;
+	Client.Apply(Relocated);
+	TestTrue(TEXT("Generation change observed"), Client.System.DidCompactionGenerationChangeOnApply());
+	CheckCleared(3);
+	TestEqual(TEXT("Old occupant cleared before presentation"), View.Clips[0].ValueInt32, INDEX_NONE);
+	TestEqual(TEXT("Relocated occupant staged in same batch"), View.Pending[0].ClipIndex, 1);
+	TestEqual(TEXT("Generation resets transform window"), Client.Interval(0, 0).ValueFloat, 0.f);
+	Client.Tick(2.5f);
+	TestEqual(TEXT("First relocated sample plays"), View.Serials[0].ValueUint32, 24u);
+	TestEqual(TEXT("No cross-occupant blend"), Client.Components[0]->PerInstanceSMCustomData[1], 30.f);
+	CheckCleared(3);
+
+	Client.Apply(Client.Sample(0.25f, 25));
+	View.Requests[0].ValueInt32 = 7;
+	auto Death = Client.Sample(0.5f, 26);
+	Death.SnapshotDatas[0].CrowdConditionAlive = false;
+	Client.Apply(Death);
+	CheckCleared(0);
+	Client.Tick(3.f);
+	TestEqual(TEXT("Death holds a stationary pose"), Client.Components[0]->PerInstanceSMCustomData[5], 0.f);
+	Client.Apply(Client.Sample(0.125f, 27));
+	Client.Tick(3.f);
+	TestEqual(TEXT("New occupant recovers immediately"), View.Serials[0].ValueUint32, 27u);
+	TestEqual(TEXT("No old event on reuse"), View.Requests[0].ValueInt32, INDEX_NONE);
 	return true;
 }
 

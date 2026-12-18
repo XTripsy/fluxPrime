@@ -87,6 +87,8 @@ struct FReplicatedInterpolationFixture
 };
 }
 
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_InterpActiveClip, "FluxPrime.Tests.Interpolation.ActiveClip");
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeReplicatedInterpolationTest, "FluxPrime.High.ReplicatedInterpolation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -229,6 +231,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeInterpolationDiscontinuityTest,
 bool FFluxPrimeInterpolationDiscontinuityTest::RunTest(const FString& Parameters)
 {
 	FReplicatedInterpolationFixture Fixture;
+	auto& Store = Fixture.Stores[0];
+	if (!Store.AddBuffer(TAG_InterpActiveClip, FFluxPrimeWrapperInt32::StaticStruct(), sizeof(FFluxPrimeWrapperInt32), 4))
+		return false;
+	auto& Clip = reinterpret_cast<FFluxPrimeWrapperInt32*>(Store.GetRawBufferData(Store.GetDataID(TAG_InterpActiveClip)))[0];
+	Clip.ValueInt32 = 9;
 
 	// Establish one steady window.
 	Fixture.ApplySample(FVector(100, 0, 0), 0.0f, 10.0f);
@@ -237,22 +244,28 @@ bool FFluxPrimeInterpolationDiscontinuityTest::RunTest(const FString& Parameters
 	Fixture.System.ExecuteSystem(0.016f, Fixture.Stores);
 
 	// Idle row: a 20 second gap is far beyond MaxSampleGap, so it must snap, not slide for 20 s.
-	Fixture.ApplySample(FVector(1500, 0, 0), 0.0f, 30.0f);
+	Fixture.ApplySample(FVector(1500, 0, 0), 120.0f, 30.0f);
 	Fixture.System.ExecuteSystem(0.016f, Fixture.Stores);
 
 	TestTrue(TEXT("A gap beyond MaxSampleGap snaps instead of sliding"),
 		Fixture.Location().Equals(FVector(1500, 0, 0)));
+	TestEqual(TEXT("Gap snaps yaw too"), Fixture.Rotation().Yaw, 120.0);
+	TestEqual(TEXT("Transform snap preserves the active clip"), Clip.ValueInt32, 9);
 
 	// Row reused by a spawn: the newest sample predates the one the row still holds.
-	Fixture.ApplySample(FVector(900, 0, 0), 0.0f, 5.0f);
+	Clip.ValueInt32 = INDEX_NONE;
+	Fixture.ApplySample(FVector(900, 0, 0), -90.0f, 5.0f);
 	Fixture.System.ExecuteSystem(0.016f, Fixture.Stores);
 
 	TestTrue(TEXT("A backwards sample snaps to the authoritative position"),
 		Fixture.Location().Equals(FVector(900, 0, 0)));
 	TestEqual(TEXT("A snap leaves no window"), Fixture.Interval().ValueFloat, 0.0f);
+	TestEqual(TEXT("Reuse adopts the new yaw"), Fixture.Rotation().Yaw, -90.0);
+	TestEqual(TEXT("Interpolation cannot choose a clip on reuse"), Clip.ValueInt32, INDEX_NONE);
 
 	// A continuous sample after the snap resumes normal interpolation from the snapped transform.
-	Fixture.ApplySample(FVector(1000, 0, 0), 0.0f, 5.033f);
+	Clip.ValueInt32 = 257;
+	Fixture.ApplySample(FVector(1000, 0, 0), -30.0f, 5.033f);
 	Fixture.System.ExecuteSystem(0.016f, Fixture.Stores);
 
 	TestTrue(TEXT("The snapped transform becomes the next window start"),
@@ -263,6 +276,8 @@ bool FFluxPrimeInterpolationDiscontinuityTest::RunTest(const FString& Parameters
 
 	TestTrue(TEXT("Interpolation resumes between the two samples"),
 		Partial.X > 900.0f && Partial.X < 1000.0f);
+	TestTrue(TEXT("Yaw resumes from the new occupant"), Fixture.Rotation().Yaw > -90.0 && Fixture.Rotation().Yaw < -30.0);
+	TestEqual(TEXT("Partial transform interpolation leaves the clip discrete"), Clip.ValueInt32, 257);
 
 	return true;
 }
@@ -323,6 +338,8 @@ bool FFluxPrimeCompactionSyncHooksTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Compaction reset snaps row to authoritative target instead of lerping from old occupant"),
 		Fixture.Location().Equals(FVector(5000, 0, 0)));
 	TestEqual(TEXT("Compaction reset clears window interval"), Fixture.Interval().ValueFloat, 0.0f);
+	TestTrue(TEXT("Compaction adopts the relocated yaw"),
+		FMath::IsNearlyZero(FRotator::NormalizeAxis(Fixture.Rotation().Yaw - 270.0)));
 
 	// 2. Navigation ConstrainPolyCache / ConstrainPositionCache sync & invalidation on compaction.
 	struct FTestableNavCacheSystem : FFluxPrimeNavigationSystem
