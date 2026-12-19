@@ -146,4 +146,117 @@ bool FFluxPrimeMovementHoldTest::RunTest(const FString& Parameters)
 
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeMovementOverspeedTest, "FluxPrime.High.MovementOverspeed",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeMovementOverspeedTest::RunTest(const FString& Parameters)
+{
+	FMovementHoldFixture Fixture;
+	if (!TestTrue(TEXT("Movement initializes with only the 6 standard configs"), Fixture.Movement.IsAllDataValid)) return false;
+
+	Fixture.Movement.SteeringResponsiveness = 1000.0f;
+	Fixture.Movement.MaxVelocitySpeed = 1200.0f;
+	Fixture.Movement.OverspeedDrag = 9.0f;
+
+	FVector* Location = Fixture.Buffer<FVector>(TAG_MovementHoldLocation);
+	FRotator* Rotation = Fixture.Buffer<FRotator>(TAG_MovementHoldRotation);
+	FVector* Acceleration = Fixture.Buffer<FVector>(TAG_MovementHoldAcceleration);
+	FVector* Velocity = Fixture.Buffer<FVector>(TAG_MovementHoldVelocity);
+	FVector* Waypoint = Fixture.Buffer<FVector>(TAG_MovementHoldWaypoint);
+	FFluxPrimeWrapperFloat* MaxSpeed = Fixture.Buffer<FFluxPrimeWrapperFloat>(TAG_MovementHoldMaxSpeed);
+
+	// Row 0: Normal moving locomotion (unchanged cap at maxSpeed * VelocityOverspeedFactor).
+	// Row 1: Moving toward +X, hit with strong backward impulse (-900) exceeding NormalMaxSpeed (180).
+	// Row 2: Moving toward +X, hit with extreme impulse (-2500) capped at MaxVelocitySpeed (1200).
+	// Row 3: Holding with Boids separation + overspeed impulse (+900 X) -> moves XY, advances waypoint, preserves yaw/Z.
+	// Row 4: Dead (maxSpeed = 0) with non-zero velocity -> cleared without sliding.
+	Location[0] = FVector(0.0, 0.0, 0.0);
+	Location[1] = FVector(500.0, 0.0, 0.0);
+	Location[2] = FVector(1000.0, 0.0, 0.0);
+	Location[3] = FVector(0.0, 200.0, 42.0);
+	Location[4] = FVector(2000.0, 0.0, 0.0);
+
+	Rotation[0] = FRotator::ZeroRotator;
+	Rotation[1] = FRotator::ZeroRotator;
+	Rotation[2] = FRotator::ZeroRotator;
+	Rotation[3] = FRotator(0.0, 35.0, 0.0);
+	Rotation[4] = FRotator::ZeroRotator;
+
+	Waypoint[0] = FVector(1000.0, 0.0, 0.0);
+	Waypoint[1] = FVector(1500.0, 0.0, 0.0);
+	Waypoint[2] = FVector(2000.0, 0.0, 0.0);
+	Waypoint[3] = Location[3];
+	Waypoint[4] = FVector(2500.0, 0.0, 0.0);
+
+	MaxSpeed[0].ValueFloat = 150.0f;
+	MaxSpeed[1].ValueFloat = 150.0f; // NormalMaxSpeed = 180
+	MaxSpeed[2].ValueFloat = 150.0f;
+	MaxSpeed[3].ValueFloat = 100.0f; // NormalMaxSpeed = 120, Hold Boids cap = 50 cm/s
+	MaxSpeed[4].ValueFloat = 0.0f;
+
+	Acceleration[0] = FVector(500.0, 0.0, 0.0); // Boids along travel direction (clamped by AvoidanceWeight = 0.5 -> +75, capped by 1.2*150=180)
+	Acceleration[1] = FVector::ZeroVector;
+	Acceleration[2] = FVector::ZeroVector;
+	Acceleration[3] = FVector(0.0, 5000.0, 0.0); // Hold Boids along +Y -> must stay clamped to 50 cm/s (5 cm in 0.1s)
+	Acceleration[4] = FVector(500.0, 0.0, 0.0);
+
+	Velocity[0] = FVector::ZeroVector;
+	Velocity[1] = FVector(150.0, 0.0, 0.0) + FVector(-900.0, 0.0, 0.0); // -750 cm/s overspeed
+	Velocity[2] = FVector(-2500.0, 0.0, 0.0); // exceeds MaxVelocitySpeed (1200)
+	Velocity[3] = FVector(900.0, 0.0, 0.0);
+	Velocity[4] = FVector(600.0, 0.0, 0.0);
+
+	const float Dt = 0.05f;
+	const double DecayFactor = FMath::Exp(-9.0 * static_cast<double>(Dt));
+	const double OverspeedAlpha = 1.0 - DecayFactor;
+
+	Fixture.Movement.ExecuteSystem(Dt, Fixture.Stores);
+
+	// Row 0: Normal locomotion stays clamped to NormalMaxSpeed (180 cm/s).
+	TestTrue(TEXT("Normal locomotion remains clamped to VelocityOverspeedFactor"),
+		FMath::IsNearlyEqual(Velocity[0].Size2D(), 180.0, 0.1));
+
+	// Row 1: Overspeed decays smoothly toward desired (+150) instead of snapping to 180, preserves +X yaw.
+	const double ExpectedRow1VelX = FMath::Lerp(-750.0, 150.0, OverspeedAlpha);
+	TestTrue(TEXT("Moving overspeed blends smoothly via OverspeedDrag"),
+		FMath::IsNearlyEqual(Velocity[1].X, ExpectedRow1VelX, 0.1));
+	TestTrue(TEXT("Moving entity still moves backward under strong knockback"), Location[1].X < 500.0);
+	TestTrue(TEXT("Moving entity yaw never turns backward toward knockback"), FMath::IsNearlyEqual(Rotation[1].Yaw, 0.0));
+	TestTrue(TEXT("Moving entity destination waypoint preserved"), Waypoint[1].Equals(FVector(1500.0, 0.0, 0.0)));
+
+	// Row 2: Overspeed clamped to MaxVelocitySpeed (1200) before drag blend.
+	const double ExpectedRow2VelX = FMath::Lerp(-1200.0, 150.0, OverspeedAlpha);
+	TestTrue(TEXT("Extreme overspeed is capped at MaxVelocitySpeed before blending"),
+		FMath::IsNearlyEqual(Velocity[2].X, ExpectedRow2VelX, 0.1));
+
+	// Row 3: Hold overspeed applies V * dt to Location & CurrentWaypoint XY, keeps Boids hold cap, preserves yaw & Z.
+	TestTrue(TEXT("Hold overspeed moves X by V * dt (45 cm)"),
+		FMath::IsNearlyEqual(Location[3].X, 900.0 * Dt, 0.05));
+	TestTrue(TEXT("Hold Boids separation stays clamped (2.5 cm in 0.05s)"),
+		FMath::IsNearlyEqual(Location[3].Y, 200.0 + 50.0 * Dt, 0.05));
+	TestTrue(TEXT("Hold overspeed preserves Z"), FMath::IsNearlyEqual(Location[3].Z, 42.0));
+	TestTrue(TEXT("Hold waypoint advances with Location so agent does not snap back"),
+		FMath::IsNearlyEqual(Waypoint[3].X, Location[3].X, 0.01) && FMath::IsNearlyEqual(Waypoint[3].Y, Location[3].Y, 0.01));
+	TestTrue(TEXT("Hold overspeed preserves Rotation.Yaw"), FMath::IsNearlyEqual(Rotation[3].Yaw, 35.0));
+	TestTrue(TEXT("Hold overspeed decays via exp(-OverspeedDrag * dt)"),
+		FMath::IsNearlyEqual(Velocity[3].X, 900.0 * DecayFactor, 0.1));
+
+	// Row 4: Dead row (maxSpeed == 0) never slides and zeroes velocity.
+	TestTrue(TEXT("Dead moving row clears velocity without sliding"),
+		Location[4].Equals(FVector(2000.0, 0.0, 0.0)) && Velocity[4].IsZero());
+
+	// Decay Hold Row 3 to rest and verify it does not walk back toward its pre-knockback anchor.
+	for (int32 Step = 0; Step < 20; ++Step)
+	{
+		Fixture.Movement.ExecuteSystem(0.05f, Fixture.Stores);
+	}
+	TestTrue(TEXT("Hold overspeed decays cleanly to zero"), Velocity[3].IsZero());
+	const FVector SettledHoldLocation = Location[3];
+	Fixture.Movement.ExecuteSystem(0.1f, Fixture.Stores);
+	TestTrue(TEXT("Settled hold entity does not snap back after impulse ends"),
+		Location[3].Equals(SettledHoldLocation, 0.01) && FMath::IsNearlyEqual(Rotation[3].Yaw, 35.0));
+
+	return true;
+}
 #endif

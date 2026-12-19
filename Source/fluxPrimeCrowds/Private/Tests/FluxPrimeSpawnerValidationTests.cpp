@@ -8,6 +8,13 @@
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "NativeGameplayTags.h"
+#include "Modules/FluxPrimeCrowdsSystemsModule.h"
+#include "GameFramework/PlayerState.h"
+#include "GameFramework/WorldSettings.h"
+
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestSteering, "FluxPrime.Tests.Spawn.Steering");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestVelocity, "FluxPrime.Tests.Spawn.Velocity");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestDamage, "FluxPrime.Tests.Spawn.Damage");
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestState, "FluxPrime.Tests.Spawn.State");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestLocation, "FluxPrime.Tests.Spawn.Location");
@@ -411,6 +418,212 @@ bool FFluxPrimeSpawnerValidationTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Client initialization disallows authoritative spawn"), client.GetActiveEntityCount(), 0);
 	module.SpawnNetCrowd(clientContext);
 	TestEqual(TEXT("Client replicated spawn succeeds"), client.GetActiveEntityCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeKnockbackLifecycleTest, "FluxPrime.Crowds.Knockback.Lifecycle",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeKnockbackLifecycleTest::RunTest(const FString& Parameters)
+{
+	const auto Tags = MakeTagSet();
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	auto& Store = Stores.AddDefaulted_GetRef();
+	FillSpawnStore(Store, Tags, 2);
+	AddSpawnBuffer<FFluxPrimeWrapperInt16>(Store, TAG_SpawnTestDamage, 2);
+	Store.AddBuffer(TAG_SpawnTestSteering, TBaseStructure<FVector>::Get(), sizeof(FVector), 2);
+	Store.AddBuffer(TAG_SpawnTestVelocity, TBaseStructure<FVector>::Get(), sizeof(FVector), 2);
+
+	auto Buffer = [&Store](FGameplayTag Tag) { return Store.GetRawBufferData(Store.GetDataID(Tag)); };
+	auto* Velocity = reinterpret_cast<FVector*>(Buffer(TAG_SpawnTestVelocity));
+	auto* Acceleration = reinterpret_cast<FVector*>(Buffer(TAG_SpawnTestSteering));
+	auto* Location = reinterpret_cast<FVector*>(Buffer(Tags.Location));
+	auto* Waypoint = reinterpret_cast<FVector*>(Buffer(Tags.Waypoint));
+	auto* Rotation = reinterpret_cast<FRotator*>(Buffer(Tags.Rotation));
+	auto* HealthBuf = reinterpret_cast<FFluxPrimeWrapperInt16*>(Buffer(Tags.Health));
+	auto* DamageBuf = reinterpret_cast<FFluxPrimeWrapperInt16*>(Buffer(TAG_SpawnTestDamage));
+	auto* AliveBuf = reinterpret_cast<FFluxPrimeWrapperBool*>(Buffer(Tags.Condition));
+
+	FFluxPrimeCrowdsSpawnerModule Spawner;
+	SetSpawnConfig(Spawner, Tags);
+	auto& Spawn = Spawner.DataTagConfig;
+	Spawn.EntityDataVelocityConfig.EntityDataTag = TAG_SpawnTestVelocity;
+	Spawn.EntityDataVelocityConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+	Spawner.Initialized(Stores);
+
+	auto* Identity = NewObject<UFluxPrimeCrowdsIdentity>();
+	Identity->Identity = TEXT("KnockbackTest");
+	Identity->Health = 100;
+	Identity->Speed = 150;
+	TMap<FName, int8> Types;
+	Types.Add(Identity->Identity, 0);
+	auto SpawnContext = MakeContext(Identity, Types, Stores);
+	Spawner.SpawnCrowd(SpawnContext);
+	Spawner.SpawnCrowd(SpawnContext);
+	TestEqual(TEXT("Both slots occupied"), Store.GetActiveEntityCount(), 2);
+
+	// 1. Standalone FFluxPrimeCrowdsKnockbackSystem with Health, Movement, and Navigation completely absent.
+	FFluxPrimeCrowdsKnockbackSystem StandaloneConfig;
+	StandaloneConfig.DataTagConfig.EntityDataHealthConfig = Spawn.EntityDataHealthConfig;
+	StandaloneConfig.DataTagConfig.EntityDataVelocityConfig = Spawn.EntityDataVelocityConfig;
+
+	TestTrue(TEXT("Server-only defaults"), StandaloneConfig.AvailableOnLocalServer && !StandaloneConfig.AvailableOnLocalClient);
+	TArray<FFluxPrimeDataConsumer> Consumers;
+	StandaloneConfig.GetDataConsumers(Consumers);
+	TestEqual(TEXT("Knockback declares exactly 4 existing DataStore consumers"), Consumers.Num(), 4);
+
+	auto* StandaloneSystems = NewObject<UFluxPrimeSystemsConfiguration>();
+	StandaloneSystems->SystemFragments.Add(FInstancedStruct::Make(StandaloneConfig));
+
+	FFluxPrimeCrowdsSystemsModule StandaloneModule;
+	FindFProperty<FObjectPropertyBase>(StandaloneModule.StaticStruct(), TEXT("SystemsConfiguration"))
+		->SetObjectPropertyValue_InContainer(&StandaloneModule, StandaloneSystems);
+	TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>> Identities = { Identity };
+	TArray<TObjectPtr<UFluxPrimeAnimationData>> Animations;
+	Animations.SetNum(1);
+	TArray<FFluxPrimeArchetypeEntityCatalog> Catalog;
+	Catalog.SetNum(1);
+
+	FFluxPrimeCrowdsSystemsModuleContext Context;
+	Context.world = UWorld::CreateWorld(EWorldType::Game, false);
+	Context.resolvedIdentities = &Identities;
+	Context.resolvedAnimationData = &Animations;
+	Context.entityCatalog = &Catalog;
+	Context.dataStores = &Stores;
+
+	Context.hasAuthority = false;
+	StandaloneModule.InitializeSystems(Context);
+	TestNull(TEXT("Client filters server-only KnockbackSystem"), StandaloneModule.GetSystem<FFluxPrimeCrowdsKnockbackSystem>());
+
+	Context.hasAuthority = true;
+	StandaloneModule.InitializeSystems(Context);
+	auto* Knockback = StandaloneModule.GetSystem<FFluxPrimeCrowdsKnockbackSystem>();
+	if (!TestNotNull(TEXT("Knockback initializes standalone without Health/Movement/Navigation"), Knockback)
+		|| !TestTrue(TEXT("Standalone knockback data is valid"), Knockback->IsAllDataValid))
+	{
+		Context.world->DestroyWorld(false);
+		return false;
+	}
+	TestNull(TEXT("Health absent in standalone module"), StandaloneModule.GetSystem<FFluxPrimeHealthSystem>());
+	TestNull(TEXT("Movement absent in standalone module"), StandaloneModule.GetSystem<FFluxPrimeMovementSystem>());
+	TestNull(TEXT("Navigation absent in standalone module"), StandaloneModule.GetSystem<FFluxPrimeNavigationSystem>());
+
+	// 2. Guards: maxHealth <= 0, zero/vertical/NaN direction, out-of-bounds row/archetype.
+	Velocity[1] = FVector(10.0, 20.0, 0.0);
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ZeroVector, 100);
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector(0.0, 0.0, 100.0), 100);
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector(NAN, 0.0, 0.0), 100);
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 0);
+	Knockback->ApplyHitKnockback(Stores, 5, 1, FVector::ForwardVector, 100);
+	Knockback->ApplyHitKnockback(Stores, 0, 9, FVector::ForwardVector, 100);
+	TestTrue(TEXT("Invalid inputs leave Velocity untouched"), Velocity[1].Equals(FVector(10.0, 20.0, 0.0), 0.01));
+
+	// 3. Health scaling + mutates ONLY Velocity via += (no other DataStore columns touched).
+	Velocity[1] = FVector(50.0, 0.0, 0.0);
+	const FVector PreHitLocation = Location[1];
+	const FVector PreHitWaypoint = Waypoint[1];
+	const FRotator PreHitRotation = Rotation[1];
+	const FVector PreHitAcceleration = Acceleration[1];
+	DamageBuf[1].ValueInt16 = 0; // EffectiveHP = 100 / 100 -> 600 cm/s
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector(1.0, 0.0, 5.0), 100);
+	TestTrue(TEXT("Full HP hit adds 600 cm/s via += to existing 50 cm/s"), Velocity[1].Equals(FVector(650.0, 0.0, 0.0), 0.01));
+	TestTrue(TEXT("ApplyHitKnockback touches no other columns"),
+		Location[1] == PreHitLocation && Waypoint[1] == PreHitWaypoint
+		&& Rotation[1] == PreHitRotation && Acceleration[1] == PreHitAcceleration
+		&& HealthBuf[1].ValueInt16 == 100 && DamageBuf[1].ValueInt16 == 0 && AliveBuf[1].ValueBool);
+
+	// ExecuteSystem is a pure no-op.
+	Knockback->ExecuteSystem(0.1f, Stores);
+	TestTrue(TEXT("ExecuteSystem is a no-op"), Velocity[1].Equals(FVector(650.0, 0.0, 0.0), 0.01) && Location[1] == PreHitLocation);
+
+	// Lower EffectiveHP yields strictly stronger impulse (50/100 -> 900 cm/s; 10/100 -> 1140 cm/s).
+	Velocity[1] = FVector::ZeroVector;
+	DamageBuf[1].ValueInt16 = 50; // EffectiveHP = 50
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 100);
+	const double HalfHpSpeed = Velocity[1].X;
+	TestTrue(TEXT("50% EffectiveHP yields 900 cm/s"), FMath::IsNearlyEqual(HalfHpSpeed, 900.0, 0.01));
+
+	Velocity[1] = FVector::ZeroVector;
+	DamageBuf[1].ValueInt16 = 90; // EffectiveHP = 10
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 100);
+	const double LowHpSpeed = Velocity[1].X;
+	TestTrue(TEXT("Lower EffectiveHP yields strictly stronger impulse up to cap"),
+		LowHpSpeed > HalfHpSpeed && FMath::IsNearlyEqual(LowHpSpeed, 1140.0, 0.01));
+
+	// 4. Repeated hits stack via += and clamp planar speed to MaxKnockbackSpeed (1200 cm/s).
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 100);
+	TestTrue(TEXT("Stacked hits clamp to MaxKnockbackSpeed"), Velocity[1].Equals(FVector(1200.0, 0.0, 0.0), 0.01));
+
+	// 5. Compaction swap preserves velocity on surviving row; inactive row hit ignored.
+	Store.SwapManualBuffer(0, 1);
+	Store.SetActiveEntityCount(1);
+	TestTrue(TEXT("Compaction retains knockback velocity on row 0"), Velocity[0].Equals(FVector(1200.0, 0.0, 0.0), 0.01));
+	Velocity[1] = FVector::ZeroVector;
+	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 100);
+	TestTrue(TEXT("Inactive row hit ignored"), Velocity[1].IsZero());
+
+	// 6. int16 overflow safety on EffectiveHP math.
+	HealthBuf[0].ValueInt16 = 32767;
+	DamageBuf[0].ValueInt16 = 20000; // EffectiveHP = 12767
+	Velocity[0] = FVector::ZeroVector;
+	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 32767);
+	const double ExpectedLargeHpSpeed = 600.0 * (1.0 + (1.0 - (12767.0 / 32767.0)));
+	TestTrue(TEXT("Large int16 Health - DamageTaken computes safely in int32"),
+		FMath::IsNearlyEqual(Velocity[0].X, ExpectedLargeHpSpeed, 0.25));
+
+	HealthBuf[0].ValueInt16 = 100;
+	DamageBuf[0].ValueInt16 = 30000; // EffectiveHP = -29900 (lethal, no int16 wrap)
+	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100);
+	TestTrue(TEXT("Overkill lethal damage zeroes Velocity without int16 wrap"), Velocity[0].IsZero());
+
+	// 7. Lethal hit zeroes active velocity; dead row rejects subsequent hits.
+	HealthBuf[0].ValueInt16 = 50;
+	DamageBuf[0].ValueInt16 = 0;
+	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100);
+	TestTrue(TEXT("Living row receives impulse"), Velocity[0].X > 600.0);
+
+	DamageBuf[0].ValueInt16 = 50; // Lethal hit (EffectiveHP == 0)
+	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::RightVector, 100);
+	TestTrue(TEXT("Lethal hit zeroes Velocity"), Velocity[0].IsZero());
+
+	AliveBuf[0].ValueBool = false;
+	HealthBuf[0].ValueInt16 = 0;
+	DamageBuf[0].ValueInt16 = 0;
+	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100);
+	TestTrue(TEXT("Dead row hit rejected"), Velocity[0].IsZero());
+
+	// 8. End-to-end integration with MovementSystem on the shared Velocity column + Spawner Row Reset.
+	AliveBuf[0].ValueBool = true;
+	HealthBuf[0].ValueInt16 = 50;
+	DamageBuf[0].ValueInt16 = 0;
+	Waypoint[0] = Location[0];
+	const double InitialYaw = Rotation[0].Yaw;
+
+	FFluxPrimeMovementSystem Movement;
+	auto& Move = Movement.DataTagConfig;
+	Move.EntityDataLocationConfig = Spawn.EntityDataLocationConfig;
+	Move.EntityDataCurrentWaypointConfig = Spawn.EntityDataCurrentWaypointLocationConfig;
+	Move.EntityDataMaxSpeedConfig = Spawn.EntityDataMaxSpeedConfig;
+	Move.EntityDataRotationConfig = Spawn.EntityDataRotationConfig;
+	Move.EntityDataAccelerationConfig = Move.EntityDataLocationConfig;
+	Move.EntityDataAccelerationConfig.EntityDataTag = TAG_SpawnTestSteering;
+	Move.EntityDataVelocityConfig = Spawn.EntityDataVelocityConfig;
+	Movement.Initialized(Stores);
+
+	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100); // 900 cm/s into Velocity[0]
+	const FVector PreMoveLocation = Location[0];
+	Movement.ExecuteSystem(0.05f, Stores);
+	TestTrue(TEXT("Movement executes knockback from shared EntityVelocity without yaw change"),
+		FMath::IsNearlyEqual(Location[0].X, PreMoveLocation.X + 45.0, 0.1)
+		&& Waypoint[0].Equals(Location[0], 0.01)
+		&& FMath::IsNearlyEqual(Rotation[0].Yaw, InitialYaw));
+
+	// ResetRowForReuse clears shared Velocity on respawn.
+	Velocity[1] = FVector(750.0, 250.0, 0.0);
+	Spawner.SpawnCrowd(SpawnContext);
+	TestTrue(TEXT("Reused row Velocity cleared by Spawner"), Store.GetActiveEntityCount() == 2 && Velocity[1].IsZero());
+
+	Context.world->DestroyWorld(false);
 	return true;
 }
 #endif

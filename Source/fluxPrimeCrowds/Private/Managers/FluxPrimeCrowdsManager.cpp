@@ -577,9 +577,29 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		int32 entityIndex = INDEX_NONE;
 		
 		raycastSystem->ShootRay(DataStores, pair->StartRayLocation, pair->EndRayLocation, entityType, entityIndex);
-		if (!DataStores.IsValidIndex(entityType) || entityIndex == INDEX_NONE) return;
+		if (!DataStores.IsValidIndex(entityType) || entityIndex < 0
+			|| entityIndex >= DataStores[entityType].GetActiveEntityCount() || !healthSystem->IsAllDataValid
+			|| !healthSystem->EntityDataDamageTakenID.IsValidIndex(entityType)
+			|| entityIndex >= DataStores[entityType].GetElementCount(healthSystem->EntityDataDamageTakenID[entityType])) return;
 
 		healthSystem->TakeDamage(DataStores[entityType], entityType, entityIndex, pair->CrowdDamageTaken);
+
+		if (pair->CrowdDamageTaken > 0)
+		{
+			if (auto* knockbackSystem = systemsModule->GetSystem<FFluxPrimeCrowdsKnockbackSystem>();
+				knockbackSystem && knockbackSystem->IsAllDataValid)
+			{
+				const int32 maxHealth = ResolvedCrowdIdentities.IsValidIndex(entityType) && ResolvedCrowdIdentities[entityType]
+					? ResolvedCrowdIdentities[entityType]->Health
+					: 0;
+				knockbackSystem->ApplyHitKnockback(
+					DataStores,
+					entityType,
+					entityIndex,
+					pair->EndRayLocation - pair->StartRayLocation,
+					maxHealth);
+			}
+		}
 
 		auto* killEventSystem = systemsModule->GetSystem<FFluxPrimeCrowdsKillEventSystem>();
 		if (!killEventSystem) return;

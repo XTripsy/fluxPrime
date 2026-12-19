@@ -17,6 +17,7 @@
 #include "Systems/FluxPrimeCrowdsAbilitySystem.h"
 #include "Systems/FluxPrimeCrowdsAnimationNotifySystem.h"
 #include "Systems/State/FluxPrimeCrowdsStateMachineSystem.h"
+#include "Systems/FluxPrimeCrowdsKnockbackSystem.h"
 #include "Systems/FluxPrimeCrowdsKillEventSystem.h"
 #include "Systems/FluxPrimeCrowdsTargetSystem.h"
 #include "Generics/Systems/FluxPrimeRaycastSystem.h"
@@ -441,6 +442,17 @@ public:
 				system.Initialized(*context.dataStores);
 			}
 			
+			if (auto* pairSystem = fragment.GetPtr<FFluxPrimeCrowdsKnockbackSystem>())
+			{
+				if (!CanRunInCurrentAuthority(pairSystem, context.hasAuthority)) continue;
+
+				const int32 executorIndex = RegisterSystemFragment<FFluxPrimeCrowdsKnockbackSystem>(fragment);
+
+				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
+				FFluxPrimeCrowdsKnockbackSystem& system = Executor.Data->GetMutable<FFluxPrimeCrowdsKnockbackSystem>();
+				system.Initialized(*context.dataStores);
+			}
+
 			if (auto* pairSystem = fragment.GetPtr<FFluxPrimeCrowdsKillEventSystem>())
 			{
 				if (!CanRunInCurrentAuthority(pairSystem, context.hasAuthority)) continue;

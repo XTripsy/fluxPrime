@@ -229,9 +229,9 @@ struct FLUXPRIME_API FFluxPrimeAnimationDefinition
 	TArray<FFluxCrowdsAnimationNotify> Notifies;
 
 	// Keep both properties serialized but out of Details until variant consumers are ready.
-	UPROPERTY()
+	UPROPERTY(EditAnywhere)
 	bool bRerollOnLoop = false;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere)
 	TArray<FFluxPrimeAnimationVariant> Variants;
 };
