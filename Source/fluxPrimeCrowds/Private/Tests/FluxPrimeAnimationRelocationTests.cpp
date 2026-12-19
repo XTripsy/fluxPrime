@@ -322,6 +322,81 @@ bool FFluxPrimeAnimationPlaybackRelocationTest::RunTest(const FString& Parameter
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationVariantRelocationTest, "FluxPrime.High.AnimationVariantRelocation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationVariantRelocationTest::RunTest(const FString& Parameters)
+{
+	constexpr int32 Count = 2;
+	FAnimationRelocationFixture F(true, false, 1, Count);
+	auto* Animation = F.Module.GetSystem<FFluxPrimeAnimationSystem>();
+	auto* Compact = F.Module.GetSystem<FFluxPrimeCrowdsCompactSystem>();
+	if (!TestTrue(TEXT("Animation and compaction available"), Animation && Compact)) return false;
+
+	auto& Config = F.Property<FAnimationSystemDataTagConfig>(Animation->StaticStruct(), Animation, TEXT("DataTagConfig"));
+	auto& Rows = Config.PlaybackRows.AddDefaulted_GetRef();
+	F.Add(Rows.ActiveClipIndex, TAG_RelocationClip, FFluxPrimeWrapperInt32::StaticStruct(), Count);
+	F.Add(Rows.RestartSerial, TAG_RelocationSerial, FFluxPrimeWrapperUint32::StaticStruct(), Count);
+	F.Add(Rows.Cycle, TAG_RelocationCycle, FFluxPrimeWrapperUint32::StaticStruct(), Count);
+	F.Add(Rows.PendingSample, TAG_RelocationPending, FFluxPrimePendingAnimationSample::StaticStruct(), Count);
+
+	// State one reuses bake zero as its second variant (ordinal 1, global clip 2).
+	auto& States = F.Animations[0]->DataAnimations;
+	States[1].Variants.Add(States[0].Variants[0]);
+	FFluxPrimeAnimationSystemsContext Context;
+	Context.world = F.World;
+	Context.componentsISMC = &F.Components;
+	Context.resolvedAnimationData = &F.Animations;
+	Context.dataStores = &F.Stores;
+	Context.globalStateCount = 2;
+	Context.getStateID = [](FGameplayTag Tag) { return Tag == TAG_RelocationState ? 0 : 1; };
+	Context.getNotifyID = [](FGameplayTag) { return 42; };
+	Context.hasAuthority = false;
+	Context.networked = Context.replicatedPlayback = true;
+	auto& Fact = Context.notifyFacts.GameplayNotifyTags.AddDefaulted_GetRef();
+	Fact.Tag = TAG_RelocationNotify;
+	Fact.Role = EFluxPrimeConfigRole::Server;
+	Animation->Initialized(Context);
+	if (!TestTrue(TEXT("Client variant bindings resolve"), Animation->IsAllDataValid)) return false;
+
+	auto* Clips = F.Buffer<FFluxPrimeWrapperInt32>(TAG_RelocationClip);
+	Clips[0].ValueInt32 = Clips[1].ValueInt32 = INDEX_NONE;
+	F.Buffer<FFluxPrimeWrapperInt8>(TAG_RelocationState)[1].ValueInt8 = 1;
+	auto& Sample = F.Buffer<FFluxPrimePendingAnimationSample>(TAG_RelocationPending)[1];
+	auto Present = [&](int32 Clip, uint32 Serial, float Start)
+	{
+		Sample.ClipIndex = Clip;
+		Sample.RestartSerial = Serial;
+		Sample.LocalStartSeconds = Start;
+		F.World->TimeSeconds = Start + 0.125f;
+		Animation->ExecuteSystem(0.f, F.Stores);
+	};
+	Present(1, 101u, 70000.125f);
+	Present(2, 102u, 70000.625f);
+	TestEqual(TEXT("Second variant is active before compaction"), Clips[1].ValueInt32, 2);
+	F.Remove(0);
+	Compact->ExecuteSystem(0.f, F.Stores);
+	TestEqual(TEXT("Only the variant survivor remains"), F.Stores[0].GetActiveEntityCount(), 1);
+	TestEqual(TEXT("Relocated cursor keeps its fractional frame"),
+		F.Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationFrame)[0].ValueFloat, 3.75f);
+	F.World->TimeSeconds = 70001.25f;
+	Animation->ExecuteSystem(0.f, F.Stores);
+	TestEqual(TEXT("No fallback to ordinal zero"), Clips[0].ValueInt32, 2);
+	TestEqual(TEXT("No restart on relocation"),
+		F.Buffer<FFluxPrimeWrapperUint32>(TAG_RelocationSerial)[0].ValueUint32, 102u);
+	TestEqual(TEXT("Next tick advances the same variant"),
+		F.Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationFrame)[0].ValueFloat, 18.75f);
+	TestEqual(TEXT("Crossing frame 15 on the client emits no gameplay"),
+		F.Buffer<FFluxPrimeWrapperInt32>(TAG_RelocationNotify)[0].ValueInt32, INDEX_NONE);
+	const float Expected[] = { 70000.125f, 100.f, 129.f, 70000.625f, 0.f, 29.f };
+	for (int32 Field = 0; Field < 6; ++Field)
+	{
+		TestEqual(FString::Printf(TEXT("Relocated variant blend slot %d"), Field),
+			F.Components[0]->PerInstanceSMCustomData[Field], Expected[Field]);
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationRelocationTest, "FluxPrime.High.AnimationRelocation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

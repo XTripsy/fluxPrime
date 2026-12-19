@@ -320,6 +320,63 @@ bool FFluxPrimeAnimationClipSelectionTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationSelectionParityTest, "FluxPrime.High.AnimationSelectionParity",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationSelectionParityTest::RunTest(const FString& Parameters)
+{
+	using namespace FluxPrimeAnimationNotifyCompile;
+	for (float Weight : { 1.f, 3.f })
+	{
+		FAnimationMappingFixture F(false);
+		F.AddWeightedAttack();
+		F.Context.sessionSeed = 12345u;
+		auto& Attack = F.Animations[0]->DataAnimations[1];
+		Attack.AnimationForceNotify = true;
+		// Shared bake and trigger frame make the selected slice the only way to distinguish the events.
+		Attack.Variants[1] = Attack.Variants[0];
+		Attack.Variants[1].Weight = Weight;
+		for (int32 Ordinal = 0; Ordinal < 2; ++Ordinal)
+		{
+			auto& Event = Attack.Variants[Ordinal].Notifies.AddDefaulted_GetRef();
+			Event.AnimationNotifyTag = Ordinal == 0 ? TAG_AnimationMappingNotify : TAG_AnimationMappingHead;
+			Event.AnimationNotifyFrame = 23;
+			auto& Fact = F.Context.notifyFacts.CosmeticNotifyTags.AddDefaulted_GetRef();
+			Fact.Tag = Event.AnimationNotifyTag;
+			Fact.Role = EFluxPrimeConfigRole::Any;
+		}
+
+		FCompiledAnimationTable Reference;
+		if (!TestTrue(TEXT("Reference selection compiles"), Compile(F.Animations, F.Context.getStateID,
+			F.Context.getNotifyID, F.Context.globalStateCount, Reference).bSuccess)) return false;
+		F.System.Initialized(F.Context);
+		if (!TestTrue(TEXT("Shared bake initializes"), F.System.IsAllDataValid)) return false;
+		F.Row<FFluxPrimeWrapperInt16>(TAG_AnimationMappingId).ValueInt16 = 0;
+		F.Row<FFluxPrimeWrapperInt8>(TAG_AnimationMappingState).ValueInt8 = 5;
+		const auto& Clip = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingClip).ValueInt32;
+		const auto& Restart = F.Row<FFluxPrimeWrapperUint32>(TAG_AnimationMappingSerial).ValueUint32;
+		auto& Cursor = F.Row<FFluxPrimeWrapperFloat>(TAG_AnimationMappingFrame).ValueFloat;
+		const auto& Request = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingRequest).ValueInt32;
+		bool Seen[2] = {};
+		for (uint32 Serial = 1; Serial <= 32; ++Serial)
+		{
+			const int32 Expected = SelectClip(Reference, F.Context.sessionSeed, 0, 0, 5, Serial);
+			if (!TestTrue(TEXT("Draw stays in the attack range"), Expected == 1 || Expected == 2)) return false;
+			Seen[Expected - 1] = true;
+			Cursor = -1.f;
+			F.Tick(float(Serial));
+			TestEqual(TEXT("Restart advances exactly once"), Restart, Serial);
+			TestEqual(TEXT("Restart matches seeded draw"), Clip, Expected);
+			TestEqual(TEXT("Restart clears previous event"), Request, INDEX_NONE);
+			F.Tick(float(Serial) + 0.125f);
+			TestEqual(TEXT("Only the selected slice fires"), Request, Expected == 1 ? 42 : 43);
+		}
+		TestTrue(TEXT("Both slices exercised"), Seen[0] && Seen[1]);
+		TestEqual(TEXT("Shared frames across clips never overlap"), F.System.GetNotifyOverlapCount(), int64(0));
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationEntryTest, "FluxPrime.High.AnimationEntry",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

@@ -125,10 +125,19 @@ bool FFluxPrimeVATProfileTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Source rate mismatch belongs to the systems asset"), HasVATFinding(Report,
 		TEXT("VAT.SourceFrameRate"), Fixture.Systems, TEXT("SystemFragments[0].SourceFrameRate")));
 
+	auto& AddedState = Asset->DataAnimations.AddDefaulted_GetRef();
+	AddedState.AnimationIndex = 0;
+	AddedState.AnimationEndFrame = MAX_uint16 - 1;
+	const FString StatePath = TEXT("DataAnimations[1].StateTag");
+	TestTrue(TEXT("Empty tag belongs to the second definition"),
+		HasVATFinding(Validate(), TEXT("VAT.StateTagEmpty"), Asset, StatePath));
+	AddedState.StateTag = FGameplayTag::RequestGameplayTag(TEXT("fluxPrime.States.Dead"));
+	TestTrue(TEXT("Valid tag outside this profile is unregistered"),
+		HasVATFinding(Validate(), TEXT("VAT.StateTagUnregistered"), Asset, StatePath));
+	AddedState.StateTag = GetGenericValidationStateTag();
 	Asset->NumFrames = MAX_uint16 + 1;
 	Asset->SampleRate = 0.f;
 	Asset->Animations.AddDefaulted_GetRef().EndFrame = Asset->NumFrames;
-	Asset->DataAnimations.AddDefaulted_GetRef().StateTag = GetGenericValidationStateTag();
 	auto& Variants = Asset->DataAnimations[0].Variants;
 	Variants[0].AnimationEndFrame--;
 	Variants[1].AnimationIndex = -1;
@@ -191,13 +200,27 @@ bool FFluxPrimeVATEventsTest::RunTest(const FString& Parameters)
 	AddEvent(0, B, 3);
 	AddEvent(1, B, 4);
 	AddEvent(1, A, 1);
+	const auto Authored = State;
 	TestFalse(TEXT("Cross-clip frame reuse and matching playback order pass"), Validate().HasErrors());
+	TestTrue(TEXT("Validation preserves the authored event order before save"),
+		FFluxPrimeAnimationDefinition::StaticStruct()->CompareScriptStruct(&Authored, &State, 0));
+	const FString First = TEXT("DataAnimations[0].Variants[0].Notifies");
+	const FString Second = TEXT("DataAnimations[0].Variants[1].Notifies");
+	AddEvent(1, A, 6);
+	TestTrue(TEXT("A repeated gameplay tag requires the same count on the first clip"),
+		HasVATFinding(Validate(), TEXT("VAT.GameplayCoverage"), Asset, First));
+	AddEvent(0, A, 7);
+	TestFalse(TEXT("Matching repeated events can use different absolute frames"), Validate().HasErrors());
+	State.Variants[0].Notifies.Pop();
+	State.Variants[1].Notifies.Pop();
+	Registry.NotifyIds.Remove(B);
+	TestTrue(TEXT("Unregistered event retains its authored index despite playback sorting"),
+		HasVATFinding(Validate(), TEXT("VAT.NotifyTagUnregistered"), Asset, Second + TEXT("[0].AnimationNotifyTag")));
+	Registry.NotifyIds.Add(B, 1);
 	State.Variants[1].Weight = std::numeric_limits<float>::quiet_NaN();
 	TestTrue(TEXT("Non-finite weight rejected"), HasVATFinding(Validate(), TEXT("VAT.Weight"), Asset,
 		TEXT("DataAnimations[0].Variants[1].Weight")));
 	State.Variants[1].Weight = 1.f;
-	const FString First = TEXT("DataAnimations[0].Variants[0].Notifies");
-	const FString Second = TEXT("DataAnimations[0].Variants[1].Notifies");
 	State.Variants[1].Notifies[1].AnimationNotifyFrame = MAX_uint16;
 	TestTrue(TEXT("Absolute notify frame must be inside the clip"), HasVATFinding(Validate(),
 		TEXT("VAT.NotifyOutsideClip"), Asset, Second + TEXT("[1].AnimationNotifyFrame")));

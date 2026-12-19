@@ -127,6 +127,33 @@ bool FFluxPrimeNotifyCompileDuplicateStateTest::RunTest(const FString& Parameter
 	const auto Alias = FluxPrimeAnimationNotifyCompile::Compile(Data, [](FGameplayTag) { return CompileStateId; },
 		MakeNotifyIDs(), CompileStateCount, Table);
 	TestFalse(TEXT("Distinct tags resolving to one slot also fail"), Alias.bSuccess);
+	TestTrue(TEXT("Alias diagnostic names the second tag"), Alias.Errors.Num() == 1
+		&& Alias.Errors[0].StateTag == TAG_CompileStateOther && Alias.Errors[0].Field == TEXT("DataAnimations[1].StateTag"));
+
+	// The same slot is legal in a different archetype. Only a duplicate within it invalidates the whole table.
+	auto* Other = MakeAnimation(Data, 1);
+	Other->DataAnimations[0].StateTag = TAG_CompileState;
+	auto& Extra = Other->DataAnimations[0].Variants.AddDefaulted_GetRef();
+	Extra.AnimationEndFrame = 40;
+	Extra.Weight = 3.f;
+	AddNotify(Extra, TAG_CompileNotifyB, 2);
+	FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Weighted;
+	const auto Recompile = [&]()
+	{
+		return FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Weighted);
+	};
+	if (!TestTrue(TEXT("Shared state across archetypes compiles"), Recompile().bSuccess)) return false;
+	TestEqual(TEXT("Only the second archetype needs a sampler"), Weighted.FlatSamplers.Num(), 2);
+	TestEqual(TEXT("First archetype retains its single slice"), Weighted.Table.GetRange(0, CompileStateId).Count, 1);
+	TestEqual(TEXT("Legacy lookup cannot merge variant events"), Weighted.Table.GetRange(1, CompileStateId).Count, 0);
+	Other->DataAnimations.Add(First);
+	const auto Duplicate = Recompile();
+	TestFalse(TEXT("Late duplicate invalidates the previous compile"), Duplicate.bSuccess);
+	TestTrue(TEXT("Duplicate belongs to archetype one"), Duplicate.Errors.Num() == 1
+		&& Duplicate.Errors[0].Archetype == 1 && Duplicate.Errors[0].Field == TEXT("DataAnimations[1].StateTag"));
+	TestTrue(TEXT("No earlier archetype or sampler survives"), Weighted.Table.StateClipRanges.IsEmpty()
+		&& Weighted.Table.StateRanges.IsEmpty() && Weighted.Table.FlatClips.IsEmpty()
+		&& Weighted.Table.FlatNotifies.IsEmpty() && Weighted.FlatSamplers.IsEmpty());
 	return true;
 }
 

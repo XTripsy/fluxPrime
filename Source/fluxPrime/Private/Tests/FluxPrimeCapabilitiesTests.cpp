@@ -55,14 +55,22 @@ bool FFluxPrimeCapabilityTagSnapshotTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Duplicate keeps the first id"), FluxPrimeCapabilities::AddStateTag(Snapshot, Idle, TEXT("C")), 0);
 	TestEqual(TEXT("Duplicate is recorded once"), Snapshot.DuplicateStateTags.Num(), 1);
 
-	FluxPrimeCapabilities::AddNotifyTag(Snapshot, Notify, TEXT("N0"));
-	FluxPrimeCapabilities::AddNotifyTag(Snapshot, Notify, TEXT("N1"));
-	TestEqual(TEXT("Notify tag stored once"), Snapshot.NotifyTags.Num(), 1);
-	TestEqual(TEXT("Notify duplicate recorded"), Snapshot.DuplicateNotifyTags.Num(), 1);
+	const FGameplayTag SecondNotify = TagNotifyReq;
+	const FString InvalidField = TEXT("DataAnimations[0].Variants[1].Notifies[0].AnimationNotifyTag");
+	FluxPrimeCapabilities::AddNotifyTag(Snapshot, Notify, TEXT("First clip"));
+	FluxPrimeCapabilities::AddNotifyTag(Snapshot, FGameplayTag(), InvalidField);
+	FluxPrimeCapabilities::AddNotifyTag(Snapshot, SecondNotify, TEXT("Second clip"));
+	FluxPrimeCapabilities::AddNotifyTag(Snapshot, SecondNotify, TEXT("Repeated in second clip"));
+	FluxPrimeCapabilities::AddNotifyTag(Snapshot, Notify, TEXT("Next archetype"));
+	const TArray<FGameplayTag> FirstSeen = { Notify, SecondNotify };
+	const TArray<FGameplayTag> Repeats = { SecondNotify, Notify };
+	TestTrue(TEXT("Invalid and repeated events leave first-seen IDs intact"), Snapshot.NotifyTags == FirstSeen);
+	TestTrue(TEXT("Repeated tags retain encounter order"), Snapshot.DuplicateNotifyTags == Repeats);
+	TestTrue(TEXT("Invalid notify retains its nested field"), Snapshot.InvalidTagFields.Contains(InvalidField));
 
 	TestEqual(TEXT("Invalid state tag rejected"),
 		FluxPrimeCapabilities::AddStateTag(Snapshot, FGameplayTag(), TEXT("Bad")), INDEX_NONE);
-	TestEqual(TEXT("Invalid field recorded"), Snapshot.InvalidTagFields.Num(), 1);
+	TestEqual(TEXT("Invalid state and notify fields recorded"), Snapshot.InvalidTagFields.Num(), 2);
 
 	TestTrue(TEXT("Two state tags recorded"), Snapshot.StateTags.Num() == 2);
 	TestTrue(TEXT("State ordering preserved"), Snapshot.StateTags.Num() > 0 && Snapshot.StateTags[0] == Idle);
@@ -147,6 +155,13 @@ bool FFluxPrimePhase1OrderingAndLimitsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("StateMachine precedes Prerequisite"),
 		FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::StateMachine) <
 		FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::Prerequisite));
+	TestEqual(TEXT("Prerequisite has rank five"),
+		FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::Prerequisite), 5);
+	TestTrue(TEXT("Prerequisite precedes Animation"),
+		FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::Prerequisite) <
+		FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::Animation));
+	TestTrue(TEXT("Animation must publish the chosen clip before Snapshot"),
+		FluxPrimeCapabilities::MustRunBeforeSnapshot(EFluxPrimeOrderClass::Animation));
 	TestTrue(TEXT("Animation precedes Notify"),
 		FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::Animation) <
 		FluxPrimeCapabilities::GetOrderClassSortKey(EFluxPrimeOrderClass::Notify));
