@@ -1,7 +1,9 @@
 #include "Misc/AutomationTest.h"
+#include <limits>
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "FluxPrimeCrowdsProjectileBatchSubsystem.h"
+#include "Niagara/FluxPrimeCrowdsBallisticMath.h"
 #include "Niagara/FluxPrimeCrowdsProjectileDamageHandler.h"
 #include "Niagara/FluxPrimeCrowdsProjectileTypes.h"
 #include "Systems/Ability/FluxPrimeCrowdsProjectileAbility.h"
@@ -10,6 +12,8 @@
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerState.h"
+#include "GameFramework/WorldSettings.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "NativeGameplayTags.h"
 #include "NiagaraComponent.h"
@@ -54,7 +58,7 @@ int32 CountProjectileBatchComponents(UWorld* World, UNiagaraSystem* Asset)
 	return Count;
 }
 
-UNiagaraDataChannelAsset* MakeProjectileTestChannel(bool bWrongSchema = false, bool bIslands = false)
+UNiagaraDataChannelAsset* MakeProjectileTestChannel(bool bWrongSchema = false, bool bIslands = false, bool bLegacyFiveVar = false)
 {
 	UNiagaraDataChannelAsset* Asset = NewObject<UNiagaraDataChannelAsset>();
 	UNiagaraDataChannel* Channel = bIslands
@@ -74,6 +78,12 @@ UNiagaraDataChannelAsset* MakeProjectileTestChannel(bool bWrongSchema = false, b
 	AddVariable(TEXT("Orientation"), FNiagaraTypeDefinition::GetQuatDef());
 	AddVariable(TEXT("Damage"), FNiagaraTypeDefinition::GetFloatDef());
 	AddVariable(TEXT("ShotId"), FNiagaraTypeDefinition::GetIntDef());
+	if (!bLegacyFiveVar)
+	{
+		AddVariable(TEXT("LaunchVelocity"), FNiagaraTypeDefinition::GetVec3Def());
+		AddVariable(TEXT("Gravity"), FNiagaraTypeDefinition::GetFloatDef());
+		AddVariable(TEXT("FlightTime"), FNiagaraTypeDefinition::GetFloatDef());
+	}
 	Channel->GetLayoutInfo();
 	return Asset;
 }
@@ -100,18 +110,37 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileSpawnRecordTest, "FluxPrime
 
 bool FFluxPrimeProjectileSpawnRecordTest::RunTest(const FString& Parameters)
 {
+	FFluxPrimeProjectileTrajectoryConfig ArcConfig;
+	ArcConfig.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+
+	const FVector Start = FVector(100.0, 200.0, 75.0);
+	const FVector Target = FVector(100.0, 1200.0, 375.0);
+	FFluxPrimeProjectileLaunchSolution Solution;
+	TestTrue(TEXT("Ballistic solution succeeds"),
+		FluxPrimeBallisticMath::SolveShot(Start, FRotator(35.0, 90.0, 0.0), Target, true, ArcConfig, Solution));
+
 	const FFluxPrimeProjectileSpawnRecord Record = UFluxPrimeCrowdsProjectileBatchSubsystem::MakeSpawnRecord(
-		FVector(100.0, 200.0, 0.0), FRotator(0.0, 90.0, 0.0), 42.0f, 75.0f, 3);
+		FVector(100.0, 200.0, 0.0), FRotator(35.0, 90.0, 0.0), 42.0f, 75.0f, 3, Solution);
 
 	TestTrue(TEXT("Spawn position applies the trace height offset on top of the muzzle location"),
 		Record.Position.Equals(FVector(100.0, 200.0, 75.0), 0.01));
-	TestTrue(TEXT("Spawn direction follows the shot rotation"),
+	TestTrue(TEXT("Spawn direction stays horizontal (Yaw-only) despite pitched muzzle"),
 		Record.Direction.Equals(FVector(0.0, 1.0, 0.0), 0.001));
 	TestEqual(TEXT("Spawn record carries the shot damage"), Record.Damage, 42.0f);
 	TestEqual(TEXT("Spawn record carries the shot id"), Record.ShotId, 3);
-	const FRotator RolledRotation(21, 53, 87);
-	const auto Rolled = UFluxPrimeCrowdsProjectileBatchSubsystem::MakeSpawnRecord(FVector::ZeroVector, RolledRotation, 42, 75, 3);
-	TestTrue(TEXT("Muzzle local up retains roll"), Rolled.Orientation.RotateVector(FVector::UpVector).Equals(RolledRotation.RotateVector(FVector::UpVector), 0.0001));
+	TestTrue(TEXT("Spawn record carries solved LaunchVelocity"), Record.LaunchVelocity.Equals(Solution.LaunchVelocity, 0.01));
+	TestEqual(TEXT("Spawn record carries solved Gravity"), Record.Gravity, Solution.Gravity);
+	TestEqual(TEXT("Spawn record carries solved FlightTime"), Record.FlightTime, Solution.FlightTime);
+
+	const FRotator RolledRotation(21.0, 53.0, 87.0);
+	const FFluxPrimeProjectileSpawnRecord Rolled = UFluxPrimeCrowdsProjectileBatchSubsystem::MakeSpawnRecord(
+		FVector::ZeroVector, RolledRotation, 42.0f, 75.0f, 3, Solution);
+	const FRotator ExpectedHorizontal(0.0, 53.0, 87.0);
+	TestTrue(TEXT("Muzzle orientation zeros pitch while retaining yaw and roll"),
+		Rolled.Orientation.Equals(ExpectedHorizontal.Quaternion(), 0.0001));
+	TestTrue(TEXT("Muzzle local up retains roll on horizontal frame"),
+		Rolled.Orientation.RotateVector(FVector::UpVector).Equals(ExpectedHorizontal.RotateVector(FVector::UpVector), 0.0001));
+	TestTrue(TEXT("Rolled muzzle direction remains horizontal"), FMath::IsNearlyZero(Rolled.Direction.Z, 0.0001));
 
 	return true;
 }
@@ -147,6 +176,7 @@ bool FFluxPrimeProjectileSingleComponentTest::RunTest(const FString& Parameters)
 
 	FFluxPrimeProjectileBatchConfig Config;
 	Config.System = BatchSystem;
+	TestFalse(TEXT("bVisibleToGPU defaults to false"), Config.bVisibleToGPU);
 	const auto Before = FFluxPrimeCrowdsProjectileDiagnostics::Get();
 	TestFalse(TEXT("Missing channel rejects the shot"), Subsystem->SubmitShot(Config, {}));
 	TestNull(TEXT("Missing channel creates no component"), Subsystem->GetBatchComponent());
@@ -155,6 +185,9 @@ bool FFluxPrimeProjectileSingleComponentTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Empty channel asset rejects the shot"), Subsystem->SubmitShot(Config, {}));
 	Config.SpawnChannel = MakeProjectileTestChannel(true);
 	TestFalse(TEXT("Vector Position is not a position schema"), Subsystem->SubmitShot(Config, {}));
+	Config.SpawnChannel = MakeProjectileTestChannel(false, false, true);
+	TestFalse(TEXT("Legacy 5-var NDC is rejected by 8-var schema"), Subsystem->SubmitShot(Config, {}));
+	TestEqual(TEXT("Legacy 5-var NDC reports InvalidSchema"), Subsystem->GetLastRejection(), EFluxPrimeProjectileRejection::InvalidSchema);
 	Config.SpawnChannel = MakeProjectileTestChannel(false, true);
 	TestFalse(TEXT("Island channels cannot serve the origin batch"), Subsystem->SubmitShot(Config, {}));
 	TestNull(TEXT("Invalid channels create no component"), Subsystem->GetBatchComponent());
@@ -184,17 +217,20 @@ bool FFluxPrimeProjectileSingleComponentTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Changing systems rejects rather than killing in-flight shots"), Subsystem->SubmitShot(Incompatible, {}));
 	TestEqual(TEXT("Rejected configuration preserves component identity"), Subsystem->GetBatchComponent(), OriginalComponent);
 	const auto After = FFluxPrimeCrowdsProjectileDiagnostics::Get();
-	TestEqual(TEXT("Submitted includes all attempts"), After.Submitted - Before.Submitted, uint64(56));
+	TestEqual(TEXT("Submitted includes all attempts"), After.Submitted - Before.Submitted, uint64(57));
 	TestEqual(TEXT("Accepted only counts published shots"), After.Accepted - Before.Accepted, uint64(50));
-	TestEqual(TEXT("Fallback counts all six rejections"), After.Fallback - Before.Fallback, uint64(6));
+	TestEqual(TEXT("Fallback counts all seven rejections"), After.Fallback - Before.Fallback, uint64(7));
 	TestEqual(TEXT("Immediate write attempts"), After.Writes - Before.Writes, uint64(50));
 	TestEqual(TEXT("Published is not consumed"), After.Published - Before.Published, uint64(50));
 	for (const auto Reason : {EFluxPrimeProjectileRejection::MissingChannel, EFluxPrimeProjectileRejection::InvalidChannel,
-		EFluxPrimeProjectileRejection::InvalidSchema, EFluxPrimeProjectileRejection::NonGlobalChannel})
+		EFluxPrimeProjectileRejection::NonGlobalChannel})
 	{
 		const uint8 Index = static_cast<uint8>(Reason);
 		TestEqual(FFluxPrimeCrowdsProjectileDiagnostics::ReasonName(Reason), After.Rejections[Index] - Before.Rejections[Index], uint64(1));
 	}
+	TestEqual(TEXT("InvalidSchema counted both wrong-type and legacy 5-var NDCs"),
+		After.Rejections[static_cast<uint8>(EFluxPrimeProjectileRejection::InvalidSchema)]
+		- Before.Rejections[static_cast<uint8>(EFluxPrimeProjectileRejection::InvalidSchema)], uint64(2));
 	TestEqual(TEXT("Config conflict reason"), Subsystem->GetLastRejection(), EFluxPrimeProjectileRejection::ConfigurationConflict);
 
 	UNiagaraDataChannelHandler* ChannelHandler = UNiagaraDataChannelLibrary::GetNiagaraDataChannel(World, Config.SpawnChannel);
@@ -214,21 +250,39 @@ bool FFluxPrimeProjectileSingleComponentTest::RunTest(const FString& Parameters)
 				const auto* Damage = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("Damage")});
 				const auto* ShotId = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetIntDef(), TEXT("ShotId")});
 				const auto* Orientation = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetQuatDef(), TEXT("Orientation")});
-				if (TestTrue(TEXT("Compiled CPU schema matches"), Position && Direction && Damage && ShotId && Orientation))
+				const auto* LaunchVelocity = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetVec3Def(), TEXT("LaunchVelocity")});
+				const auto* Gravity = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("Gravity")});
+				const auto* FlightTime = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("FlightTime")});
+				if (TestTrue(TEXT("Compiled 8-var CPU schema matches"),
+					Position && Direction && Damage && ShotId && Orientation && LaunchVelocity && Gravity && FlightTime))
 				{
+					const FFluxPrimeProjectileTrajectoryConfig DefaultTrajectory;
+					const float ExpectedFlightTime = DefaultTrajectory.MaxRange / DefaultTrajectory.StraightSpeed;
 					for (uint32 Index = 0; Index < Buffer->GetNumInstances(); ++Index)
 					{
 						TestEqual(TEXT("Position X survives publication"), *Buffer->GetInstancePtrFloat(Position->GetFloatComponentStart(), Index), 1000.0f + Index * 10.0f);
 						TestEqual(TEXT("Position Z includes height offset"), *Buffer->GetInstancePtrFloat(Position->GetFloatComponentStart() + 2, Index), 375.0f);
-						const FRotator ExpectedRotation(21.0, Index * 3.0, 87.0);
-						const FVector ExpectedDirection = ExpectedRotation.Vector();
+						const FRotator InputRotation(21.0, Index * 3.0, 87.0);
+						const FVector ExpectedDirection = FluxPrimeBallisticMath::MakeHorizontalForward(InputRotation);
+						const FQuat ExpectedOrientation = FluxPrimeBallisticMath::MakeHorizontalOrientation(InputRotation);
+						const FVector ExpectedVelocity = ExpectedDirection * static_cast<double>(DefaultTrajectory.StraightSpeed);
 						const uint32 Q = Orientation->GetFloatComponentStart();
 						const FQuat ActualOrientation(*Buffer->GetInstancePtrFloat(Q, Index), *Buffer->GetInstancePtrFloat(Q + 1, Index),
 							*Buffer->GetInstancePtrFloat(Q + 2, Index), *Buffer->GetInstancePtrFloat(Q + 3, Index));
-						TestTrue(TEXT("Full quaternion survives NDC publication"), ActualOrientation.Equals(ExpectedRotation.Quaternion(), 0.0001));
-						TestTrue(TEXT("Direction survives publication"), FMath::IsNearlyEqual(*Buffer->GetInstancePtrFloat(Direction->GetFloatComponentStart(), Index), float(ExpectedDirection.X), 0.0001f));
+						TestTrue(TEXT("Horizontal quaternion survives NDC publication"), ActualOrientation.Equals(ExpectedOrientation, 0.0001));
+						const uint32 D = Direction->GetFloatComponentStart();
+						const FVector ActualDirection(*Buffer->GetInstancePtrFloat(D, Index), *Buffer->GetInstancePtrFloat(D + 1, Index),
+							*Buffer->GetInstancePtrFloat(D + 2, Index));
+						TestTrue(TEXT("Horizontal Direction survives publication"), ActualDirection.Equals(ExpectedDirection, 0.0001));
 						TestEqual(TEXT("Damage survives publication"), *Buffer->GetInstancePtrFloat(Damage->GetFloatComponentStart(), Index), 10.0f);
 						TestEqual(TEXT("Rejected shots do not consume IDs"), *Buffer->GetInstancePtrInt32(ShotId->GetInt32ComponentStart(), Index), int32(Index));
+						const uint32 V = LaunchVelocity->GetFloatComponentStart();
+						const FVector ActualVelocity(*Buffer->GetInstancePtrFloat(V, Index), *Buffer->GetInstancePtrFloat(V + 1, Index),
+							*Buffer->GetInstancePtrFloat(V + 2, Index));
+						TestTrue(TEXT("LaunchVelocity survives publication"), ActualVelocity.Equals(ExpectedVelocity, 0.01));
+						TestEqual(TEXT("Straight Gravity is 0"), *Buffer->GetInstancePtrFloat(Gravity->GetFloatComponentStart(), Index), 0.0f);
+						TestTrue(TEXT("Straight FlightTime survives publication"),
+							FMath::IsNearlyEqual(*Buffer->GetInstancePtrFloat(FlightTime->GetFloatComponentStart(), Index), ExpectedFlightTime, 0.0001f));
 					}
 				}
 			}
@@ -436,6 +490,8 @@ bool FFluxPrimeProjectilePreWarmTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Islands channel fails PreWarm"), Subsystem->PreWarm(InvalidConfig));
 	InvalidConfig.SpawnChannel = MakeProjectileTestChannel(true, false);
 	TestFalse(TEXT("Wrong schema fails PreWarm"), Subsystem->PreWarm(InvalidConfig));
+	InvalidConfig.SpawnChannel = MakeProjectileTestChannel(false, false, true);
+	TestFalse(TEXT("Legacy 5-var schema fails PreWarm"), Subsystem->PreWarm(InvalidConfig));
 	TestNull(TEXT("Invalid PreWarm leaves no batch component"), Subsystem->GetBatchComponent());
 	TestNull(TEXT("Invalid PreWarm leaves no muzzle component"), Subsystem->GetMuzzleComponent());
 
@@ -618,22 +674,38 @@ bool FFluxPrimeProjectileFrameBatchAndRollbackTest::RunTest(const FString& Param
 				const auto* Damage = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("Damage")});
 				const auto* ShotId = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetIntDef(), TEXT("ShotId")});
 				const auto* Orientation = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetQuatDef(), TEXT("Orientation")});
-				if (TestTrue(TEXT("Compiled CPU schema matches for multi-batch"), Position && Direction && Damage && ShotId && Orientation))
+				const auto* LaunchVelocity = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetVec3Def(), TEXT("LaunchVelocity")});
+				const auto* Gravity = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("Gravity")});
+				const auto* FlightTime = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("FlightTime")});
+				if (TestTrue(TEXT("Compiled 8-var CPU schema matches for multi-batch"),
+					Position && Direction && Damage && ShotId && Orientation && LaunchVelocity && Gravity && FlightTime))
 				{
+					const FFluxPrimeProjectileTrajectoryConfig DefaultTrajectory;
+					const float ExpectedFlightTime = DefaultTrajectory.MaxRange / DefaultTrajectory.StraightSpeed;
 					const int32 BaseShotId = *Buffer->GetInstancePtrInt32(ShotId->GetInt32ComponentStart(), 0);
 					for (uint32 Index = 0; Index < Buffer->GetNumInstances(); ++Index)
 					{
 						TestEqual(TEXT("Batched Position X"), *Buffer->GetInstancePtrFloat(Position->GetFloatComponentStart(), Index), 100.0f + Index * 20.0f);
 						TestEqual(TEXT("Batched Position Z with offset"), *Buffer->GetInstancePtrFloat(Position->GetFloatComponentStart() + 2, Index), 125.0f);
-						const FRotator ExpectedRot(15.0, Index * 5.0, 45.0);
-						const FVector ExpectedDir = ExpectedRot.Vector();
-						TestTrue(TEXT("Batched Direction X"), FMath::IsNearlyEqual(*Buffer->GetInstancePtrFloat(Direction->GetFloatComponentStart(), Index), float(ExpectedDir.X), 0.0001f));
+						const FRotator InputRot(15.0, Index * 5.0, 45.0);
+						const FVector ExpectedDir = FluxPrimeBallisticMath::MakeHorizontalForward(InputRot);
+						const FQuat ExpectedQuat = FluxPrimeBallisticMath::MakeHorizontalOrientation(InputRot);
+						const FVector ExpectedVel = ExpectedDir * static_cast<double>(DefaultTrajectory.StraightSpeed);
+						TestTrue(TEXT("Batched Horizontal Direction X"), FMath::IsNearlyEqual(*Buffer->GetInstancePtrFloat(Direction->GetFloatComponentStart(), Index), float(ExpectedDir.X), 0.0001f));
+						TestTrue(TEXT("Batched Horizontal Direction Z == 0"), FMath::IsNearlyZero(*Buffer->GetInstancePtrFloat(Direction->GetFloatComponentStart() + 2, Index), 0.0001f));
 						const uint32 Q = Orientation->GetFloatComponentStart();
 						const FQuat ActualQuat(*Buffer->GetInstancePtrFloat(Q, Index), *Buffer->GetInstancePtrFloat(Q + 1, Index),
 							*Buffer->GetInstancePtrFloat(Q + 2, Index), *Buffer->GetInstancePtrFloat(Q + 3, Index));
-						TestTrue(TEXT("Batched Orientation"), ActualQuat.Equals(ExpectedRot.Quaternion(), 0.0001));
+						TestTrue(TEXT("Batched Horizontal Orientation"), ActualQuat.Equals(ExpectedQuat, 0.0001));
 						TestEqual(TEXT("Batched Damage"), *Buffer->GetInstancePtrFloat(Damage->GetFloatComponentStart(), Index), 10.0f + Index);
 						TestEqual(TEXT("Batched sequential ShotId"), *Buffer->GetInstancePtrInt32(ShotId->GetInt32ComponentStart(), Index), BaseShotId + int32(Index));
+						const uint32 V = LaunchVelocity->GetFloatComponentStart();
+						const FVector ActualVel(*Buffer->GetInstancePtrFloat(V, Index), *Buffer->GetInstancePtrFloat(V + 1, Index),
+							*Buffer->GetInstancePtrFloat(V + 2, Index));
+						TestTrue(TEXT("Batched LaunchVelocity"), ActualVel.Equals(ExpectedVel, 0.01));
+						TestEqual(TEXT("Batched Straight Gravity"), *Buffer->GetInstancePtrFloat(Gravity->GetFloatComponentStart(), Index), 0.0f);
+						TestTrue(TEXT("Batched Straight FlightTime"),
+							FMath::IsNearlyEqual(*Buffer->GetInstancePtrFloat(FlightTime->GetFloatComponentStart(), Index), ExpectedFlightTime, 0.0001f));
 					}
 				}
 			}
@@ -759,6 +831,781 @@ bool FFluxPrimeProjectileFrameBatchAndRollbackTest::RunTest(const FString& Param
 		AfterAbilityTick.Published - BeforeAbilityTick.Published, uint64(EntityCount));
 	TestEqual(TEXT("AbilitySystem accepts all 5 entity shots"),
 		AfterAbilityTick.Accepted - BeforeAbilityTick.Accepted, uint64(EntityCount));
+
+	Subsystem->ShutdownBatch();
+	return true;
+}
+
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ProjBatchTestTargetLocation, "FluxPrime.Tests.ProjectileBatch.TargetLocation");
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileBallisticStraightTest, "FluxPrime.Medium.ProjectileBatch.BallisticMath.Straight",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileBallisticStraightTest::RunTest(const FString& Parameters)
+{
+	FFluxPrimeProjectileTrajectoryConfig Config;
+	Config.Mode = EFluxPrimeProjectileTrajectoryMode::Straight;
+	Config.StraightSpeed = 2000.0f;
+	Config.MaxRange = 2500.0f;
+
+	const FVector Start(100.0, 200.0, 300.0);
+	const FRotator PitchedRotation(35.0, 90.0, 15.0);
+	FFluxPrimeProjectileLaunchSolution Solution;
+
+	TestTrue(TEXT("Straight solve succeeds without target"),
+		FluxPrimeBallisticMath::SolveShot(Start, PitchedRotation, FVector::ZeroVector, false, Config, Solution));
+	TestEqual(TEXT("Straight Gravity is 0"), Solution.Gravity, 0.0f);
+	TestTrue(TEXT("Straight FlightTime equals MaxRange / StraightSpeed"),
+		FMath::IsNearlyEqual(Solution.FlightTime, 1.25f, 0.0001f));
+	TestTrue(TEXT("Straight speed equals StraightSpeed"),
+		FMath::IsNearlyEqual(Solution.LaunchVelocity.Size(), 2000.0, 0.01));
+	TestTrue(TEXT("Straight LaunchVelocity is horizontal"),
+		Solution.LaunchVelocity.Equals(FVector(0.0, 2000.0, 0.0), 0.01));
+
+	for (const float T : {0.0f, 0.5f, 1.25f})
+	{
+		const FVector Pos = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, T);
+		const FVector Expected = Start + Solution.LaunchVelocity * static_cast<double>(T);
+		TestTrue(TEXT("Straight EvaluatePosition matches linear P0 + V0*t"), Pos.Equals(Expected, 0.01));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileBallisticLevelUphillDownhillTest, "FluxPrime.Medium.ProjectileBatch.BallisticMath.LevelUphillDownhill",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileBallisticLevelUphillDownhillTest::RunTest(const FString& Parameters)
+{
+	FFluxPrimeProjectileTrajectoryConfig Config;
+	Config.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+
+	const FVector Start(0.0, 0.0, 200.0);
+	for (const double DeltaZ : {0.0, 400.0, -400.0})
+	{
+		const FVector Target(1200.0, 0.0, Start.Z + DeltaZ);
+		FFluxPrimeProjectileLaunchSolution Solution;
+		TestTrue(TEXT("Arc solve succeeds for level/uphill/downhill"),
+			FluxPrimeBallisticMath::SolveShot(Start, FRotator::ZeroRotator, Target, true, Config, Solution));
+
+		const FVector P0 = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, 0.0f);
+		const FVector PEnd = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, Solution.FlightTime);
+		TestTrue(TEXT("P(0) equals Start"), P0.Equals(Start, 0.01));
+		TestTrue(TEXT("P(FlightTime) lands on Target"), PEnd.Equals(Target, 0.1));
+
+		const float TimeToApex = static_cast<float>(Solution.LaunchVelocity.Z / static_cast<double>(Solution.Gravity));
+		TestTrue(TEXT("Apex occurs strictly inside flight"), TimeToApex > 0.0f && TimeToApex < Solution.FlightTime);
+		const FVector ApexPos = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, TimeToApex);
+		const FVector ApexVel = FluxPrimeBallisticMath::EvaluateVelocity(Solution.LaunchVelocity, Solution.Gravity, TimeToApex);
+		TestTrue(TEXT("Vertical velocity is zero at apex"), FMath::IsNearlyZero(ApexVel.Z, 0.1));
+
+		const double ExpectedApexZ = FMath::Max(Start.Z, Target.Z) + 300.0; // 1200 * 0.25 = 300 cm
+		TestTrue(TEXT("Apex clears max(Start.Z, Target.Z) by desired height"),
+			FMath::IsNearlyEqual(ApexPos.Z, ExpectedApexZ, 0.2));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileBallisticClampsTest, "FluxPrime.Medium.ProjectileBatch.BallisticMath.Clamps",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileBallisticClampsTest::RunTest(const FString& Parameters)
+{
+	const FVector Start(0.0, 0.0, 100.0);
+
+	// 1. Point-blank clamps arc height to MinArcHeight.
+	{
+		FFluxPrimeProjectileTrajectoryConfig Config;
+		Config.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+		const FVector Target(100.0, 0.0, 100.0);
+		FFluxPrimeProjectileLaunchSolution Solution;
+		TestTrue(TEXT("Point-blank arc solves"), FluxPrimeBallisticMath::SolveShot(Start, FRotator::ZeroRotator, Target, true, Config, Solution));
+		const float ApexT = static_cast<float>(Solution.LaunchVelocity.Z / static_cast<double>(Solution.Gravity));
+		const FVector Apex = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, ApexT);
+		TestTrue(TEXT("Point-blank apex uses MinArcHeight (150 cm)"), FMath::IsNearlyEqual(Apex.Z, Start.Z + Config.MinArcHeight, 0.5));
+		const FVector EndPos = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, Solution.FlightTime);
+		TestTrue(TEXT("Point-blank arc lands on Target"), EndPos.Equals(Target, 0.1));
+	}
+
+	// 2. Very long range caps arc height at MaxArcHeight.
+	{
+		FFluxPrimeProjectileTrajectoryConfig Config;
+		Config.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+		Config.MaxLaunchSpeed = 20000.0f;
+		const FVector Target(10000.0, 0.0, 100.0);
+		FFluxPrimeProjectileLaunchSolution Solution;
+		TestTrue(TEXT("Long-range arc solves"), FluxPrimeBallisticMath::SolveShot(Start, FRotator::ZeroRotator, Target, true, Config, Solution));
+		const float ApexT = static_cast<float>(Solution.LaunchVelocity.Z / static_cast<double>(Solution.Gravity));
+		const FVector Apex = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, ApexT);
+		TestTrue(TEXT("Long-range apex caps at MaxArcHeight (800 cm)"), FMath::IsNearlyEqual(Apex.Z, Start.Z + Config.MaxArcHeight, 0.5));
+		const FVector EndPos = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, Solution.FlightTime);
+		TestTrue(TEXT("Long-range arc lands on Target"), EndPos.Equals(Target, 0.5));
+	}
+
+	// 3. Clamped MinFlightTime still recomputes V0.Z so P(T) lands on Target.
+	{
+		FFluxPrimeProjectileTrajectoryConfig Config;
+		Config.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+		Config.MinFlightTime = 2.0f;
+		Config.MaxFlightTime = 4.0f;
+		const FVector Target(600.0, 0.0, 250.0);
+		FFluxPrimeProjectileLaunchSolution Solution;
+		TestTrue(TEXT("MinFlightTime-clamped arc solves"), FluxPrimeBallisticMath::SolveShot(Start, FRotator::ZeroRotator, Target, true, Config, Solution));
+		TestTrue(TEXT("FlightTime clamped to MinFlightTime"), FMath::IsNearlyEqual(Solution.FlightTime, 2.0f, 0.0001f));
+		const FVector EndPos = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, Solution.FlightTime);
+		TestTrue(TEXT("MinFlightTime clamp preserves exact landing via V0.Z recompute"), EndPos.Equals(Target, 0.1));
+	}
+
+	// 4. Clamped MaxFlightTime still recomputes V0.Z so P(T) lands on Target.
+	{
+		FFluxPrimeProjectileTrajectoryConfig Config;
+		Config.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+		Config.MinFlightTime = 0.2f;
+		Config.MaxFlightTime = 0.8f;
+		Config.MaxLaunchSpeed = 10000.0f;
+		const FVector Target(1200.0, 0.0, 300.0);
+		FFluxPrimeProjectileLaunchSolution Solution;
+		TestTrue(TEXT("MaxFlightTime-clamped arc solves"), FluxPrimeBallisticMath::SolveShot(Start, FRotator::ZeroRotator, Target, true, Config, Solution));
+		TestTrue(TEXT("FlightTime clamped to MaxFlightTime"), FMath::IsNearlyEqual(Solution.FlightTime, 0.8f, 0.0001f));
+		const FVector EndPos = FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, Solution.FlightTime);
+		TestTrue(TEXT("MaxFlightTime clamp preserves exact landing via V0.Z recompute"), EndPos.Equals(Target, 0.1));
+	}
+
+	// 5. Extreme speed rejected via MaxLaunchSpeed.
+	{
+		FFluxPrimeProjectileTrajectoryConfig Config;
+		Config.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+		Config.MaxLaunchSpeed = 500.0f;
+		const FVector Target(5000.0, 0.0, 100.0);
+		FFluxPrimeProjectileLaunchSolution Solution;
+		TestFalse(TEXT("Speed above MaxLaunchSpeed is rejected"),
+			FluxPrimeBallisticMath::SolveShot(Start, FRotator::ZeroRotator, Target, true, Config, Solution));
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileBallisticEdgeGuardsTest, "FluxPrime.Medium.ProjectileBatch.BallisticMath.EdgeGuards",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileBallisticEdgeGuardsTest::RunTest(const FString& Parameters)
+{
+	FFluxPrimeProjectileTrajectoryConfig Config;
+	Config.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+	const FVector Start(100.0, 200.0, 300.0);
+	const FRotator Facing(15.0, 90.0, 0.0);
+	FFluxPrimeProjectileLaunchSolution Solution;
+
+	// Start == Target rejects by default (prevents vertical self-shot).
+	TestFalse(TEXT("Start == Target rejects when fallback is disabled"),
+		FluxPrimeBallisticMath::SolveShot(Start, Facing, Start, true, Config, Solution));
+	TestFalse(TEXT("Missing target rejects when fallback is disabled"),
+		FluxPrimeBallisticMath::SolveShot(Start, Facing, FVector::ZeroVector, false, Config, Solution));
+
+	// Forward fallback aims horizontally forward at MaxRange.
+	Config.bFallbackToForwardWhenNoTarget = true;
+	Config.MaxRange = 1200.0f;
+	const FVector ExpectedFallbackTarget = Start + FVector(0.0, 1200.0, 0.0);
+	TestTrue(TEXT("Missing target succeeds with forward fallback"),
+		FluxPrimeBallisticMath::SolveShot(Start, Facing, FVector::ZeroVector, false, Config, Solution));
+	TestTrue(TEXT("Missing-target fallback lands forward at MaxRange"),
+		FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, Solution.FlightTime)
+			.Equals(ExpectedFallbackTarget, 0.1));
+	TestTrue(TEXT("Start == Target succeeds with forward fallback"),
+		FluxPrimeBallisticMath::SolveShot(Start, Facing, Start, true, Config, Solution));
+	TestTrue(TEXT("Self-target fallback lands forward at MaxRange"),
+		FluxPrimeBallisticMath::EvaluatePosition(Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, Solution.FlightTime)
+			.Equals(ExpectedFallbackTarget, 0.1));
+
+	// NaN / Inf / invalid tuning guards.
+	Config.bFallbackToForwardWhenNoTarget = false;
+	const double NaN = std::numeric_limits<double>::quiet_NaN();
+	const float Inf = std::numeric_limits<float>::infinity();
+	TestFalse(TEXT("NaN StartPosition rejects"),
+		FluxPrimeBallisticMath::SolveShot(FVector(NaN, 0.0, 0.0), Facing, FVector(1000.0, 0.0, 0.0), true, Config, Solution));
+	TestFalse(TEXT("NaN TargetLocation rejects"),
+		FluxPrimeBallisticMath::SolveShot(Start, Facing, FVector(NaN, 0.0, 0.0), true, Config, Solution));
+	TestFalse(TEXT("NaN MuzzleRotation rejects"),
+		FluxPrimeBallisticMath::SolveShot(Start, FRotator(NaN, 0.0, 0.0), FVector(1000.0, 0.0, 0.0), true, Config, Solution));
+
+	FFluxPrimeProjectileTrajectoryConfig BadConfig = Config;
+	BadConfig.Gravity = 0.0f;
+	TestFalse(TEXT("Zero Gravity rejects in BallisticArc"),
+		FluxPrimeBallisticMath::SolveShot(Start, Facing, FVector(1000.0, 200.0, 300.0), true, BadConfig, Solution));
+
+	BadConfig = Config;
+	BadConfig.MaxLaunchSpeed = Inf;
+	TestFalse(TEXT("Infinite MaxLaunchSpeed rejects"),
+		FluxPrimeBallisticMath::SolveShot(Start, Facing, FVector(1000.0, 200.0, 300.0), true, BadConfig, Solution));
+
+	BadConfig = Config;
+	BadConfig.MinFlightTime = 2.0f;
+	BadConfig.MaxFlightTime = 1.0f;
+	TestFalse(TEXT("MaxFlightTime < MinFlightTime rejects"),
+		FluxPrimeBallisticMath::SolveShot(Start, Facing, FVector(1000.0, 200.0, 300.0), true, BadConfig, Solution));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileHorizontalMuzzleInvariantTest, "FluxPrime.Medium.ProjectileBatch.HorizontalMuzzleInvariant",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileHorizontalMuzzleInvariantTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = FindProjectileBatchEditorWorld();
+	if (!TestNotNull(TEXT("Editor world available"), World)) return false;
+
+	UNiagaraSystem* BatchSystem = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
+
+	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("Batch subsystem available"), Subsystem)) return false;
+
+	Subsystem->ShutdownBatch();
+
+	FFluxPrimeProjectileBatchConfig Config;
+	Config.System = BatchSystem;
+	Config.SpawnChannel = MakeProjectileTestChannel();
+
+	FFluxPrimeProjectileShot Shot;
+	Shot.Location = FVector(0.0, 0.0, 100.0);
+	Shot.HeightOffset = 75.0f;
+	Shot.Rotation = FRotator(45.0, 60.0, 25.0);
+	Shot.Damage = 30.0f;
+	Shot.bHasTargetLocation = true;
+	Shot.TargetLocation = FVector(400.0, 700.0, 775.0); // steep +600 cm uphill
+	Shot.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+
+	TestTrue(TEXT("Steep uphill ballistic shot accepted"), Subsystem->SubmitShot(Config, Shot));
+
+	UNiagaraDataChannelHandler* ChannelHandler = UNiagaraDataChannelLibrary::GetNiagaraDataChannel(World, Config.SpawnChannel);
+	if (TestNotNull(TEXT("Global channel handler exists"), ChannelHandler))
+	{
+		FNiagaraDataChannelDataPtr Data = ChannelHandler->FindData(FNiagaraDataChannelSearchParameters(), ENiagaraResourceAccess::ReadOnly);
+		if (TestTrue(TEXT("Global channel data exists"), Data.IsValid()))
+		{
+			Data->ConsumePublishRequests(ChannelHandler, TG_PostUpdateWork);
+			FNiagaraDataBufferRef Buffer = Data->GetCPUData(false);
+			if (TestTrue(TEXT("CPU buffer exists"), Buffer != nullptr && Buffer->GetNumInstances() == 1))
+			{
+				const FNiagaraDataSetCompiledData& Layout = Config.SpawnChannel->Get()->GetLayoutInfo()->GetDataSetCompiledData();
+				const auto* Direction = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetVec3Def(), TEXT("Direction")});
+				const auto* Orientation = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetQuatDef(), TEXT("Orientation")});
+				const auto* LaunchVelocity = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetVec3Def(), TEXT("LaunchVelocity")});
+				const auto* Gravity = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("Gravity")});
+				const auto* FlightTime = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("FlightTime")});
+
+				if (TestTrue(TEXT("All ballistic & muzzle NDC vars exist"),
+					Direction && Orientation && LaunchVelocity && Gravity && FlightTime))
+				{
+					const uint32 D = Direction->GetFloatComponentStart();
+					const FVector ActualDir(*Buffer->GetInstancePtrFloat(D, 0), *Buffer->GetInstancePtrFloat(D + 1, 0),
+						*Buffer->GetInstancePtrFloat(D + 2, 0));
+					TestTrue(TEXT("Muzzle Direction Z stays 0 on steep uphill shot"), FMath::IsNearlyZero(ActualDir.Z, 0.0001));
+					TestTrue(TEXT("Muzzle Direction matches horizontal forward"),
+						ActualDir.Equals(FluxPrimeBallisticMath::MakeHorizontalForward(Shot.Rotation), 0.0001));
+
+					const uint32 Q = Orientation->GetFloatComponentStart();
+					const FQuat ActualQuat(*Buffer->GetInstancePtrFloat(Q, 0), *Buffer->GetInstancePtrFloat(Q + 1, 0),
+						*Buffer->GetInstancePtrFloat(Q + 2, 0), *Buffer->GetInstancePtrFloat(Q + 3, 0));
+					const FRotator ActualRot = ActualQuat.Rotator();
+					TestTrue(TEXT("Muzzle Orientation pitch stays 0"), FMath::IsNearlyZero(ActualRot.Pitch, 0.01));
+					TestTrue(TEXT("Muzzle Orientation preserves yaw and roll"),
+						ActualQuat.Equals(FluxPrimeBallisticMath::MakeHorizontalOrientation(Shot.Rotation), 0.0001));
+
+					const uint32 V = LaunchVelocity->GetFloatComponentStart();
+					const float Vz = *Buffer->GetInstancePtrFloat(V + 2, 0);
+					TestTrue(TEXT("Ballistic LaunchVelocity pitches strongly upward"), Vz > 500.0f);
+					TestEqual(TEXT("Ballistic Gravity published"), *Buffer->GetInstancePtrFloat(Gravity->GetFloatComponentStart(), 0), Shot.Trajectory.Gravity);
+					TestTrue(TEXT("Ballistic FlightTime positive"), *Buffer->GetInstancePtrFloat(FlightTime->GetFloatComponentStart(), 0) > 0.0f);
+				}
+			}
+		}
+	}
+
+	Subsystem->ShutdownBatch();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileAnalyticSweepExpiryAndSwapPopTest, "FluxPrime.Medium.ProjectileBatch.AnalyticSweepExpiryAndSwapPop",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileAnalyticSweepExpiryAndSwapPopTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = FindProjectileBatchEditorWorld();
+	if (!TestNotNull(TEXT("Editor world available"), World)) return false;
+
+	UNiagaraSystem* BatchSystem = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
+
+	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("Batch subsystem available"), Subsystem)) return false;
+
+	Subsystem->ShutdownBatch();
+
+	FFluxPrimeProjectileBatchConfig Config;
+	Config.System = BatchSystem;
+	Config.SpawnChannel = MakeProjectileTestChannel();
+	Config.bUseAnalyticSimulation = true;
+
+	// 1. Mid-arc ballistic hit on target applies damage once and removes shot via swap-and-pop.
+	const FVector ArcStart(150000.0, 150000.0, 100.0);
+	const FVector ArcTarget(151200.0, 150000.0, 100.0);
+	FFluxPrimeProjectileTrajectoryConfig ArcTrajectory;
+	ArcTrajectory.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+
+	FFluxPrimeProjectileLaunchSolution ArcSolution;
+	TestTrue(TEXT("Mid-arc solution succeeds"),
+		FluxPrimeBallisticMath::SolveShot(ArcStart, FRotator::ZeroRotator, ArcTarget, true, ArcTrajectory, ArcSolution));
+	const FVector MidArcPos = FluxPrimeBallisticMath::EvaluatePosition(
+		ArcSolution.StartPosition, ArcSolution.LaunchVelocity, ArcSolution.Gravity, ArcSolution.FlightTime * 0.5f);
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.ObjectFlags |= RF_Transient;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	AFluxPrimeCrowdsProjectileTestTarget* ArcHitTarget = World->SpawnActor<AFluxPrimeCrowdsProjectileTestTarget>(
+		MidArcPos, FRotator::ZeroRotator, SpawnParams);
+	if (!TestNotNull(TEXT("Mid-arc test target spawned"), ArcHitTarget)) return false;
+
+	FFluxPrimeProjectileShot ArcShot;
+	ArcShot.Location = ArcStart;
+	ArcShot.HeightOffset = 0.0f;
+	ArcShot.Rotation = FRotator::ZeroRotator;
+	ArcShot.Damage = 37.0f;
+	ArcShot.bHasTargetLocation = true;
+	ArcShot.TargetLocation = ArcTarget;
+	ArcShot.Trajectory = ArcTrajectory;
+
+	TestTrue(TEXT("Mid-arc ballistic shot submitted"), Subsystem->SubmitShot(Config, ArcShot));
+	TestEqual(TEXT("One analytic shot in flight"), Subsystem->GetInFlightShotCount(), 1);
+
+	const int32 Steps = 20;
+	const float StepDt = (ArcSolution.FlightTime * 0.7f) / static_cast<float>(Steps);
+	for (int32 Step = 0; Step < Steps; ++Step)
+	{
+		Subsystem->StepInFlightProjectiles(StepDt);
+	}
+	TestEqual(TEXT("Mid-arc target took exact damage once"), ArcHitTarget->GetTotalDamage(), 37.0f);
+	TestEqual(TEXT("Mid-arc target received exactly one damage event"), ArcHitTarget->GetDamageEventCount(), 1);
+	TestEqual(TEXT("Hit projectile removed from InFlightProjectiles"), Subsystem->GetInFlightShotCount(), 0);
+
+	// 2. Simultaneous expiry + hit + miss in one step exercises reverse swap-and-pop without skipping neighbors.
+	const FVector StraightOrigin(160000.0, 160000.0, 100.0);
+	AFluxPrimeCrowdsProjectileTestTarget* StraightHitTarget = World->SpawnActor<AFluxPrimeCrowdsProjectileTestTarget>(
+		StraightOrigin + FVector(300.0, 0.0, 0.0), FRotator::ZeroRotator, SpawnParams);
+	if (!TestNotNull(TEXT("Straight test target spawned"), StraightHitTarget))
+	{
+		ArcHitTarget->Destroy();
+		return false;
+	}
+
+	// Shot A: misses and expires quickly (T = 0.1 s).
+	FFluxPrimeProjectileShot ShotA;
+	ShotA.Location = StraightOrigin + FVector(0.0, 1000.0, 0.0);
+	ShotA.Rotation = FRotator::ZeroRotator;
+	ShotA.Damage = 10.0f;
+	ShotA.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::Straight;
+	ShotA.Trajectory.StraightSpeed = 1000.0f;
+	ShotA.Trajectory.MaxRange = 100.0f;
+
+	// Shot B: hits StraightHitTarget at X=+300 during 0.5 s step.
+	FFluxPrimeProjectileShot ShotB;
+	ShotB.Location = StraightOrigin;
+	ShotB.Rotation = FRotator::ZeroRotator;
+	ShotB.Damage = 22.0f;
+	ShotB.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::Straight;
+	ShotB.Trajectory.StraightSpeed = 1000.0f;
+	ShotB.Trajectory.MaxRange = 2000.0f;
+
+	// Shot C: misses and expires quickly (T = 0.1 s), placed after Shot B to test swap-pop into B's neighbor.
+	FFluxPrimeProjectileShot ShotC = ShotA;
+	ShotC.Location = StraightOrigin + FVector(0.0, 2000.0, 0.0);
+
+	// Shot D: survives 0.5 s step (T = 2.0 s, misses).
+	FFluxPrimeProjectileShot ShotD = ShotA;
+	ShotD.Location = StraightOrigin + FVector(0.0, 3000.0, 0.0);
+	ShotD.Trajectory.MaxRange = 2000.0f;
+
+	TestTrue(TEXT("Shot A submitted"), Subsystem->SubmitShot(Config, ShotA));
+	TestTrue(TEXT("Shot B submitted"), Subsystem->SubmitShot(Config, ShotB));
+	TestTrue(TEXT("Shot C submitted"), Subsystem->SubmitShot(Config, ShotC));
+	TestTrue(TEXT("Shot D submitted"), Subsystem->SubmitShot(Config, ShotD));
+	TestEqual(TEXT("Four shots in flight before step"), Subsystem->GetInFlightShotCount(), 4);
+
+	Subsystem->StepInFlightProjectiles(0.5f);
+	TestEqual(TEXT("Shot B hit target even with adjacent expiries"), StraightHitTarget->GetTotalDamage(), 22.0f);
+	TestEqual(TEXT("Shot B hit once"), StraightHitTarget->GetDamageEventCount(), 1);
+	TestEqual(TEXT("Only Shot D survives 0.5s step"), Subsystem->GetInFlightShotCount(), 1);
+	if (const FFluxPrimeInFlightProjectile* Survivor = Subsystem->GetInFlightShotData(0))
+	{
+		TestTrue(TEXT("Surviving shot is Shot D"), Survivor->StartPosition.Equals(ShotD.Location, 0.1));
+		TestTrue(TEXT("Surviving shot advanced ElapsedTime to 0.5s"), FMath::IsNearlyEqual(Survivor->ElapsedTime, 0.5f, 0.001f));
+	}
+
+	// Expire Shot D.
+	Subsystem->StepInFlightProjectiles(2.0f);
+	TestEqual(TEXT("All shots expired cleanly"), Subsystem->GetInFlightShotCount(), 0);
+
+	StraightHitTarget->Destroy();
+	ArcHitTarget->Destroy();
+	Subsystem->ShutdownBatch();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileAnalyticCapacityAndRollbackTest, "FluxPrime.Medium.ProjectileBatch.AnalyticCapacityAndRollback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileAnalyticCapacityAndRollbackTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = FindProjectileBatchEditorWorld();
+	if (!TestNotNull(TEXT("Editor world available"), World)) return false;
+
+	UNiagaraSystem* BatchSystem = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
+
+	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("Batch subsystem available"), Subsystem)) return false;
+
+	Subsystem->ShutdownBatch();
+
+	FFluxPrimeProjectileBatchConfig Config;
+	Config.System = BatchSystem;
+	Config.SpawnChannel = MakeProjectileTestChannel();
+	Config.bUseAnalyticSimulation = true;
+	Config.MaxInFlightShots = 4;
+
+	FFluxPrimeProjectileShot Shot;
+	Shot.Location = FVector(0.0, 0.0, 100.0);
+	Shot.Damage = 12.0f;
+
+	// 2 immediate in-flight shots.
+	TestTrue(TEXT("Immediate shot 1 accepted"), Subsystem->SubmitShot(Config, Shot));
+	TestTrue(TEXT("Immediate shot 2 accepted"), Subsystem->SubmitShot(Config, Shot));
+	TestEqual(TEXT("2 shots in flight"), Subsystem->GetInFlightShotCount(), 2);
+	TestEqual(TEXT("0 shots pending"), Subsystem->GetPendingInFlightCount(), 0);
+
+	// 2 batched pending shots fill MaxInFlightShots = 4.
+	Subsystem->BeginFrameBatch();
+	TestTrue(TEXT("Pending shot 3 accepted"), Subsystem->SubmitShot(Config, Shot));
+	TestTrue(TEXT("Pending shot 4 accepted"), Subsystem->SubmitShot(Config, Shot));
+	TestEqual(TEXT("2 shots pending in-flight"), Subsystem->GetPendingInFlightCount(), 2);
+	TestFalse(TEXT("5th shot rejected across InFlight + Pending"), Subsystem->SubmitShot(Config, Shot));
+	TestEqual(TEXT("Rejection reason is CapacityExceeded"), Subsystem->GetLastRejection(), EFluxPrimeProjectileRejection::CapacityExceeded);
+
+	// Forced NDC write failure cancels pending in-flight entries without disturbing live shots.
+	Subsystem->SetForceNextWriteFailureForTests(true);
+	TestFalse(TEXT("Forced write failure fails FlushPendingShots"), Subsystem->FlushPendingShots());
+	TestEqual(TEXT("Pending in-flight cleared on write failure"), Subsystem->GetPendingInFlightCount(), 0);
+	TestEqual(TEXT("Live in-flight count preserved"), Subsystem->GetInFlightShotCount(), 2);
+
+	// Reclaimed pending capacity accepts 2 fresh shots and commits them to InFlightProjectiles on flush.
+	Subsystem->BeginFrameBatch();
+	TestTrue(TEXT("Fresh shot 3 accepted after rollback"), Subsystem->SubmitShot(Config, Shot));
+	TestTrue(TEXT("Fresh shot 4 accepted after rollback"), Subsystem->SubmitShot(Config, Shot));
+	TestTrue(TEXT("Recovery flush succeeds"), Subsystem->FlushPendingShots());
+	TestEqual(TEXT("Pending in-flight empty after flush"), Subsystem->GetPendingInFlightCount(), 0);
+	TestEqual(TEXT("All 4 shots now live in-flight"), Subsystem->GetInFlightShotCount(), 4);
+
+	Subsystem->ShutdownBatch();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileAnalyticPauseFreezeTest, "FluxPrime.Medium.ProjectileBatch.AnalyticPauseFreeze",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileAnalyticPauseFreezeTest::RunTest(const FString& Parameters)
+{
+	UNiagaraSystem* BatchSystem = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Isolated game world created"), World)) return false;
+
+	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("Batch subsystem available on game world"), Subsystem))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+
+	APlayerState* Pauser = World->SpawnActor<APlayerState>();
+	const FVector Origin(5000.0, 5000.0, 100.0);
+	AFluxPrimeCrowdsProjectileTestTarget* Target = World->SpawnActor<AFluxPrimeCrowdsProjectileTestTarget>(
+		Origin + FVector(300.0, 0.0, 0.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Pause freeze target spawned"), Target))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+
+	FFluxPrimeProjectileBatchConfig Config;
+	Config.System = BatchSystem;
+	Config.SpawnChannel = MakeProjectileTestChannel();
+	Config.bUseAnalyticSimulation = true;
+
+	FFluxPrimeProjectileShot Shot;
+	Shot.Location = Origin;
+	Shot.Rotation = FRotator::ZeroRotator;
+	Shot.Damage = 19.0f;
+	Shot.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::Straight;
+	Shot.Trajectory.StraightSpeed = 1000.0f;
+	Shot.Trajectory.MaxRange = 2000.0f;
+
+	TestTrue(TEXT("Shot accepted while unpaused"), Subsystem->SubmitShot(Config, Shot));
+	TestEqual(TEXT("1 shot in flight"), Subsystem->GetInFlightShotCount(), 1);
+
+	// Pause world and verify ElapsedTime freezes and zero sweeps/damage occur.
+	World->GetWorldSettings()->SetPauserPlayerState(Pauser);
+	TestFalse(TEXT("IsTickableWhenPaused is false"), Subsystem->IsTickableWhenPaused());
+	Subsystem->StepInFlightProjectiles(0.5f);
+	Subsystem->StepInFlightProjectiles(0.5f);
+	if (const FFluxPrimeInFlightProjectile* Frozen = Subsystem->GetInFlightShotData(0))
+	{
+		TestEqual(TEXT("ElapsedTime frozen at 0 while paused"), Frozen->ElapsedTime, 0.0f);
+	}
+	TestEqual(TEXT("Zero damage while paused"), Target->GetDamageEventCount(), 0);
+	TestEqual(TEXT("Shot remains in flight while paused"), Subsystem->GetInFlightShotCount(), 1);
+
+	// Unpause and verify smooth resume and hit delivery.
+	World->GetWorldSettings()->SetPauserPlayerState(nullptr);
+	Subsystem->StepInFlightProjectiles(0.5f);
+	TestEqual(TEXT("Target receives exact damage after unpause"), Target->GetTotalDamage(), 19.0f);
+	TestEqual(TEXT("Target hit once after unpause"), Target->GetDamageEventCount(), 1);
+	TestEqual(TEXT("Shot removed after post-resume impact"), Subsystem->GetInFlightShotCount(), 0);
+
+	Subsystem->ShutdownBatch();
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileShooterCompactionIsolationTest, "FluxPrime.Medium.ProjectileBatch.ShooterCompactionIsolation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileShooterCompactionIsolationTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = FindProjectileBatchEditorWorld();
+	if (!TestNotNull(TEXT("Editor world available"), World)) return false;
+
+	UNiagaraSystem* BatchSystem = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
+
+	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("Batch subsystem available"), Subsystem)) return false;
+
+	Subsystem->ShutdownBatch();
+
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	Stores.SetNum(1);
+	FFluxPrimeArchetypeDataStore& Store = Stores[0];
+	Store.SetTotalEntityCount(2);
+	Store.SetActiveEntityCount(2);
+	Store.AddBuffer(TAG_ProjBatchTestLocation, TBaseStructure<FVector>::Get(), sizeof(FVector), 2);
+	Store.AddBuffer(TAG_ProjBatchTestRotation, TBaseStructure<FRotator>::Get(), sizeof(FRotator), 2);
+	Store.AddBuffer(TAG_ProjBatchTestTargetLocation, TBaseStructure<FVector>::Get(), sizeof(FVector), 2);
+	Store.AddBuffer(TAG_ProjBatchTestRequest, FFluxPrimeWrapperBool::StaticStruct(), sizeof(FFluxPrimeWrapperBool), 2);
+	Store.AddBuffer(TAG_ProjBatchTestAlive, FFluxPrimeWrapperBool::StaticStruct(), sizeof(FFluxPrimeWrapperBool), 2);
+
+	auto* Locations = reinterpret_cast<FVector*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestLocation)));
+	auto* Rotations = reinterpret_cast<FRotator*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestRotation)));
+	auto* Targets = reinterpret_cast<FVector*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestTargetLocation)));
+	auto* Requests = reinterpret_cast<FFluxPrimeWrapperBool*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestRequest)));
+	auto* Alive = reinterpret_cast<FFluxPrimeWrapperBool*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestAlive)));
+
+	const FVector ShooterPos(170000.0, 170000.0, 100.0);
+	const FVector TargetPos(171000.0, 170000.0, 175.0);
+	Locations[0] = ShooterPos;
+	Rotations[0] = FRotator::ZeroRotator;
+	Targets[0] = TargetPos;
+	Requests[0].ValueBool = true;
+	Alive[0].ValueBool = true;
+	Alive[1].ValueBool = false;
+
+	FFluxPrimeCrowdsProjectileAbility ProjectileAbility;
+	ProjectileAbility.Identity = TAG_ProjBatchTestAbility;
+	ProjectileAbility.bUseBatchedProjectiles = true;
+	ProjectileAbility.bUseAnalyticSimulation = true;
+	ProjectileAbility.BatchedProjectileSystem = BatchSystem;
+	ProjectileAbility.ProjectileSpawnChannel = MakeProjectileTestChannel();
+	ProjectileAbility.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+
+	struct FCompactionTestAbilitySystem : public FFluxPrimeCrowdsAbilitySystem
+	{
+		void AddAbilityFragment(FInstancedStruct&& Fragment) { AbilityFragments.Add(MoveTemp(Fragment)); }
+	};
+
+	FCompactionTestAbilitySystem AbilitySystem;
+	AbilitySystem.DataTagConfig.EntityDataLocationConfig.EntityDataTag = TAG_ProjBatchTestLocation;
+	AbilitySystem.DataTagConfig.EntityDataLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+	AbilitySystem.DataTagConfig.EntityDataRotationConfig.EntityDataTag = TAG_ProjBatchTestRotation;
+	AbilitySystem.DataTagConfig.EntityDataRotationConfig.ExpectedStructType = TBaseStructure<FRotator>::Get();
+	AbilitySystem.DataTagConfig.EntityDataRequestAbilityConfig.EntityDataTag = TAG_ProjBatchTestRequest;
+	AbilitySystem.DataTagConfig.EntityDataRequestAbilityConfig.ExpectedStructType = FFluxPrimeWrapperBool::StaticStruct();
+	AbilitySystem.DataTagConfig.EntityDataConditionAliveConfig.EntityDataTag = TAG_ProjBatchTestAlive;
+	AbilitySystem.DataTagConfig.EntityDataConditionAliveConfig.ExpectedStructType = FFluxPrimeWrapperBool::StaticStruct();
+	AbilitySystem.DataTagConfig.EntityDataTargetLocationConfig.EntityDataTag = TAG_ProjBatchTestTargetLocation;
+	AbilitySystem.AddAbilityFragment(FInstancedStruct::Make(ProjectileAbility));
+
+	TArray<FGameplayTag> CatalogIdentities = { TAG_ProjBatchTestAbility };
+	FFluxPrimeCrowdsAbilitySystemsContext AbilityContext;
+	AbilityContext.world = World;
+	AbilityContext.catalogAbilityFragmentIdentity = &CatalogIdentities;
+	AbilityContext.dataStores = &Stores;
+	AbilityContext.damageMapping = { 44.0f };
+
+	AbilitySystem.Initialized(AbilityContext);
+	AbilitySystem.ExecuteSystem(0.016f, Stores);
+	if (!TestEqual(TEXT("One ballistic shot queued and flushed"), Subsystem->GetInFlightShotCount(), 1))
+	{
+		Subsystem->ShutdownBatch();
+		return false;
+	}
+
+	const FFluxPrimeInFlightProjectile SnapshotBefore = *Subsystem->GetInFlightShotData(0);
+
+	// Simulate shooter death, compaction swap, and row recycling with different data.
+	Locations[0] = FVector(-99999.0, -99999.0, -99999.0);
+	Targets[0] = FVector::ZeroVector;
+	Alive[0].ValueBool = false;
+	Store.SetActiveEntityCount(0);
+	Stores.Empty();
+
+	const FFluxPrimeInFlightProjectile* AfterMutation = Subsystem->GetInFlightShotData(0);
+	if (TestNotNull(TEXT("In-flight projectile survives store mutation/destruction"), AfterMutation))
+	{
+		TestTrue(TEXT("StartPosition unchanged"), AfterMutation->StartPosition.Equals(SnapshotBefore.StartPosition, 0.001));
+		TestTrue(TEXT("LaunchVelocity unchanged"), AfterMutation->LaunchVelocity.Equals(SnapshotBefore.LaunchVelocity, 0.001));
+		TestEqual(TEXT("Damage unchanged"), AfterMutation->Damage, 44.0f);
+		TestEqual(TEXT("ShotId unchanged"), AfterMutation->ShotId, SnapshotBefore.ShotId);
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.ObjectFlags |= RF_Transient;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AFluxPrimeCrowdsProjectileTestTarget* TargetActor = World->SpawnActor<AFluxPrimeCrowdsProjectileTestTarget>(
+		TargetPos, FRotator::ZeroRotator, SpawnParams);
+	if (TestNotNull(TEXT("Landing target spawned"), TargetActor))
+	{
+		const int32 Steps = 30;
+		const float StepDt = (SnapshotBefore.FlightTime + 0.05f) / static_cast<float>(Steps);
+		for (int32 Step = 0; Step < Steps; ++Step)
+		{
+			Subsystem->StepInFlightProjectiles(StepDt);
+		}
+		TestEqual(TEXT("Detached projectile still delivers exact damage at target"), TargetActor->GetTotalDamage(), 44.0f);
+		TargetActor->Destroy();
+	}
+
+	Subsystem->ShutdownBatch();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileAbilitySystemOptionalTargetTest, "FluxPrime.Medium.ProjectileBatch.AbilitySystemOptionalTarget",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileAbilitySystemOptionalTargetTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = FindProjectileBatchEditorWorld();
+	if (!TestNotNull(TEXT("Editor world available"), World)) return false;
+
+	UNiagaraSystem* BatchSystem = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch Niagara system available"), BatchSystem)) return false;
+
+	UFluxPrimeCrowdsProjectileBatchSubsystem* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("Batch subsystem available"), Subsystem)) return false;
+
+	struct FOptionalTargetAbilitySystem : public FFluxPrimeCrowdsAbilitySystem
+	{
+		void AddAbilityFragment(FInstancedStruct&& Fragment) { AbilityFragments.Add(MoveTemp(Fragment)); }
+	};
+
+	const auto RunScenario = [&](bool bBindTargetTag, EFluxPrimeProjectileTrajectoryMode Mode, FVector TargetLoc)
+	{
+		Subsystem->ShutdownBatch();
+
+		TArray<FFluxPrimeArchetypeDataStore> Stores;
+		Stores.SetNum(1);
+		FFluxPrimeArchetypeDataStore& Store = Stores[0];
+		Store.SetTotalEntityCount(1);
+		Store.SetActiveEntityCount(1);
+		Store.AddBuffer(TAG_ProjBatchTestLocation, TBaseStructure<FVector>::Get(), sizeof(FVector), 1);
+		Store.AddBuffer(TAG_ProjBatchTestRotation, TBaseStructure<FRotator>::Get(), sizeof(FRotator), 1);
+		Store.AddBuffer(TAG_ProjBatchTestRequest, FFluxPrimeWrapperBool::StaticStruct(), sizeof(FFluxPrimeWrapperBool), 1);
+		Store.AddBuffer(TAG_ProjBatchTestAlive, FFluxPrimeWrapperBool::StaticStruct(), sizeof(FFluxPrimeWrapperBool), 1);
+		if (bBindTargetTag)
+		{
+			Store.AddBuffer(TAG_ProjBatchTestTargetLocation, TBaseStructure<FVector>::Get(), sizeof(FVector), 1);
+			auto* TargetBuf = reinterpret_cast<FVector*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestTargetLocation)));
+			TargetBuf[0] = TargetLoc;
+		}
+
+		auto* Loc = reinterpret_cast<FVector*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestLocation)));
+		auto* Rot = reinterpret_cast<FRotator*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestRotation)));
+		auto* Req = reinterpret_cast<FFluxPrimeWrapperBool*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestRequest)));
+		auto* Alive = reinterpret_cast<FFluxPrimeWrapperBool*>(Store.GetRawBufferData(Store.GetDataID(TAG_ProjBatchTestAlive)));
+		Loc[0] = FVector(100.0, 200.0, 50.0);
+		Rot[0] = FRotator::ZeroRotator;
+		Req[0].ValueBool = true;
+		Alive[0].ValueBool = true;
+
+		FFluxPrimeCrowdsProjectileAbility ProjectileAbility;
+		ProjectileAbility.Identity = TAG_ProjBatchTestAbility;
+		ProjectileAbility.bUseBatchedProjectiles = true;
+		ProjectileAbility.bUseAnalyticSimulation = true;
+		ProjectileAbility.BatchedProjectileSystem = BatchSystem;
+		ProjectileAbility.ProjectileSpawnChannel = MakeProjectileTestChannel();
+		ProjectileAbility.Trajectory.Mode = Mode;
+
+		FOptionalTargetAbilitySystem AbilitySystem;
+		AbilitySystem.DataTagConfig.EntityDataLocationConfig.EntityDataTag = TAG_ProjBatchTestLocation;
+		AbilitySystem.DataTagConfig.EntityDataLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+		AbilitySystem.DataTagConfig.EntityDataRotationConfig.EntityDataTag = TAG_ProjBatchTestRotation;
+		AbilitySystem.DataTagConfig.EntityDataRotationConfig.ExpectedStructType = TBaseStructure<FRotator>::Get();
+		AbilitySystem.DataTagConfig.EntityDataRequestAbilityConfig.EntityDataTag = TAG_ProjBatchTestRequest;
+		AbilitySystem.DataTagConfig.EntityDataRequestAbilityConfig.ExpectedStructType = FFluxPrimeWrapperBool::StaticStruct();
+		AbilitySystem.DataTagConfig.EntityDataConditionAliveConfig.EntityDataTag = TAG_ProjBatchTestAlive;
+		AbilitySystem.DataTagConfig.EntityDataConditionAliveConfig.ExpectedStructType = FFluxPrimeWrapperBool::StaticStruct();
+		if (bBindTargetTag)
+		{
+			AbilitySystem.DataTagConfig.EntityDataTargetLocationConfig.EntityDataTag = TAG_ProjBatchTestTargetLocation;
+		}
+		TestTrue(TEXT("DataTagConfig::IsValid succeeds with or without optional target tag"), AbilitySystem.DataTagConfig.IsValid());
+		AbilitySystem.AddAbilityFragment(FInstancedStruct::Make(ProjectileAbility));
+
+		TArray<FGameplayTag> CatalogIdentities = { TAG_ProjBatchTestAbility };
+		FFluxPrimeCrowdsAbilitySystemsContext Context;
+		Context.world = World;
+		Context.catalogAbilityFragmentIdentity = &CatalogIdentities;
+		Context.dataStores = &Stores;
+		Context.damageMapping = { 21.0f };
+
+		AbilitySystem.Initialized(Context);
+		TestTrue(TEXT("AbilitySystem stays valid when optional target tag is unbound or bound"), AbilitySystem.IsAllDataValid);
+		AbilitySystem.ExecuteSystem(0.016f, Stores);
+	};
+
+	// 1. Unbound target + Straight mode works cleanly with g = 0.
+	RunScenario(false, EFluxPrimeProjectileTrajectoryMode::Straight, FVector::ZeroVector);
+	TestEqual(TEXT("Unbound Straight fires 1 shot"), Subsystem->GetInFlightShotCount(), 1);
+	if (const FFluxPrimeInFlightProjectile* StraightShot = Subsystem->GetInFlightShotData(0))
+	{
+		TestEqual(TEXT("Unbound Straight Gravity is 0"), StraightShot->Gravity, 0.0f);
+	}
+
+	// 2. Unbound target + BallisticArc rejects cleanly instead of aiming at (0,0,0).
+	RunScenario(false, EFluxPrimeProjectileTrajectoryMode::BallisticArc, FVector::ZeroVector);
+	TestEqual(TEXT("Unbound BallisticArc rejects cleanly"), Subsystem->GetInFlightShotCount(), 0);
+
+	// 3. Bound target + BallisticArc solves parabolic arc landing on snapshot target.
+	const FVector TargetLoc(1300.0, 200.0, 325.0);
+	RunScenario(true, EFluxPrimeProjectileTrajectoryMode::BallisticArc, TargetLoc);
+	TestEqual(TEXT("Bound BallisticArc fires 1 shot"), Subsystem->GetInFlightShotCount(), 1);
+	if (const FFluxPrimeInFlightProjectile* ArcShot = Subsystem->GetInFlightShotData(0))
+	{
+		TestTrue(TEXT("Bound BallisticArc uses positive Gravity"), ArcShot->Gravity > 0.0f);
+		const FVector Landing = FluxPrimeBallisticMath::EvaluatePosition(
+			ArcShot->StartPosition, ArcShot->LaunchVelocity, ArcShot->Gravity, ArcShot->FlightTime);
+		TestTrue(TEXT("Bound BallisticArc lands on snapshot TargetLocation"), Landing.Equals(TargetLoc, 0.2));
+	}
 
 	Subsystem->ShutdownBatch();
 	return true;
