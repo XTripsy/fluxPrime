@@ -1,5 +1,6 @@
 #include "FluxPrimeCrowdsProjectileBatchSubsystem.h"
 
+#include "Niagara/FluxPrimeCrowdsBallisticMath.h"
 #include "Niagara/FluxPrimeCrowdsProjectileDamageHandler.h"
 #include "Engine/World.h"
 #include "NiagaraComponent.h"
@@ -20,6 +21,9 @@ struct FFluxPrimeProjectileNDCWriter : public FNDCWriterBase
 	NDCVarWriter(double, Damage);
 	NDCVarWriter(int32, ShotId);
 	NDCVarWriter(FQuat, Orientation);
+	NDCVarWriter(FVector, LaunchVelocity);
+	NDCVarWriter(double, Gravity);
+	NDCVarWriter(double, FlightTime);
 };
 
 namespace FluxPrimeProjectileBatchLocal
@@ -29,6 +33,9 @@ namespace FluxPrimeProjectileBatchLocal
 	static const FName OrientationVarName(TEXT("Orientation"));
 	static const FName DamageVarName(TEXT("Damage"));
 	static const FName ShotIdVarName(TEXT("ShotId"));
+	static const FName LaunchVelocityVarName(TEXT("LaunchVelocity"));
+	static const FName GravityVarName(TEXT("Gravity"));
+	static const FName FlightTimeVarName(TEXT("FlightTime"));
 	static const FName CallbackParameterName(TEXT("User.ProjectileCallback"));
 
 	bool HasSpawnSchema(const UNiagaraDataChannelAsset* Asset)
@@ -45,7 +52,10 @@ namespace FluxPrimeProjectileBatchLocal
 			{FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetVec3Def()), DirectionVarName},
 			{FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetFloatDef()), DamageVarName},
 			{FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetQuatDef()), OrientationVarName},
-			{FNiagaraTypeDefinition::GetIntDef(), ShotIdVarName}
+			{FNiagaraTypeDefinition::GetIntDef(), ShotIdVarName},
+			{FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetVec3Def()), LaunchVelocityVarName},
+			{FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetFloatDef()), GravityVarName},
+			{FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetFloatDef()), FlightTimeVarName}
 		};
 		for (const FNiagaraVariableBase& Expected : Required)
 		{
@@ -71,15 +81,29 @@ namespace FluxPrimeProjectileBatchLocal
 }
 
 FFluxPrimeProjectileSpawnRecord UFluxPrimeCrowdsProjectileBatchSubsystem::MakeSpawnRecord(const FVector& Location,
-	const FRotator& Rotation, float Damage, float HeightOffset, int32 ShotId)
+	const FRotator& Rotation, float Damage, float HeightOffset, int32 ShotId,
+	const FFluxPrimeProjectileLaunchSolution& Solution)
 {
 	FFluxPrimeProjectileSpawnRecord Record;
 	Record.Position = Location + FVector::UpVector * HeightOffset;
-	Record.Direction = Rotation.Vector();
-	Record.Orientation = Rotation.Quaternion();
+	Record.Direction = FluxPrimeBallisticMath::MakeHorizontalForward(Rotation);
+	Record.Orientation = FluxPrimeBallisticMath::MakeHorizontalOrientation(Rotation);
 	Record.Damage = Damage;
 	Record.ShotId = ShotId;
+	Record.LaunchVelocity = Solution.LaunchVelocity;
+	Record.Gravity = Solution.Gravity;
+	Record.FlightTime = Solution.FlightTime;
 	return Record;
+}
+
+FFluxPrimeProjectileSpawnRecord UFluxPrimeCrowdsProjectileBatchSubsystem::MakeSpawnRecord(const FVector& Location,
+	const FRotator& Rotation, float Damage, float HeightOffset, int32 ShotId)
+{
+	FFluxPrimeProjectileLaunchSolution DefaultSolution;
+	const FVector StartPosition = Location + FVector::UpVector * HeightOffset;
+	const FFluxPrimeProjectileTrajectoryConfig DefaultConfig;
+	FluxPrimeBallisticMath::SolveShot(StartPosition, Rotation, FVector::ZeroVector, false, DefaultConfig, DefaultSolution);
+	return MakeSpawnRecord(Location, Rotation, Damage, HeightOffset, ShotId, DefaultSolution);
 }
 
 bool UFluxPrimeCrowdsProjectileBatchSubsystem::PreWarm(const FFluxPrimeProjectileBatchConfig& Config)
@@ -101,7 +125,9 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::PreWarm(const FFluxPrimeProjectil
 
 	UNiagaraSystem* SeparateMuzzle = Config.MuzzleSystem != Config.System ? Config.MuzzleSystem.Get() : nullptr;
 	if (IsValid(BatchComponent) && (BatchComponent->GetAsset() != Config.System || ActiveChannel != Config.SpawnChannel
-		|| (IsValid(MuzzleComponent) ? MuzzleComponent->GetAsset() : nullptr) != SeparateMuzzle))
+		|| (IsValid(MuzzleComponent) ? MuzzleComponent->GetAsset() : nullptr) != SeparateMuzzle
+		|| Config.bVisibleToGPU != bActiveVisibleToGPU
+		|| Config.bUseAnalyticSimulation != bActiveAnalyticSimulation))
 	{
 		return false;
 	}
@@ -201,7 +227,9 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 
 	UNiagaraSystem* SeparateMuzzle = Config.MuzzleSystem != Config.System ? Config.MuzzleSystem.Get() : nullptr;
 	if (IsValid(BatchComponent) && (BatchComponent->GetAsset() != Config.System || ActiveChannel != Config.SpawnChannel
-		|| (IsValid(MuzzleComponent) ? MuzzleComponent->GetAsset() : nullptr) != SeparateMuzzle))
+		|| (IsValid(MuzzleComponent) ? MuzzleComponent->GetAsset() : nullptr) != SeparateMuzzle
+		|| Config.bVisibleToGPU != bActiveVisibleToGPU
+		|| Config.bUseAnalyticSimulation != bActiveAnalyticSimulation))
 	{
 		return Reject(EFluxPrimeProjectileRejection::ConfigurationConflict);
 	}
@@ -214,6 +242,14 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 			: EFluxPrimeProjectileRejection::ComponentUnavailable);
 	}
 
+	const FVector StartPosition = Shot.Location + FVector::UpVector * Shot.HeightOffset;
+	FFluxPrimeProjectileLaunchSolution Solution;
+	if (!FluxPrimeBallisticMath::SolveShot(StartPosition, Shot.Rotation, Shot.TargetLocation,
+		Shot.bHasTargetLocation, Shot.Trajectory, Solution))
+	{
+		return Reject(EFluxPrimeProjectileRejection::InvalidWorld);
+	}
+
 	const int32 ReservedShotId = NextShotId;
 	if (!DamageHandler->ReserveShot(ReservedShotId, Config.ReservationLifetimeSeconds, Config.MaxInFlightShots))
 	{
@@ -222,7 +258,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 	}
 
 	const FFluxPrimeProjectileSpawnRecord Record = MakeSpawnRecord(
-		Shot.Location, Shot.Rotation, Shot.Damage, Shot.HeightOffset, ReservedShotId);
+		Shot.Location, Shot.Rotation, Shot.Damage, Shot.HeightOffset, ReservedShotId, Solution);
 
 	if (FrameBatchDepth > 0)
 	{
@@ -277,6 +313,8 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
 	DamageHandler = nullptr;
 	ActiveChannel = nullptr;
 	bActiveChannelSchemaValid = false;
+	bActiveVisibleToGPU = false;
+	bActiveAnalyticSimulation = true;
 	BatchWriter.Reset();
 }
 
@@ -350,6 +388,8 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxP
 
 	ActiveChannel = Config.SpawnChannel;
 	bActiveChannelSchemaValid = true;
+	bActiveVisibleToGPU = Config.bVisibleToGPU;
+	bActiveAnalyticSimulation = Config.bUseAnalyticSimulation;
 	DamageHandler = NewObject<UFluxPrimeCrowdsProjectileDamageHandler>(this);
 	DamageHandler->Initialize(World);
 	BatchComponent->SetVariableObject(FluxPrimeProjectileBatchLocal::CallbackParameterName, DamageHandler);
@@ -407,7 +447,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::PublishSpawnRecords(const UNiagar
 
 	FNDCScopedWriter<FFluxPrimeProjectileNDCWriter> ScopedWriter(*BatchWriter);
 	const FNiagaraDataChannelSearchParameters SearchParameters(Records[0].Position);
-	if (!ScopedWriter->BeginWrite(GetWorld(), Channel->Get(), SearchParameters, Records.Num(), false, true, false))
+	if (!ScopedWriter->BeginWrite(GetWorld(), Channel->Get(), SearchParameters, Records.Num(), false, true, bActiveVisibleToGPU))
 	{
 		return false;
 	}
@@ -420,6 +460,9 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::PublishSpawnRecords(const UNiagar
 		ScopedWriter->WriteDamage(Index, static_cast<double>(Record.Damage));
 		ScopedWriter->WriteShotId(Index, Record.ShotId);
 		ScopedWriter->WriteOrientation(Index, Record.Orientation);
+		ScopedWriter->WriteLaunchVelocity(Index, Record.LaunchVelocity);
+		ScopedWriter->WriteGravity(Index, static_cast<double>(Record.Gravity));
+		ScopedWriter->WriteFlightTime(Index, static_cast<double>(Record.FlightTime));
 		FFluxPrimeCrowdsProjectileDiagnostics::RecordWrite(true);
 	}
 	return true;

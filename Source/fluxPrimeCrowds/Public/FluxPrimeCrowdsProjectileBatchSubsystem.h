@@ -26,7 +26,11 @@ class FLUXPRIMECROWDS_API UFluxPrimeCrowdsProjectileBatchSubsystem : public UWor
 	GENERATED_BODY()
 
 public:
-	/** Turns a shot into the record the spawn data channel carries. */
+	/** Turns a shot into the record the spawn data channel carries (6-arg analytic launch solution). */
+	static FFluxPrimeProjectileSpawnRecord MakeSpawnRecord(const FVector& Location, const FRotator& Rotation,
+		float Damage, float HeightOffset, int32 ShotId, const FFluxPrimeProjectileLaunchSolution& Solution);
+
+	/** Temporary 5-arg overload forwarding to a default Straight solution until CARD-05 updates tests. */
 	static FFluxPrimeProjectileSpawnRecord MakeSpawnRecord(const FVector& Location, const FRotator& Rotation,
 		float Damage, float HeightOffset, int32 ShotId);
 
@@ -84,6 +88,8 @@ private:
 	int32 NextShotId = 0;
 	int32 FrameBatchDepth = 0;
 	bool bActiveChannelSchemaValid = false;
+	bool bActiveVisibleToGPU = false;
+	bool bActiveAnalyticSimulation = true;
 	bool bShuttingDown = false;
 #if WITH_DEV_AUTOMATION_TESTS
 	bool bForceNextWriteFailureForTests = false;
