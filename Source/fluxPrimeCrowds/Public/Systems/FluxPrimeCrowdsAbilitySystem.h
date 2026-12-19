@@ -11,12 +11,27 @@
 #include "Misc/ScopeExit.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Generics/Data/FluxPrimeMeshOrientationConfig.h"
+#include "UObject/ReflectedTypeAccessors.h"
 #include "FluxPrimeCrowdsAbilitySystem.generated.h"
 
 USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FAbilitySystemDataTagConfig
 {
 	GENERATED_BODY()
+
+public:
+	FAbilitySystemDataTagConfig()
+	{
+		EntityDataTargetLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+	}
+
+	bool IsValid() const
+	{
+		return EntityDataLocationConfig.EntityDataTag.IsValid()
+		   && EntityDataRotationConfig.EntityDataTag.IsValid()
+		   && EntityDataRequestAbilityConfig.EntityDataTag.IsValid()
+		   && EntityDataConditionAliveConfig.EntityDataTag.IsValid();
+	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataLocationConfig;
@@ -30,13 +45,9 @@ struct FLUXPRIMECROWDS_API FAbilitySystemDataTagConfig
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataConditionAliveConfig;
 
-	bool IsValid() const
-	{
-		return EntityDataLocationConfig.EntityDataTag.IsValid() 
-		   && EntityDataRotationConfig.EntityDataTag.IsValid()
-		   && EntityDataRequestAbilityConfig.EntityDataTag.IsValid()
-		   && EntityDataConditionAliveConfig.EntityDataTag.IsValid();
-	}
+	/** Optional. When bound, supplies snapshot target locations for ballistic/analytic projectile arcs. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	FFluxPrimeDataConfig EntityDataTargetLocationConfig;
 };
 
 USTRUCT(BlueprintType)
@@ -74,6 +85,7 @@ public:
 		EntityDataRotationID.Init(INDEX_NONE, countData);
 		EntityDataRequestAbilityID.Init(INDEX_NONE, countData);
 		EntityDataConditionAliveID.Init(INDEX_NONE, countData);
+		EntityDataTargetLocationID.Init(INDEX_NONE, countData);
 
 		DamageMapping = context.damageMapping;
 
@@ -84,6 +96,7 @@ public:
 			TryInitializedData(dataStore, DataTagConfig.EntityDataRotationConfig, EntityDataRotationID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataRequestAbilityConfig, EntityDataRequestAbilityID[indexDataId]);
 			TryInitializedData(dataStore, DataTagConfig.EntityDataConditionAliveConfig, EntityDataConditionAliveID[indexDataId]);
+			TryResolvedOptionalData(dataStore, DataTagConfig.EntityDataTargetLocationConfig, EntityDataTargetLocationID[indexDataId]);
 			indexDataId++;
 		}
 
@@ -163,6 +176,10 @@ public:
 			FRotator* entityDataRotation = reinterpret_cast<FRotator*>(dataStore.GetRawBufferData(EntityDataRotationID[indexDataID]));
 			FFluxPrimeWrapperBool* entityDataRequestAbility = reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore.GetRawBufferData(EntityDataRequestAbilityID[indexDataID]));
 			FFluxPrimeWrapperBool* entityDataConditionAlive = reinterpret_cast<FFluxPrimeWrapperBool*>(dataStore.GetRawBufferData(EntityDataConditionAliveID[indexDataID]));
+			const FVector* entityDataTargetLocation = (EntityDataTargetLocationID.IsValidIndex(indexDataID)
+				&& EntityDataTargetLocationID[indexDataID] != INDEX_NONE)
+				? reinterpret_cast<const FVector*>(dataStore.GetRawBufferData(EntityDataTargetLocationID[indexDataID]))
+				: nullptr;
 
 			check(entityDataLocation);
 			check(entityDataRotation);
@@ -187,12 +204,21 @@ public:
 				if (executor.Execute == nullptr || executor.Data == nullptr || !executor.Data->IsValid()) continue;
 
 				rotationEntity = FRotator(0, orientation->ToTravelYaw(entityDataRotation[i].Yaw), 0);
-				executor.Execute(
-					*executor.Data,
-					entityDataLocation[i],
-					rotationEntity,
-					damage
-				);
+				if (FFluxPrimeCrowdsProjectileAbility* Projectile = executor.Data->GetMutablePtr<FFluxPrimeCrowdsProjectileAbility>())
+				{
+					const bool bHasTarget = (entityDataTargetLocation != nullptr);
+					const FVector Target = bHasTarget ? entityDataTargetLocation[i] : FVector::ZeroVector;
+					Projectile->ExecuteWithTarget(entityDataLocation[i], rotationEntity, Target, bHasTarget, damage);
+				}
+				else
+				{
+					executor.Execute(
+						*executor.Data,
+						entityDataLocation[i],
+						rotationEntity,
+						damage
+					);
+				}
 			}
 
 			indexDataID++;
@@ -205,9 +231,16 @@ public:
 	const FFluxPrimeMeshOrientationConfig* MeshOrientation = &FFluxPrimeMeshOrientationConfig::Default();
 
 	TArray<float> DamageMapping;
-	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataRequestAbilityID, EntityDataConditionAliveID;
+	TArray<int16> EntityDataLocationID, EntityDataRotationID, EntityDataRequestAbilityID, EntityDataConditionAliveID, EntityDataTargetLocationID;
 
 private:
+	/** Resolves an optional input tag without invalidating the ability system when absent or mistyped. */
+	static void TryResolvedOptionalData(FFluxPrimeArchetypeDataStore& dataStore, const FFluxPrimeDataConfig& dataConfig, int16& dataID)
+	{
+		dataID = INDEX_NONE;
+		if (!dataConfig.EntityDataTag.IsValid() || dataConfig.ExpectedStructType == nullptr) return;
+		dataStore.TryResolveTag(dataConfig.EntityDataTag, dataConfig.ExpectedStructType, dataID);
+	}
 	void RegisterAbilityExecutors(const FFluxPrimeCrowdsAbilitySystemsContext& context)
 	{
 		int32 count = context.catalogAbilityFragmentIdentity->Num();

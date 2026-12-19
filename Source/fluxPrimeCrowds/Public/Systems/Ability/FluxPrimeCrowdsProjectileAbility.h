@@ -43,7 +43,23 @@ public:
 	virtual void Execute(FVector location, FRotator rotation, float damage) override
 	{
 		if (UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return;
-		if (!TrySubmitBatchedShot(location, rotation, damage)) UE_LOG(LogFluxPrime, Verbose, TEXT("PROJECTILE ABILITY :: FAIL TRY BATCHED SHOT"));
+		if (!TrySubmitBatchedShot(location, rotation, FVector::ZeroVector, false, damage))
+		{
+			UE_LOG(LogFluxPrime, Verbose, TEXT("PROJECTILE ABILITY :: FAIL TRY BATCHED SHOT"));
+		}
+	}
+
+	/** Executes a projectile shot with an optional target snapshot for analytic ballistic arcs. */
+	bool ExecuteWithTarget(const FVector& Location, const FRotator& Rotation,
+		const FVector& TargetLocation, bool bHasTargetLocation, float Damage)
+	{
+		if (UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return false;
+		const bool bSubmitted = TrySubmitBatchedShot(Location, Rotation, TargetLocation, bHasTargetLocation, Damage);
+		if (!bSubmitted)
+		{
+			UE_LOG(LogFluxPrime, Verbose, TEXT("PROJECTILE ABILITY :: FAIL TRY BATCHED SHOT"));
+		}
+		return bSubmitted;
 	}
 
 	/** Persistent system that renders every projectile at once. Required when bUseBatchedProjectiles is on. */
@@ -65,12 +81,24 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Projectile|Batched")
 	bool bUseBatchedProjectiles = true;
 
+	/** Enables CPU analytic flight and swept hits (Option B). Set false only for legacy Niagara export assets. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Batched")
+	bool bUseAnalyticSimulation = true;
+
+	/** Set true only if BatchedProjectileSystem runs on GPUComputeSim and needs GPU-visible NDC writes. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Batched")
+	bool bVisibleToGPU = false;
+
 	UPROPERTY(EditAnywhere, Category = "Projectile|Batched", meta = (ClampMin = "1"))
 	int32 MaxInFlightShots = 16384;
 
 	/** Set above the asset's maximum lifetime plus callback latency. */
 	UPROPERTY(EditAnywhere, Category = "Projectile|Batched", meta = (ClampMin = "0.1"))
 	float ReservationLifetimeSeconds = 60.0f;
+
+	/** Analytic trajectory parameters. Defaults to Straight; flip Mode to BallisticArc for parabolic arcs. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Trajectory")
+	FFluxPrimeProjectileTrajectoryConfig Trajectory;
 
 private:
 	FFluxPrimeProjectileBatchConfig BuildBatchConfig() const
@@ -81,6 +109,8 @@ private:
 		Config.SpawnChannel = ProjectileSpawnChannel;
 		Config.MaxInFlightShots = MaxInFlightShots;
 		Config.ReservationLifetimeSeconds = ReservationLifetimeSeconds;
+		Config.bUseAnalyticSimulation = bUseAnalyticSimulation;
+		Config.bVisibleToGPU = bVisibleToGPU;
 		return Config;
 	}
 
@@ -88,7 +118,8 @@ private:
 	 * Publishes the shot into the shared system. Returns false when batching is off, unconfigured, or the batch
 	 * rejects the shot, so the caller can keep diagnostics without spawning a per-shot effect.
 	 */
-	bool TrySubmitBatchedShot(const FVector& location, const FRotator& rotation, float damage)
+	bool TrySubmitBatchedShot(const FVector& location, const FRotator& rotation,
+		const FVector& targetLocation, bool bHasTargetLocation, float damage)
 	{
 		if (!bUseBatchedProjectiles || !IsValid(World))
 		{
@@ -109,6 +140,9 @@ private:
 		Shot.Rotation = rotation;
 		Shot.Damage = damage;
 		Shot.HeightOffset = TraceHeightOffset;
+		Shot.TargetLocation = targetLocation;
+		Shot.bHasTargetLocation = bHasTargetLocation;
+		Shot.Trajectory = Trajectory;
 
 		if (!Batch->SubmitShot(BuildBatchConfig(), Shot))
 		{
