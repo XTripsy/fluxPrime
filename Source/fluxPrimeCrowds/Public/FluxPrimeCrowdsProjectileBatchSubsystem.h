@@ -18,10 +18,12 @@ struct FFluxPrimeProjectileNDCWriter;
  * Spawning a Niagara system per shot costs a per-instance concurrent tick, a per-instance post tick
  * and a game-thread wait in NiagaraPostActorTick for every live projectile. Submitting shots into a
  * data channel instead keeps a single system instance alive, so those costs stop scaling with the
- * number of projectiles in flight. Collision and damage stay inside Niagara and its callback.
+ * number of projectiles in flight. When analytic simulation is enabled, this subsystem also steps
+ * closed-form trajectories and swept hit checks on the CPU; legacy Niagara callback assets remain
+ * supported when bUseAnalyticSimulation is false.
  */
 UCLASS()
-class FLUXPRIMECROWDS_API UFluxPrimeCrowdsProjectileBatchSubsystem : public UWorldSubsystem
+class FLUXPRIMECROWDS_API UFluxPrimeCrowdsProjectileBatchSubsystem : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 
@@ -49,6 +51,9 @@ public:
 	/** Returns true only after accepting the shot (publishing immediately outside a frame batch, or queueing inside one). */
 	bool SubmitShot(const FFluxPrimeProjectileBatchConfig& Config, const FFluxPrimeProjectileShot& Shot);
 
+	/** Advances all analytic in-flight projectiles by DeltaTime. No-op while paused. */
+	void StepInFlightProjectiles(float DeltaTime);
+
 	EFluxPrimeProjectileRejection GetLastRejection() const { return LastRejection; }
 
 	void ShutdownBatch();
@@ -56,6 +61,12 @@ public:
 	UNiagaraComponent* GetBatchComponent() const { return BatchComponent; }
 	UNiagaraComponent* GetMuzzleComponent() const { return MuzzleComponent; }
 	int32 GetPendingShotCount() const { return PendingRecords.Num(); }
+	int32 GetInFlightShotCount() const { return InFlightProjectiles.Num(); }
+	int32 GetPendingInFlightCount() const { return PendingInFlightProjectiles.Num(); }
+	const FFluxPrimeInFlightProjectile* GetInFlightShotData(int32 Index) const
+	{
+		return InFlightProjectiles.IsValidIndex(Index) ? &InFlightProjectiles[Index] : nullptr;
+	}
 	bool IsFrameBatchActive() const { return FrameBatchDepth > 0; }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -64,6 +75,10 @@ public:
 
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
+	virtual TStatId GetStatId() const override;
+	virtual bool IsTickable() const override;
+	virtual bool IsTickableWhenPaused() const override { return false; }
+	virtual void Tick(float DeltaTime) override { StepInFlightProjectiles(DeltaTime); }
 
 private:
 	bool EnsureBatchComponent(const FFluxPrimeProjectileBatchConfig& Config, EFluxPrimeProjectileRejection& OutRejection);
@@ -84,6 +99,8 @@ private:
 
 	TSharedPtr<FFluxPrimeProjectileNDCWriter> BatchWriter;
 	TArray<FFluxPrimeProjectileSpawnRecord> PendingRecords;
+	TArray<FFluxPrimeInFlightProjectile> InFlightProjectiles;
+	TArray<FFluxPrimeInFlightProjectile> PendingInFlightProjectiles;
 	EFluxPrimeProjectileRejection LastRejection = EFluxPrimeProjectileRejection::None;
 	int32 NextShotId = 0;
 	int32 FrameBatchDepth = 0;

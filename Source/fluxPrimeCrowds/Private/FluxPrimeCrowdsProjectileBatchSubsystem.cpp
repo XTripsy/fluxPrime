@@ -3,6 +3,7 @@
 #include "Niagara/FluxPrimeCrowdsBallisticMath.h"
 #include "Niagara/FluxPrimeCrowdsProjectileDamageHandler.h"
 #include "Engine/World.h"
+#include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
 #include "Framework/Core/FluxPrimePauseWorldSubsystem.h"
 #include "NiagaraDataChannel.h"
@@ -133,7 +134,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::PreWarm(const FFluxPrimeProjectil
 	}
 
 	EFluxPrimeProjectileRejection Rejection = EFluxPrimeProjectileRejection::None;
-	return EnsureBatchComponent(Config, Rejection) && IsValid(DamageHandler);
+	return EnsureBatchComponent(Config, Rejection) && (Config.bUseAnalyticSimulation || IsValid(DamageHandler));
 }
 
 void UFluxPrimeCrowdsProjectileBatchSubsystem::BeginFrameBatch()
@@ -179,7 +180,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::FlushPendingShots()
 		CancelPendingShots(EFluxPrimeProjectileRejection::Paused);
 		return false;
 	}
-	if (!IsValid(ActiveChannel) || !IsValid(DamageHandler))
+	if (!IsValid(ActiveChannel) || (!bActiveAnalyticSimulation && !IsValid(DamageHandler)))
 	{
 		CancelPendingShots(EFluxPrimeProjectileRejection::WriterUnavailable);
 		return false;
@@ -196,7 +197,19 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::FlushPendingShots()
 	{
 		FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(EFluxPrimeProjectileRejection::None);
 	}
-	DamageHandler->Initialize(World);
+	if (bActiveAnalyticSimulation)
+	{
+		if (!PendingInFlightProjectiles.IsEmpty())
+		{
+			InFlightProjectiles.Reserve(InFlightProjectiles.Num() + PendingInFlightProjectiles.Num());
+			InFlightProjectiles.Append(PendingInFlightProjectiles);
+			PendingInFlightProjectiles.Reset();
+		}
+	}
+	else if (IsValid(DamageHandler))
+	{
+		DamageHandler->Initialize(World);
+	}
 	PendingRecords.Reset();
 	return true;
 }
@@ -235,7 +248,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 	}
 
 	EFluxPrimeProjectileRejection EnsureRejection = EFluxPrimeProjectileRejection::None;
-	if (!EnsureBatchComponent(Config, EnsureRejection) || !IsValid(DamageHandler))
+	if (!EnsureBatchComponent(Config, EnsureRejection) || (!Config.bUseAnalyticSimulation && !IsValid(DamageHandler)))
 	{
 		return Reject(EnsureRejection != EFluxPrimeProjectileRejection::None
 			? EnsureRejection
@@ -251,7 +264,15 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 	}
 
 	const int32 ReservedShotId = NextShotId;
-	if (!DamageHandler->ReserveShot(ReservedShotId, Config.ReservationLifetimeSeconds, Config.MaxInFlightShots))
+	if (Config.bUseAnalyticSimulation)
+	{
+		if (Config.MaxInFlightShots <= 0
+			|| InFlightProjectiles.Num() + PendingInFlightProjectiles.Num() >= Config.MaxInFlightShots)
+		{
+			return Reject(EFluxPrimeProjectileRejection::CapacityExceeded);
+		}
+	}
+	else if (!DamageHandler->ReserveShot(ReservedShotId, Config.ReservationLifetimeSeconds, Config.MaxInFlightShots))
 	{
 		NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
 		return Reject(EFluxPrimeProjectileRejection::CapacityExceeded);
@@ -260,23 +281,121 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 	const FFluxPrimeProjectileSpawnRecord Record = MakeSpawnRecord(
 		Shot.Location, Shot.Rotation, Shot.Damage, Shot.HeightOffset, ReservedShotId, Solution);
 
+	auto BuildInFlight = [&]() -> FFluxPrimeInFlightProjectile
+	{
+		FFluxPrimeInFlightProjectile Projectile;
+		Projectile.StartPosition = Solution.StartPosition;
+		Projectile.LaunchVelocity = Solution.LaunchVelocity;
+		Projectile.Gravity = Solution.Gravity;
+		Projectile.FlightTime = Solution.FlightTime;
+		Projectile.ElapsedTime = 0.0f;
+		Projectile.HitRadius = FMath::IsFinite(Shot.Trajectory.HitRadius)
+			? FMath::Max(Shot.Trajectory.HitRadius, 0.1f)
+			: 25.0f;
+		Projectile.Damage = Shot.Damage;
+		Projectile.ShotId = ReservedShotId;
+		Projectile.CollisionChannel = Shot.Trajectory.CollisionChannel;
+		return Projectile;
+	};
+
 	if (FrameBatchDepth > 0)
 	{
 		PendingRecords.Add(Record);
+		if (Config.bUseAnalyticSimulation)
+		{
+			PendingInFlightProjectiles.Add(BuildInFlight());
+		}
 		NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
 		return true;
 	}
 
 	if (!PublishSpawnRecords(Config.SpawnChannel, MakeArrayView(&Record, 1)))
 	{
-		DamageHandler->CancelShot(ReservedShotId);
+		if (!Config.bUseAnalyticSimulation && IsValid(DamageHandler))
+		{
+			DamageHandler->CancelShot(ReservedShotId);
+		}
 		return Reject(EFluxPrimeProjectileRejection::WriterUnavailable);
+	}
+	if (Config.bUseAnalyticSimulation)
+	{
+		InFlightProjectiles.Add(BuildInFlight());
+	}
+	else if (IsValid(DamageHandler))
+	{
+		DamageHandler->Initialize(World);
 	}
 	LastRejection = EFluxPrimeProjectileRejection::None;
 	FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(LastRejection);
-	DamageHandler->Initialize(World);
 	NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
 	return true;
+}
+
+void UFluxPrimeCrowdsProjectileBatchSubsystem::StepInFlightProjectiles(float DeltaTime)
+{
+	check(IsInGameThread());
+	UWorld* World = GetWorld();
+	if (bShuttingDown || DeltaTime <= 0.0f || !FMath::IsFinite(DeltaTime)
+		|| !IsValid(World) || World->bIsTearingDown || IsEngineExitRequested()
+		|| UFluxPrimePauseWorldSubsystem::IsWorldPaused(World))
+	{
+		return;
+	}
+
+	if (InFlightProjectiles.IsEmpty())
+	{
+		return;
+	}
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Projectile_StepAnalytic);
+
+	const bool bApplyHits = (World->GetNetMode() != NM_Client);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(FluxPrimeAnalyticProjectileSweep), false);
+	FHitResult Hit;
+
+	for (int32 Index = InFlightProjectiles.Num() - 1; Index >= 0; --Index)
+	{
+		FFluxPrimeInFlightProjectile& Proj = InFlightProjectiles[Index];
+		const FVector PrevPos = FluxPrimeBallisticMath::EvaluatePosition(
+			Proj.StartPosition, Proj.LaunchVelocity, Proj.Gravity, Proj.ElapsedTime);
+		const float NextTime = FMath::Min(Proj.ElapsedTime + DeltaTime, Proj.FlightTime);
+		const FVector NextPos = FluxPrimeBallisticMath::EvaluatePosition(
+			Proj.StartPosition, Proj.LaunchVelocity, Proj.Gravity, NextTime);
+		Proj.ElapsedTime = NextTime;
+
+		if (bApplyHits)
+		{
+			const float SweepRadius = FMath::Max(Proj.HitRadius, 0.1f);
+			const bool bHit = World->SweepSingleByChannel(
+				Hit,
+				PrevPos,
+				NextPos,
+				FQuat::Identity,
+				Proj.CollisionChannel,
+				FCollisionShape::MakeSphere(SweepRadius),
+				Params);
+
+			if (bHit)
+			{
+				if (AActor* HitActor = Hit.GetActor(); IsValid(HitActor))
+				{
+					FFluxPrimeCrowdsProjectileDiagnostics::RecordDamage();
+					UGameplayStatics::ApplyDamage(HitActor, Proj.Damage, nullptr, nullptr, nullptr);
+				}
+				if (bShuttingDown || !IsValid(World) || !InFlightProjectiles.IsValidIndex(Index))
+				{
+					return;
+				}
+				InFlightProjectiles.RemoveAtSwap(Index, EAllowShrinking::No);
+				continue;
+			}
+		}
+
+		if (NextTime >= Proj.FlightTime)
+		{
+			InFlightProjectiles.RemoveAtSwap(Index, EAllowShrinking::No);
+		}
+	}
 }
 
 void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
@@ -290,6 +409,8 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
 		}
 	}
 	PendingRecords.Reset();
+	PendingInFlightProjectiles.Reset();
+	InFlightProjectiles.Reset();
 	FrameBatchDepth = 0;
 
 	if (auto* Pause = GetWorld() ? GetWorld()->GetSubsystem<UFluxPrimePauseWorldSubsystem>() : nullptr)
@@ -329,6 +450,17 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::Deinitialize()
 	bShuttingDown = true;
 	ShutdownBatch();
 	Super::Deinitialize();
+}
+
+TStatId UFluxPrimeCrowdsProjectileBatchSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UFluxPrimeCrowdsProjectileBatchSubsystem, STATGROUP_Tickables);
+}
+
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::IsTickable() const
+{
+	return !IsTemplate() && !bShuttingDown && !InFlightProjectiles.IsEmpty()
+		&& IsValid(GetWorld()) && !GetWorld()->bIsTearingDown;
 }
 
 bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxPrimeProjectileBatchConfig& Config,
@@ -390,9 +522,12 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureBatchComponent(const FFluxP
 	bActiveChannelSchemaValid = true;
 	bActiveVisibleToGPU = Config.bVisibleToGPU;
 	bActiveAnalyticSimulation = Config.bUseAnalyticSimulation;
-	DamageHandler = NewObject<UFluxPrimeCrowdsProjectileDamageHandler>(this);
-	DamageHandler->Initialize(World);
-	BatchComponent->SetVariableObject(FluxPrimeProjectileBatchLocal::CallbackParameterName, DamageHandler);
+	if (!Config.bUseAnalyticSimulation)
+	{
+		DamageHandler = NewObject<UFluxPrimeCrowdsProjectileDamageHandler>(this);
+		DamageHandler->Initialize(World);
+		BatchComponent->SetVariableObject(FluxPrimeProjectileBatchLocal::CallbackParameterName, DamageHandler);
+	}
 	if (auto* Pause = World->GetSubsystem<UFluxPrimePauseWorldSubsystem>()) Pause->RegisterNiagaraComponent(BatchComponent);
 	BatchComponent->Activate(true);
 	if (IsValid(Config.MuzzleSystem) && Config.MuzzleSystem != Config.System)
@@ -473,11 +608,12 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::CancelPendingShots(EFluxPrimeProj
 	LastRejection = Reason;
 	for (const FFluxPrimeProjectileSpawnRecord& Record : PendingRecords)
 	{
-		if (IsValid(DamageHandler))
+		if (!bActiveAnalyticSimulation && IsValid(DamageHandler))
 		{
 			DamageHandler->CancelShot(Record.ShotId);
 		}
 		FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(Reason);
 	}
 	PendingRecords.Reset();
+	PendingInFlightProjectiles.Reset();
 }
