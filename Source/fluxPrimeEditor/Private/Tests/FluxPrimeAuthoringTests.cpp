@@ -89,8 +89,8 @@ bool FFluxPrimeDraftCreateTest::RunTest(const FString& Parameters)
 				TestEqual(TEXT("Three placeholder VAT textures created"), Textures.Num(), 3);
 				TestEqual(TEXT("VAT DataAsset lives in PackagePath"),
 					VAT->GetOutermost()->GetName(), Request.PackagePath / (TEXT("DA_") + Request.Name + TEXT("_VAT")));
-				TestEqual(TEXT("VAT MI lives in PackagePath/VAT"),
-					MI->GetOutermost()->GetName(), (Request.PackagePath / TEXT("VAT")) / (TEXT("MI_") + Request.Name + TEXT("_VAT")));
+				TestEqual(TEXT("VAT MI lives in PackagePath/VAT/LOD0"),
+					MI->GetOutermost()->GetName(), (Request.PackagePath / TEXT("VAT/LOD0")) / (TEXT("MI_") + Request.Name + TEXT("_VAT_LOD0")));
 				TestEqual(TEXT("VAT mode defaults to Bone"), VAT->Mode, EAnimToTextureMode::Bone);
 				TestNotNull(TEXT("BonePositionTexture wired"), VAT->BonePositionTexture.Get());
 				TestNotNull(TEXT("BoneRotationTexture wired"), VAT->BoneRotationTexture.Get());
@@ -101,9 +101,9 @@ bool FFluxPrimeDraftCreateTest::RunTest(const FString& Parameters)
 				TestEqual(TEXT("BoneRotationTexture path in VAT subfolder"),
 					VAT->BoneRotationTexture.ToSoftObjectPath().GetLongPackageName(),
 					(Request.PackagePath / TEXT("VAT")) / (TEXT("TX_") + Request.Name + TEXT("_BoneRotation")));
-				TestEqual(TEXT("BoneWeightTexture path in VAT subfolder"),
+				TestEqual(TEXT("BoneWeightTexture path in VAT/LOD0 subfolder"),
 					VAT->BoneWeightTexture.ToSoftObjectPath().GetLongPackageName(),
-					(Request.PackagePath / TEXT("VAT")) / (TEXT("TX_") + Request.Name + TEXT("_BoneWeight")));
+					(Request.PackagePath / TEXT("VAT/LOD0")) / (TEXT("TX_") + Request.Name + TEXT("_BoneWeight_LOD0")));
 				TestEqual(TEXT("One TargetMaterialInstance wired"), VAT->TargetMaterialInstances.Num(), 1);
 				if (VAT->TargetMaterialInstances.Num() == 1)
 				{
@@ -234,8 +234,9 @@ bool FFluxPrimeDraftPartialCollisionTest::RunTest(const FString& Parameters)
 	const FString Folder = TEXT("/Game/FluxPrimeAutomation");
 	const TArray<FString> RelativeCollisionPaths = {
 		TEXT("DA_%s_VAT"),
-		TEXT("VAT/TX_%s_BoneWeight"),
-		TEXT("VAT/MI_%s_VAT")
+		TEXT("VAT/TX_%s_BonePosition"),
+		TEXT("VAT/LOD0/TX_%s_BoneWeight_LOD0"),
+		TEXT("VAT/LOD0/MI_%s_VAT_LOD0")
 	};
 
 	for (const FString& Pattern : RelativeCollisionPaths)
@@ -511,8 +512,8 @@ bool FFluxPrimeCreateVATBundleTest::RunTest(const FString& Parameters)
 		if (TestNotNull(TEXT("MI created"), MI))
 		{
 			TestEqual(TEXT("MI parent matches BaseMaterialOverride"), MI->Parent.Get(), EngineBaseMaterial);
-			TestEqual(TEXT("MI lives in VAT subfolder"),
-				MI->GetOutermost()->GetName(), (Request.PackagePath / TEXT("VAT")) / (TEXT("MI_") + Request.Name + TEXT("_VAT")));
+			TestEqual(TEXT("MI lives in VAT/LOD0 subfolder"),
+				MI->GetOutermost()->GetName(), (Request.PackagePath / TEXT("VAT/LOD0")) / (TEXT("MI_") + Request.Name + TEXT("_VAT_LOD0")));
 		}
 
 		if (TestNotNull(TEXT("VAT DataAsset created"), VAT))
@@ -523,6 +524,15 @@ bool FFluxPrimeCreateVATBundleTest::RunTest(const FString& Parameters)
 			TestNotNull(TEXT("BonePositionTexture wired"), VAT->BonePositionTexture.Get());
 			TestNotNull(TEXT("BoneRotationTexture wired"), VAT->BoneRotationTexture.Get());
 			TestNotNull(TEXT("BoneWeightTexture wired"), VAT->BoneWeightTexture.Get());
+			TestEqual(TEXT("BonePositionTexture lives directly in VAT subfolder"),
+				VAT->BonePositionTexture.ToSoftObjectPath().GetLongPackageName(),
+				(Request.PackagePath / TEXT("VAT")) / (TEXT("TX_") + Request.Name + TEXT("_BonePosition")));
+			TestEqual(TEXT("BoneRotationTexture lives directly in VAT subfolder"),
+				VAT->BoneRotationTexture.ToSoftObjectPath().GetLongPackageName(),
+				(Request.PackagePath / TEXT("VAT")) / (TEXT("TX_") + Request.Name + TEXT("_BoneRotation")));
+			TestEqual(TEXT("BoneWeightTexture lives in VAT/LOD0 subfolder"),
+				VAT->BoneWeightTexture.ToSoftObjectPath().GetLongPackageName(),
+				(Request.PackagePath / TEXT("VAT/LOD0")) / (TEXT("TX_") + Request.Name + TEXT("_BoneWeight_LOD0")));
 			TestEqual(TEXT("TargetMaterialInstances wired"), VAT->TargetMaterialInstances.Num(), 1);
 			if (VAT->TargetMaterialInstances.Num() == 1)
 			{

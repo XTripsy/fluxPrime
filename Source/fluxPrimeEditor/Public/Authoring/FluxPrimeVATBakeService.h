@@ -16,6 +16,8 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeVATBakeOptions
 
 	int32 LightmapUVIndex = 2;
 	bool bGenerateLightmapUVs = true;
+	/** When false, skips SetLightMapIndex (preserving mesh-wide LightMapCoordinateIndex on reduced LODs) and ensures UVChannel + 1 channels with bGenerateLightmapUVs = false. */
+	bool bConfigureLightmapIndex = true;
 	EMaterialParameterAssociation ParameterAssociation = EMaterialParameterAssociation::LayerParameter;
 	/** Optional override; when empty, reads DataAsset->TargetMaterialInstances. */
 	TArray<TSoftObjectPtr<UMaterialInstanceConstant>> TargetMaterialOverrides;

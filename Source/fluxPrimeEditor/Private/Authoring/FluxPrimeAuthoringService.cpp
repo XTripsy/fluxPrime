@@ -28,7 +28,8 @@ namespace FluxPrimeAuthoringPrivate
 	struct FVATBundleTargets
 	{
 		FString DataAssetFolder;
-		FString OutputFolder;
+		FString SharedOutputFolder;
+		FString LOD0OutputFolder;
 		FString DataAssetName;
 		FString BonePositionName;
 		FString BoneRotationName;
@@ -38,10 +39,10 @@ namespace FluxPrimeAuthoringPrivate
 		void AppendPackages(TArray<FString>& OutPackages) const
 		{
 			OutPackages.Add(DataAssetFolder / DataAssetName);
-			OutPackages.Add(OutputFolder / BonePositionName);
-			OutPackages.Add(OutputFolder / BoneRotationName);
-			OutPackages.Add(OutputFolder / BoneWeightName);
-			OutPackages.Add(OutputFolder / MaterialInstanceName);
+			OutPackages.Add(SharedOutputFolder / BonePositionName);
+			OutPackages.Add(SharedOutputFolder / BoneRotationName);
+			OutPackages.Add(LOD0OutputFolder / BoneWeightName);
+			OutPackages.Add(LOD0OutputFolder / MaterialInstanceName);
 		}
 	};
 
@@ -49,12 +50,13 @@ namespace FluxPrimeAuthoringPrivate
 	{
 		FVATBundleTargets Targets;
 		Targets.DataAssetFolder = PackagePath;
-		Targets.OutputFolder = bUseVATSubfolder ? (PackagePath / TEXT("VAT")) : PackagePath;
+		Targets.SharedOutputFolder = bUseVATSubfolder ? (PackagePath / TEXT("VAT")) : PackagePath;
+		Targets.LOD0OutputFolder = bUseVATSubfolder ? (Targets.SharedOutputFolder / TEXT("LOD0")) : PackagePath;
 		Targets.DataAssetName = TEXT("DA_") + Name + TEXT("_VAT");
 		Targets.BonePositionName = TEXT("TX_") + Name + TEXT("_BonePosition");
 		Targets.BoneRotationName = TEXT("TX_") + Name + TEXT("_BoneRotation");
-		Targets.BoneWeightName = TEXT("TX_") + Name + TEXT("_BoneWeight");
-		Targets.MaterialInstanceName = TEXT("MI_") + Name + TEXT("_VAT");
+		Targets.BoneWeightName = TEXT("TX_") + Name + TEXT("_BoneWeight_LOD0");
+		Targets.MaterialInstanceName = TEXT("MI_") + Name + TEXT("_VAT_LOD0");
 		return Targets;
 	}
 
@@ -72,35 +74,6 @@ namespace FluxPrimeAuthoringPrivate
 		{
 			OutError = TEXT("Stop PIE and use a nonempty asset name without path separators or punctuation.");
 			return false;
-		}
-		return true;
-	}
-
-	static bool ValidateDestinationPackages(TConstArrayView<FString> Packages, FString& OutError)
-	{
-		for (const FString& Package : Packages)
-		{
-			if (!FPackageName::IsValidLongPackageName(Package) || FindPackage(nullptr, *Package) ||
-				FPackageName::DoesPackageExist(Package))
-			{
-				OutError = TEXT("Invalid or occupied destination: ") + Package;
-				return false;
-			}
-			FString Directory = FPaths::GetPath(FPackageName::LongPackageNameToFilename(Package));
-			while (!IFileManager::Get().DirectoryExists(*Directory) && !Directory.IsEmpty())
-			{
-				const FString Parent = FPaths::GetPath(Directory);
-				if (Parent == Directory)
-				{
-					break;
-				}
-				Directory = Parent;
-			}
-			if (Directory.IsEmpty() || IFileManager::Get().IsReadOnly(*Directory))
-			{
-				OutError = TEXT("Destination is not writable: ") + Package;
-				return false;
-			}
 		}
 		return true;
 	}
@@ -148,56 +121,6 @@ namespace FluxPrimeAuthoringPrivate
 		return true;
 	}
 
-	static UTexture2D* CreatePlaceholderVATTexture(
-		const FString& FolderPath,
-		const FString& AssetName,
-		TArray<UObject*>& CreatedAssets)
-	{
-		const FString PackageName = FolderPath / AssetName;
-		UPackage* Package = CreatePackage(*PackageName);
-		if (!Package)
-		{
-			return nullptr;
-		}
-
-		UTexture2D* Texture = NewObject<UTexture2D>(Package, *AssetName, RF_Public | RF_Standalone | RF_Transactional);
-		if (!Texture)
-		{
-			return nullptr;
-		}
-
-		const uint8 ZeroPixel[8] = {};
-		Texture->Source.Init(1, 1, 1, 1, ETextureSourceFormat::TSF_RGBA16F, ZeroPixel);
-		Texture->SRGB = false;
-		Texture->MipGenSettings = TMGS_NoMipmaps;
-		Texture->Filter = TF_Nearest;
-		Texture->CompressionSettings = TC_HDR;
-		Texture->PostEditChange();
-
-		FAssetRegistryModule::AssetCreated(Texture);
-		Texture->MarkPackageDirty();
-		CreatedAssets.Add(Texture);
-		return Texture;
-	}
-
-	static UMaterialInstanceConstant* CreateVATMaterialInstance(
-		IAssetTools& Tools,
-		const FString& FolderPath,
-		const FString& AssetName,
-		UMaterialInterface* BaseMaterial,
-		TArray<UObject*>& CreatedAssets)
-	{
-		UMaterialInstanceConstantFactoryNew* Factory = NewObject<UMaterialInstanceConstantFactoryNew>();
-		Factory->InitialParent = BaseMaterial;
-		UMaterialInstanceConstant* MaterialInstance = Cast<UMaterialInstanceConstant>(
-			Tools.CreateAsset(AssetName, FolderPath, UMaterialInstanceConstant::StaticClass(), Factory));
-		if (MaterialInstance)
-		{
-			CreatedAssets.Add(MaterialInstance);
-		}
-		return MaterialInstance;
-	}
-
 	static UFluxPrimeAnimationData* CreateVATBundleAssets(
 		IAssetTools& Tools,
 		const FVATBundleTargets& Targets,
@@ -214,15 +137,16 @@ namespace FluxPrimeAuthoringPrivate
 		}
 		CreatedAssets.Add(AnimationData);
 
-		UTexture2D* BonePositionTexture = CreatePlaceholderVATTexture(Targets.OutputFolder, Targets.BonePositionName, CreatedAssets);
+		UTexture2D* BonePositionTexture = FFluxPrimeAuthoringService::CreatePlaceholderVATTexture(
+			Targets.SharedOutputFolder, Targets.BonePositionName, CreatedAssets);
 		UTexture2D* BoneRotationTexture = BonePositionTexture
-			? CreatePlaceholderVATTexture(Targets.OutputFolder, Targets.BoneRotationName, CreatedAssets)
+			? FFluxPrimeAuthoringService::CreatePlaceholderVATTexture(Targets.SharedOutputFolder, Targets.BoneRotationName, CreatedAssets)
 			: nullptr;
 		UTexture2D* BoneWeightTexture = BoneRotationTexture
-			? CreatePlaceholderVATTexture(Targets.OutputFolder, Targets.BoneWeightName, CreatedAssets)
+			? FFluxPrimeAuthoringService::CreatePlaceholderVATTexture(Targets.LOD0OutputFolder, Targets.BoneWeightName, CreatedAssets)
 			: nullptr;
 		UMaterialInstanceConstant* MaterialInstance = BoneWeightTexture
-			? CreateVATMaterialInstance(Tools, Targets.OutputFolder, Targets.MaterialInstanceName, BaseMaterial, CreatedAssets)
+			? FFluxPrimeAuthoringService::CreateVATMaterialInstance(Targets.LOD0OutputFolder, Targets.MaterialInstanceName, BaseMaterial, CreatedAssets)
 			: nullptr;
 
 		if (!BonePositionTexture || !BoneRotationTexture || !BoneWeightTexture || !MaterialInstance)
@@ -240,31 +164,116 @@ namespace FluxPrimeAuthoringPrivate
 		return AnimationData;
 	}
 
-	static void RollbackCreatedAssets(FFluxPrimeAuthoringResult& Result, const TCHAR* DefaultError)
+	// Rollback delegated to FFluxPrimeAuthoringService::RollbackCreatedAssets.
+}
+
+bool FFluxPrimeAuthoringService::ValidateDestinationPackages(TConstArrayView<FString> Packages, FString& OutError)
+{
+	for (const FString& Package : Packages)
 	{
-		if (Result.Error.IsEmpty())
+		if (!FPackageName::IsValidLongPackageName(Package) || FindPackage(nullptr, *Package) ||
+			FPackageName::DoesPackageExist(Package))
 		{
-			Result.Error = DefaultError;
+			OutError = TEXT("Invalid or occupied destination: ") + Package;
+			return false;
 		}
-		TArray<TWeakObjectPtr<UObject>> Partial;
-		for (UObject* Asset : Result.CreatedAssets)
+		FString Directory = FPaths::GetPath(FPackageName::LongPackageNameToFilename(Package));
+		while (!IFileManager::Get().DirectoryExists(*Directory) && !Directory.IsEmpty())
 		{
-			Partial.Add(Asset);
-		}
-		ObjectTools::DeleteObjectsUnchecked(Result.CreatedAssets);
-		for (const TWeakObjectPtr<UObject>& Asset : Partial)
-		{
-			if (Asset.IsValid() && Asset->IsAsset())
+			const FString Parent = FPaths::GetPath(Directory);
+			if (Parent == Directory)
 			{
-				Result.RemainingPaths.Add(Asset->GetPathName());
+				break;
 			}
+			Directory = Parent;
 		}
-		if (!Result.RemainingPaths.IsEmpty())
+		if (Directory.IsEmpty() || IFileManager::Get().IsReadOnly(*Directory))
 		{
-			Result.Error += TEXT(" Delete the reported remaining assets manually before retrying.");
+			OutError = TEXT("Destination is not writable: ") + Package;
+			return false;
 		}
-		Result.CreatedAssets.Reset();
 	}
+	return true;
+}
+
+UTexture2D* FFluxPrimeAuthoringService::CreatePlaceholderVATTexture(
+	const FString& FolderPath,
+	const FString& AssetName,
+	TArray<UObject*>& CreatedAssets)
+{
+	const FString PackageName = FolderPath / AssetName;
+	UPackage* Package = CreatePackage(*PackageName);
+	if (!Package)
+	{
+		return nullptr;
+	}
+
+	UTexture2D* Texture = NewObject<UTexture2D>(Package, *AssetName, RF_Public | RF_Standalone | RF_Transactional);
+	if (!Texture)
+	{
+		return nullptr;
+	}
+
+	const uint8 ZeroPixel[8] = {};
+	Texture->Source.Init(1, 1, 1, 1, ETextureSourceFormat::TSF_RGBA16F, ZeroPixel);
+	Texture->SRGB = false;
+	Texture->MipGenSettings = TMGS_NoMipmaps;
+	Texture->Filter = TF_Nearest;
+	Texture->CompressionSettings = TC_HDR;
+	Texture->PostEditChange();
+
+	FAssetRegistryModule::AssetCreated(Texture);
+	Texture->MarkPackageDirty();
+	CreatedAssets.Add(Texture);
+	return Texture;
+}
+
+UMaterialInstanceConstant* FFluxPrimeAuthoringService::CreateVATMaterialInstance(
+	const FString& FolderPath,
+	const FString& AssetName,
+	UMaterialInterface* BaseMaterial,
+	TArray<UObject*>& CreatedAssets)
+{
+	IAssetTools& Tools = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
+	UMaterialInstanceConstantFactoryNew* Factory = NewObject<UMaterialInstanceConstantFactoryNew>();
+	Factory->InitialParent = BaseMaterial;
+	UMaterialInstanceConstant* MaterialInstance = Cast<UMaterialInstanceConstant>(
+		Tools.CreateAsset(AssetName, FolderPath, UMaterialInstanceConstant::StaticClass(), Factory));
+	if (MaterialInstance)
+	{
+		CreatedAssets.Add(MaterialInstance);
+	}
+	return MaterialInstance;
+}
+
+void FFluxPrimeAuthoringService::RollbackCreatedAssets(
+	TArray<UObject*>& CreatedAssets,
+	TArray<FString>& OutRemainingPaths,
+	FString& InOutError,
+	const TCHAR* DefaultError)
+{
+	if (InOutError.IsEmpty())
+	{
+		InOutError = DefaultError;
+	}
+	TArray<TWeakObjectPtr<UObject>> Partial;
+	for (UObject* Asset : CreatedAssets)
+	{
+		Partial.Add(Asset);
+	}
+	ObjectTools::DeleteObjectsUnchecked(CreatedAssets);
+	for (const TWeakObjectPtr<UObject>& Asset : Partial)
+	{
+		if (Asset.IsValid() && Asset->IsAsset())
+		{
+			OutRemainingPaths.Add(Asset->GetPathName());
+		}
+	}
+	if (!OutRemainingPaths.IsEmpty())
+	{
+		InOutError += TEXT(" Delete the reported remaining assets manually before retrying.");
+	}
+	CreatedAssets.Reset();
 }
 
 FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPrimeDraftRequest& Request)
@@ -307,7 +316,7 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 		VATTargets.AppendPackages(DestinationPackages);
 	}
 
-	if (!FluxPrimeAuthoringPrivate::ValidateDestinationPackages(DestinationPackages, Result.Error))
+	if (!FFluxPrimeAuthoringService::ValidateDestinationPackages(DestinationPackages, Result.Error))
 	{
 		return Result;
 	}
@@ -405,8 +414,10 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 
 	if (!State || !Identity || bReferenceFailed || (Request.bCreateVAT && !Animation))
 	{
-		FluxPrimeAuthoringPrivate::RollbackCreatedAssets(
-			Result,
+		FFluxPrimeAuthoringService::RollbackCreatedAssets(
+			Result.CreatedAssets,
+			Result.RemainingPaths,
+			Result.Error,
 			TEXT("Draft creation failed. Operation-owned partial assets were scheduled for cleanup."));
 		return Result;
 	}
@@ -439,7 +450,7 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateVATBundle(const FFlu
 
 	TArray<FString> DestinationPackages;
 	Targets.AppendPackages(DestinationPackages);
-	if (!FluxPrimeAuthoringPrivate::ValidateDestinationPackages(DestinationPackages, Result.Error))
+	if (!FFluxPrimeAuthoringService::ValidateDestinationPackages(DestinationPackages, Result.Error))
 	{
 		return Result;
 	}
@@ -460,8 +471,10 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateVATBundle(const FFlu
 
 	if (!AnimationData)
 	{
-		FluxPrimeAuthoringPrivate::RollbackCreatedAssets(
-			Result,
+		RollbackCreatedAssets(
+			Result.CreatedAssets,
+			Result.RemainingPaths,
+			Result.Error,
 			TEXT("VAT bundle creation failed. Operation-owned partial assets were scheduled for cleanup."));
 		return Result;
 	}

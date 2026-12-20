@@ -33,6 +33,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeVATBakeValidationDiagnosticsTest,
 bool FFluxPrimeVATBakeValidationDiagnosticsTest::RunTest(const FString& Parameters)
 {
 	const FFluxPrimeVATBakeOptions DefaultOptions = FFluxPrimeVATBakeOptions::FromSettings();
+	TestTrue(TEXT("bConfigureLightmapIndex defaults to true"), DefaultOptions.bConfigureLightmapIndex);
 	if (const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>())
 	{
 		TestEqual(TEXT("FromSettings reads LightmapUVIndex"), DefaultOptions.LightmapUVIndex, Settings->DefaultVATLightmapUVIndex);
@@ -92,6 +93,16 @@ bool FFluxPrimeVATBakeValidationDiagnosticsTest::RunTest(const FString& Paramete
 			FluxPrimeVATBakeTestPrivate::ContainsErrorSubstring(Result.Errors, TEXT("BoneWeightTexture")));
 		TestTrue(TEXT("Reports missing TargetMaterialInstances"),
 			FluxPrimeVATBakeTestPrivate::ContainsErrorSubstring(Result.Errors, TEXT("TargetMaterialInstances")));
+	}
+
+	// 2b. Disabling bConfigureLightmapIndex skips lightmap UV conflict checks for reduced LODs
+	{
+		FFluxPrimeVATBakeOptions ReducedLODOptions = ConflictOptions;
+		ReducedLODOptions.bConfigureLightmapIndex = false;
+		const FFluxPrimeVATBakeResult Result = FFluxPrimeVATBakeService::ValidateForBake(DataAsset, ReducedLODOptions);
+		TestFalse(TEXT("Empty DataAsset still rejected when bConfigureLightmapIndex is false"), Result.bSucceeded);
+		TestFalse(TEXT("No UVChannel/LightmapUVIndex conflict reported when bConfigureLightmapIndex is false"),
+			FluxPrimeVATBakeTestPrivate::ContainsErrorSubstring(Result.Errors, TEXT("conflicts with LightmapUVIndex")));
 	}
 
 	// 3. Unparented vs parented TargetMaterialInstances

@@ -144,19 +144,22 @@ FFluxPrimeVATBakeResult FFluxPrimeVATBakeService::ValidateForBake(
 			*StaticMesh->GetName()));
 	}
 
-	if (Options.LightmapUVIndex < 0 || Options.LightmapUVIndex >= MAX_STATIC_TEXCOORDS)
+	if (Options.bConfigureLightmapIndex)
 	{
-		Result.Errors.Add(FString::Printf(
-			TEXT("LightmapUVIndex %d must be between 0 and %d."),
-			Options.LightmapUVIndex,
-			MAX_STATIC_TEXCOORDS - 1));
-	}
-	else if (Options.bGenerateLightmapUVs && DataAsset->UVChannel == Options.LightmapUVIndex)
-	{
-		Result.Errors.Add(FString::Printf(
-			TEXT("StaticMesh UVChannel (%d) conflicts with LightmapUVIndex (%d). Choose distinct UV channels."),
-			DataAsset->UVChannel,
-			Options.LightmapUVIndex));
+		if (Options.LightmapUVIndex < 0 || Options.LightmapUVIndex >= MAX_STATIC_TEXCOORDS)
+		{
+			Result.Errors.Add(FString::Printf(
+				TEXT("LightmapUVIndex %d must be between 0 and %d."),
+				Options.LightmapUVIndex,
+				MAX_STATIC_TEXCOORDS - 1));
+		}
+		else if (Options.bGenerateLightmapUVs && DataAsset->UVChannel == Options.LightmapUVIndex)
+		{
+			Result.Errors.Add(FString::Printf(
+				TEXT("StaticMesh UVChannel (%d) conflicts with LightmapUVIndex (%d). Choose distinct UV channels."),
+				DataAsset->UVChannel,
+				Options.LightmapUVIndex));
+		}
 	}
 
 	int32 ValidAnimSequenceCount = 0;
@@ -324,21 +327,30 @@ FFluxPrimeVATBakeResult FFluxPrimeVATBakeService::BakeVAT(
 		}
 	}
 
-	// Step 1: Work around UE 5.6 SetLightMapIndex off-by-one and configure lightmap UVs.
-	EnsureUVChannelsForLightmap(StaticMesh, DataAsset->StaticLODIndex, Options.LightmapUVIndex);
-	if (!UAnimToTextureBPLibrary::SetLightMapIndex(
-		StaticMesh,
-		DataAsset->StaticLODIndex,
-		Options.LightmapUVIndex,
-		Options.bGenerateLightmapUVs))
+	// Step 1: Configure lightmap UVs (or preserve mesh-wide LightMapCoordinateIndex on reduced LODs).
+	if (Options.bConfigureLightmapIndex)
 	{
-		Result.bSucceeded = false;
-		Result.Errors.Add(FString::Printf(
-			TEXT("SetLightMapIndex failed for StaticMesh '%s' (LOD %d, LightmapUVIndex %d)."),
-			*GetNameSafe(StaticMesh),
+		// Work around UE 5.6 SetLightMapIndex off-by-one before calling SetLightMapIndex.
+		EnsureUVChannelsForLightmap(StaticMesh, DataAsset->StaticLODIndex, Options.LightmapUVIndex);
+		if (!UAnimToTextureBPLibrary::SetLightMapIndex(
+			StaticMesh,
 			DataAsset->StaticLODIndex,
-			Options.LightmapUVIndex));
-		return Result;
+			Options.LightmapUVIndex,
+			Options.bGenerateLightmapUVs))
+		{
+			Result.bSucceeded = false;
+			Result.Errors.Add(FString::Printf(
+				TEXT("SetLightMapIndex failed for StaticMesh '%s' (LOD %d, LightmapUVIndex %d)."),
+				*GetNameSafe(StaticMesh),
+				DataAsset->StaticLODIndex,
+				Options.LightmapUVIndex));
+			return Result;
+		}
+	}
+	else if (StaticMesh->IsSourceModelValid(DataAsset->StaticLODIndex))
+	{
+		StaticMesh->GetSourceModel(DataAsset->StaticLODIndex).BuildSettings.bGenerateLightmapUVs = false;
+		EnsureUVChannelsForLightmap(StaticMesh, DataAsset->StaticLODIndex, DataAsset->UVChannel);
 	}
 
 	// Step 2: Bake textures via UE 5.6 AnimToTextureEditor.

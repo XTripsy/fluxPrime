@@ -7,7 +7,9 @@
 class UFluxPrimeBaseEntityConfiguration;
 class UFluxPrimeStateConfiguration;
 class UFluxPrimeAnimationData;
+class UMaterialInstanceConstant;
 class UMaterialInterface;
+class UTexture2D;
 
 struct FLUXPRIMEEDITOR_API FFluxPrimeDraftRequest
 {
@@ -47,4 +49,12 @@ public:
 	static FFluxPrimeAuthoringResult CreateVATBundle(const FFluxPrimeVATBundleRequest& Request);
 	static FFluxPrimeAuthoringResult Register(const FFluxPrimeResolvedProfile& Context,
 		UFluxPrimeBaseEntityConfiguration* Identity, int32 PoolCapacity);
+
+	static bool ValidateDestinationPackages(TConstArrayView<FString> Packages, FString& OutError);
+	static UTexture2D* CreatePlaceholderVATTexture(const FString& FolderPath, const FString& AssetName,
+		TArray<UObject*>& CreatedAssets);
+	static UMaterialInstanceConstant* CreateVATMaterialInstance(const FString& FolderPath, const FString& AssetName,
+		UMaterialInterface* BaseMaterial, TArray<UObject*>& CreatedAssets);
+	static void RollbackCreatedAssets(TArray<UObject*>& CreatedAssets, TArray<FString>& OutRemainingPaths,
+		FString& InOutError, const TCHAR* DefaultError);
 };
