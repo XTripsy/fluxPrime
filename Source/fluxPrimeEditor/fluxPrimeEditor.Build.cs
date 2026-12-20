@@ -36,6 +36,7 @@ public class fluxPrimeEditor : ModuleRules
 				"DataValidation",
 				"Json",
 				"Projects",
+				"AnimToTextureEditor",
 			}
 			);
 	}
