@@ -6,11 +6,13 @@
 
 #include "Authoring/FluxPrimeAssetFactory.h"
 #include "Authoring/FluxPrimeAuthoringService.h"
+#include "Engine/Texture2D.h"
 #include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Misc/Guid.h"
 #include "Misc/ScopeExit.h"
 #include "ObjectTools.h"
@@ -157,19 +159,29 @@ bool FFluxPrimeCreateDraftFallbackEntityConfigTest::RunTest(const FString& Param
 
 		TestTrue(*FString::Printf(TEXT("Fallback draft creation succeeds (bCreateVAT=%d, Error=%s)"),
 			bCreateVAT ? 1 : 0, *Result.Error), Result.bSucceeded);
-		TestEqual(TEXT("Expected asset count created"), Result.CreatedAssets.Num(), bCreateVAT ? 3 : 2);
+		TestEqual(TEXT("Expected asset count created"), Result.CreatedAssets.Num(), bCreateVAT ? 7 : 2);
 
 		UFluxPrimeBaseEntityConfiguration* BaseIdentity = nullptr;
 		UFluxPrimeAnimationData* CreatedVAT = nullptr;
+		UMaterialInstanceConstant* CreatedMI = nullptr;
+		int32 CreatedTextureCount = 0;
 		for (UObject* Asset : Result.CreatedAssets)
 		{
 			if (auto* Candidate = Cast<UFluxPrimeBaseEntityConfiguration>(Asset))
 			{
 				BaseIdentity = Candidate;
 			}
-			if (auto* CandidateVAT = Cast<UFluxPrimeAnimationData>(Asset))
+			else if (auto* CandidateVAT = Cast<UFluxPrimeAnimationData>(Asset))
 			{
 				CreatedVAT = CandidateVAT;
+			}
+			else if (auto* CandidateMI = Cast<UMaterialInstanceConstant>(Asset))
+			{
+				CreatedMI = CandidateMI;
+			}
+			else if (Cast<UTexture2D>(Asset))
+			{
+				++CreatedTextureCount;
 			}
 		}
 
@@ -189,6 +201,21 @@ bool FFluxPrimeCreateDraftFallbackEntityConfigTest::RunTest(const FString& Param
 				{
 					TestEqual(TEXT("Fallback draft wires AnimationData via Animation slot"),
 						ConcreteIdentity->AnimationData.Get(), CreatedVAT);
+					TestEqual(TEXT("Fallback draft creates 3 VAT textures"), CreatedTextureCount, 3);
+					TestNotNull(TEXT("Fallback draft creates VAT MaterialInstance"), CreatedMI);
+					if (TestNotNull(TEXT("CreatedVAT is valid"), CreatedVAT))
+					{
+						TestEqual(TEXT("CreatedVAT mode is Bone"), CreatedVAT->Mode, EAnimToTextureMode::Bone);
+						TestNotNull(TEXT("CreatedVAT BonePositionTexture wired"), CreatedVAT->BonePositionTexture.Get());
+						TestNotNull(TEXT("CreatedVAT BoneRotationTexture wired"), CreatedVAT->BoneRotationTexture.Get());
+						TestNotNull(TEXT("CreatedVAT BoneWeightTexture wired"), CreatedVAT->BoneWeightTexture.Get());
+						TestEqual(TEXT("CreatedVAT wires TargetMaterialInstances"), CreatedVAT->TargetMaterialInstances.Num(), 1);
+						if (CreatedVAT->TargetMaterialInstances.Num() == 1)
+						{
+							TestEqual(TEXT("CreatedVAT TargetMaterialInstances[0] matches MI"),
+								CreatedVAT->TargetMaterialInstances[0].Get(), CreatedMI);
+						}
+					}
 				}
 				else
 				{

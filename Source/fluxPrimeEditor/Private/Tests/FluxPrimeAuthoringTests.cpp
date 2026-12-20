@@ -1,10 +1,16 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Authoring/FluxPrimeAuthoringService.h"
+#include "Engine/Texture2D.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
+#include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/ScopeExit.h"
 #include "ObjectTools.h"
+#include "Settings/FluxPrimeEditorSettings.h"
 #include "Editor.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
@@ -54,11 +60,17 @@ bool FFluxPrimeDraftCreateTest::RunTest(const FString& Parameters)
 		Request.bCreateVAT = bVAT;
 		const auto Result = FFluxPrimeAuthoringService::CreateDraft(Request);
 		TestTrue(TEXT("Draft created"), Result.bSucceeded);
-		TestEqual(TEXT("Only requested assets created"), Result.CreatedAssets.Num(), bVAT ? 3 : 2);
+		TestEqual(TEXT("Only requested assets created"), Result.CreatedAssets.Num(), bVAT ? 7 : 2);
 		UFluxPrimeBaseEntityConfiguration* Identity = nullptr;
+		UFluxPrimeAnimationData* VAT = nullptr;
+		UMaterialInstanceConstant* MI = nullptr;
+		TArray<UTexture2D*> Textures;
 		for (UObject* Asset : Result.CreatedAssets)
 		{
 			if (auto* Candidate = Cast<UFluxPrimeBaseEntityConfiguration>(Asset)) Identity = Candidate;
+			else if (auto* CandidateVAT = Cast<UFluxPrimeAnimationData>(Asset)) VAT = CandidateVAT;
+			else if (auto* CandidateMI = Cast<UMaterialInstanceConstant>(Asset)) MI = CandidateMI;
+			else if (auto* CandidateTex = Cast<UTexture2D>(Asset)) Textures.Add(CandidateTex);
 		}
 		if (TestNotNull(TEXT("Identity created"), Identity))
 		{
@@ -71,6 +83,34 @@ bool FFluxPrimeDraftCreateTest::RunTest(const FString& Parameters)
 			});
 			TestEqual(TEXT("VAT choice respected"), AnimRef && AnimRef->Asset.IsValid(), bVAT);
 			TestTrue(TEXT("Identity package dirty"), Identity->GetOutermost()->IsDirty());
+
+			if (bVAT && TestNotNull(TEXT("VAT DataAsset created"), VAT) && TestNotNull(TEXT("VAT MI created"), MI))
+			{
+				TestEqual(TEXT("Three placeholder VAT textures created"), Textures.Num(), 3);
+				TestEqual(TEXT("VAT DataAsset lives in PackagePath"),
+					VAT->GetOutermost()->GetName(), Request.PackagePath / (TEXT("DA_") + Request.Name + TEXT("_VAT")));
+				TestEqual(TEXT("VAT MI lives in PackagePath/VAT"),
+					MI->GetOutermost()->GetName(), (Request.PackagePath / TEXT("VAT")) / (TEXT("MI_") + Request.Name + TEXT("_VAT")));
+				TestEqual(TEXT("VAT mode defaults to Bone"), VAT->Mode, EAnimToTextureMode::Bone);
+				TestNotNull(TEXT("BonePositionTexture wired"), VAT->BonePositionTexture.Get());
+				TestNotNull(TEXT("BoneRotationTexture wired"), VAT->BoneRotationTexture.Get());
+				TestNotNull(TEXT("BoneWeightTexture wired"), VAT->BoneWeightTexture.Get());
+				TestEqual(TEXT("BonePositionTexture path in VAT subfolder"),
+					VAT->BonePositionTexture.ToSoftObjectPath().GetLongPackageName(),
+					(Request.PackagePath / TEXT("VAT")) / (TEXT("TX_") + Request.Name + TEXT("_BonePosition")));
+				TestEqual(TEXT("BoneRotationTexture path in VAT subfolder"),
+					VAT->BoneRotationTexture.ToSoftObjectPath().GetLongPackageName(),
+					(Request.PackagePath / TEXT("VAT")) / (TEXT("TX_") + Request.Name + TEXT("_BoneRotation")));
+				TestEqual(TEXT("BoneWeightTexture path in VAT subfolder"),
+					VAT->BoneWeightTexture.ToSoftObjectPath().GetLongPackageName(),
+					(Request.PackagePath / TEXT("VAT")) / (TEXT("TX_") + Request.Name + TEXT("_BoneWeight")));
+				TestEqual(TEXT("One TargetMaterialInstance wired"), VAT->TargetMaterialInstances.Num(), 1);
+				if (VAT->TargetMaterialInstances.Num() == 1)
+				{
+					TestEqual(TEXT("TargetMaterialInstances[0] points to MI"), VAT->TargetMaterialInstances[0].Get(), MI);
+				}
+			}
+
 			const auto Collision = FFluxPrimeAuthoringService::CreateDraft(Request);
 			TestFalse(TEXT("Collision rejected"), Collision.bSucceeded);
 			TestTrue(TEXT("Collision creates nothing"), Collision.CreatedAssets.IsEmpty());
@@ -192,26 +232,36 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeDraftPartialCollisionTest,
 bool FFluxPrimeDraftPartialCollisionTest::RunTest(const FString& Parameters)
 {
 	const FString Folder = TEXT("/Game/FluxPrimeAutomation");
-	const FString Name = TEXT("Rollback_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
-	const FString VATPackageName = FPaths::Combine(Folder, TEXT("DA_") + Name + TEXT("_VAT"));
+	const TArray<FString> RelativeCollisionPaths = {
+		TEXT("DA_%s_VAT"),
+		TEXT("VAT/TX_%s_BoneWeight"),
+		TEXT("VAT/MI_%s_VAT")
+	};
 
-	// Occupy only the VAT destination so State and Identity stay free.
-	UPackage* Occupied = NewObject<UPackage>(nullptr, *VATPackageName, RF_Transient);
-	UFluxPrimeAnimationData* Placeholder = NewObject<UFluxPrimeAnimationData>(Occupied);
+	for (const FString& Pattern : RelativeCollisionPaths)
+	{
+		const FString Name = TEXT("Rollback_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		const FString OccupiedPackageName = FPaths::Combine(Folder, Pattern.Replace(TEXT("%s"), *Name));
 
-	FFluxPrimeDraftRequest Request;
-	Request.PackagePath = Folder;
-	Request.Name = Name;
-	Request.bCreateVAT = true;
-	const auto Result = FFluxPrimeAuthoringService::CreateDraft(Request);
-	TestFalse(TEXT("One occupied destination rejects the whole draft"), Result.bSucceeded);
-	TestTrue(TEXT("No State or Identity is left behind"), Result.CreatedAssets.IsEmpty());
-	TestTrue(TEXT("Cleanup reports no leftover paths"), Result.RemainingPaths.IsEmpty());
-	TestFalse(TEXT("The free State destination stays unused"),
-		FPackageName::DoesPackageExist(FPaths::Combine(Folder, TEXT("DA_") + Name + TEXT("_State"))));
-	TestTrue(TEXT("The occupied asset stays valid"), IsValid(Placeholder));
+		UPackage* Occupied = NewObject<UPackage>(nullptr, *OccupiedPackageName, RF_Transient);
+		UFluxPrimeAnimationData* Placeholder = NewObject<UFluxPrimeAnimationData>(Occupied);
 
-	Occupied->MarkAsGarbage();
+		FFluxPrimeDraftRequest Request;
+		Request.PackagePath = Folder;
+		Request.Name = Name;
+		Request.bCreateVAT = true;
+		const auto Result = FFluxPrimeAuthoringService::CreateDraft(Request);
+		TestFalse(*FString::Printf(TEXT("Occupied destination (%s) rejects the whole draft"), *OccupiedPackageName), Result.bSucceeded);
+		TestTrue(TEXT("No partial assets are left behind"), Result.CreatedAssets.IsEmpty());
+		TestTrue(TEXT("Cleanup reports no leftover paths"), Result.RemainingPaths.IsEmpty());
+		TestFalse(TEXT("The free State destination stays unused"),
+			FPackageName::DoesPackageExist(FPaths::Combine(Folder, TEXT("DA_") + Name + TEXT("_State"))));
+		TestFalse(TEXT("The free Identity destination stays unused"),
+			FPackageName::DoesPackageExist(FPaths::Combine(Folder, TEXT("DA_") + Name + TEXT("_Identity"))));
+		TestTrue(TEXT("The occupied asset stays valid"), IsValid(Placeholder));
+
+		Occupied->MarkAsGarbage();
+	}
 	return true;
 }
 
@@ -266,18 +316,24 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 		Cleanup();
 		return true;
 	}
+	TestEqual(TEXT("All 7 draft + VAT bundle assets created"), Result.CreatedAssets.Num(), 7);
 
 	UFluxPrimeBaseEntityConfiguration* Identity = nullptr;
 	UFluxPrimeStateConfiguration* State = nullptr;
 	UFluxPrimeAnimationData* VAT = nullptr;
+	UMaterialInstanceConstant* MI = nullptr;
+	TArray<UTexture2D*> Textures;
 	for (UObject* Asset : Result.CreatedAssets)
 	{
 		if (!Identity) Identity = Cast<UFluxPrimeBaseEntityConfiguration>(Asset);
 		if (!State) State = Cast<UFluxPrimeStateConfiguration>(Asset);
 		if (!VAT) VAT = Cast<UFluxPrimeAnimationData>(Asset);
+		if (!MI) MI = Cast<UMaterialInstanceConstant>(Asset);
+		if (auto* Tex = Cast<UTexture2D>(Asset)) Textures.Add(Tex);
 	}
 	if (!TestNotNull(TEXT("Identity exists"), Identity) || !TestNotNull(TEXT("State exists"), State) ||
-		!TestNotNull(TEXT("VAT exists"), VAT))
+		!TestNotNull(TEXT("VAT exists"), VAT) || !TestNotNull(TEXT("MI exists"), MI) ||
+		!TestEqual(TEXT("3 textures exist"), Textures.Num(), 3))
 	{
 		Cleanup();
 		return true;
@@ -288,28 +344,42 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 		UPackage* Package = Asset->GetOutermost();
 		const FString Filename = FPackageName::LongPackageNameToFilename(
 			Package->GetName(), FPackageName::GetAssetPackageExtension());
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
 		FSavePackageArgs Args;
 		Args.TopLevelFlags = RF_Public | RF_Standalone;
 		Args.SaveFlags = SAVE_NoError;
 		return UPackage::SavePackage(Package, Asset, *Filename, Args);
 	};
-	const bool bSaved = SaveAsset(State) && SaveAsset(VAT) && SaveAsset(Identity);
-	TestTrue(TEXT("Draft assets save to disk"), bSaved);
+	bool bSaved = true;
+	for (UObject* Asset : Result.CreatedAssets)
+	{
+		bSaved = SaveAsset(Asset) && bSaved;
+	}
+	TestTrue(TEXT("All 7 draft + VAT assets save to disk"), bSaved);
 
 	const FString IdentityPath = Identity->GetPathName();
+	const FString VATPath = VAT->GetPathName();
 	const UClass* ExpectedIdentityClass = Identity->GetClass();
 	const FString StatePackageName = State->GetOutermost()->GetName();
 	const FString VATPackageName = VAT->GetOutermost()->GetName();
+	const FString MIPackageName = MI->GetOutermost()->GetName();
+	const FString BonePosPackageName = VAT->BonePositionTexture.ToSoftObjectPath().GetLongPackageName();
+	const FString BoneRotPackageName = VAT->BoneRotationTexture.ToSoftObjectPath().GetLongPackageName();
+	const FString BoneWeightPackageName = VAT->BoneWeightTexture.ToSoftObjectPath().GetLongPackageName();
 	// Dirty the live object so a reload must overwrite it with the saved value.
 	Identity->Size = 12345;
 
-	Packages.Add(Identity->GetOutermost());
-	Packages.Add(State->GetOutermost());
-	Packages.Add(VAT->GetOutermost());
-	for (UPackage* Package : Packages) PackageNames.Add(Package->GetName());
+	for (UObject* Asset : Result.CreatedAssets)
+	{
+		UPackage* Package = Asset->GetOutermost();
+		Packages.AddUnique(Package);
+		PackageNames.AddUnique(Package->GetName());
+	}
 	Identity = nullptr;
 	State = nullptr;
 	VAT = nullptr;
+	MI = nullptr;
+	Textures.Reset();
 
 	FText ReloadError;
 	const bool bReloaded = UPackageTools::ReloadPackages(Packages, ReloadError,
@@ -345,9 +415,199 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 					Reloaded->StateIdentity->GetOutermost()->GetName(), StatePackageName);
 			}
 		}
+
+		UFluxPrimeAnimationData* ReloadedVAT = FindObject<UFluxPrimeAnimationData>(nullptr, *VATPath);
+		if (TestNotNull(TEXT("VAT DataAsset comes back after reload"), ReloadedVAT))
+		{
+			TestEqual(TEXT("BonePositionTexture link survives reload"),
+				ReloadedVAT->BonePositionTexture.ToSoftObjectPath().GetLongPackageName(), BonePosPackageName);
+			TestNotNull(TEXT("BonePositionTexture loads after reload"), ReloadedVAT->BonePositionTexture.LoadSynchronous());
+			TestEqual(TEXT("BoneRotationTexture link survives reload"),
+				ReloadedVAT->BoneRotationTexture.ToSoftObjectPath().GetLongPackageName(), BoneRotPackageName);
+			TestNotNull(TEXT("BoneRotationTexture loads after reload"), ReloadedVAT->BoneRotationTexture.LoadSynchronous());
+			TestEqual(TEXT("BoneWeightTexture link survives reload"),
+				ReloadedVAT->BoneWeightTexture.ToSoftObjectPath().GetLongPackageName(), BoneWeightPackageName);
+			TestNotNull(TEXT("BoneWeightTexture loads after reload"), ReloadedVAT->BoneWeightTexture.LoadSynchronous());
+			TestEqual(TEXT("TargetMaterialInstances count survives reload"), ReloadedVAT->TargetMaterialInstances.Num(), 1);
+			if (ReloadedVAT->TargetMaterialInstances.Num() == 1)
+			{
+				TestEqual(TEXT("TargetMaterialInstances[0] targets saved MI package"),
+					ReloadedVAT->TargetMaterialInstances[0].ToSoftObjectPath().GetLongPackageName(), MIPackageName);
+				TestNotNull(TEXT("TargetMaterialInstances[0] loads after reload"),
+					ReloadedVAT->TargetMaterialInstances[0].LoadSynchronous());
+			}
+		}
 	}
 
 	Cleanup();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCreateVATBundleTest,
+	"FluxPrime.Editor.Authoring.CreateVATBundle",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FFluxPrimeCreateVATBundleTest::RunTest(const FString& Parameters)
+{
+	UFluxPrimeEditorSettings* Settings = GetMutableDefault<UFluxPrimeEditorSettings>();
+	if (!TestNotNull(TEXT("Editor settings CDO is available"), Settings))
+	{
+		return false;
+	}
+	const TSoftObjectPtr<UMaterialInterface> SavedDefaultBase = Settings->DefaultVATBaseMaterial;
+	ON_SCOPE_EXIT
+	{
+		Settings->DefaultVATBaseMaterial = SavedDefaultBase;
+	};
+
+	const FSoftObjectPath EngineBaseMaterialPath(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	UMaterialInterface* EngineBaseMaterial = Cast<UMaterialInterface>(EngineBaseMaterialPath.TryLoad());
+	TestNotNull(TEXT("Engine BasicShapeMaterial loads for explicit override test"), EngineBaseMaterial);
+
+	// 1. Subfolder mode with explicit valid BaseMaterialOverride
+	{
+		FFluxPrimeVATBundleRequest Request;
+		Request.PackagePath = TEXT("/Game/FluxPrimeAutomation");
+		Request.Name = TEXT("VATSub_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		Request.bUseVATSubfolder = true;
+		Request.BaseMaterialOverride = EngineBaseMaterial;
+
+		const FFluxPrimeAuthoringResult Result = FFluxPrimeAuthoringService::CreateVATBundle(Request);
+		ON_SCOPE_EXIT
+		{
+			if (!Result.CreatedAssets.IsEmpty())
+			{
+				ObjectTools::DeleteObjectsUnchecked(Result.CreatedAssets);
+			}
+		};
+
+		TestTrue(*FString::Printf(TEXT("Subfolder VAT bundle succeeds (%s)"), *Result.Error), Result.bSucceeded);
+		TestTrue(TEXT("No warnings with valid explicit override"), Result.Warnings.IsEmpty());
+		TestEqual(TEXT("Exactly 5 assets created"), Result.CreatedAssets.Num(), 5);
+
+		UFluxPrimeAnimationData* VAT = nullptr;
+		UMaterialInstanceConstant* MI = nullptr;
+		TArray<UTexture2D*> Textures;
+		for (UObject* Asset : Result.CreatedAssets)
+		{
+			if (auto* CandidateVAT = Cast<UFluxPrimeAnimationData>(Asset)) VAT = CandidateVAT;
+			else if (auto* CandidateMI = Cast<UMaterialInstanceConstant>(Asset)) MI = CandidateMI;
+			else if (auto* CandidateTex = Cast<UTexture2D>(Asset)) Textures.Add(CandidateTex);
+		}
+
+		TestEqual(TEXT("3 textures created"), Textures.Num(), 3);
+		for (UTexture2D* Tex : Textures)
+		{
+			TestEqual(TEXT("Placeholder format is TSF_RGBA16F"), Tex->Source.GetFormat(), ETextureSourceFormat::TSF_RGBA16F);
+			TestEqual(TEXT("Placeholder width is 1"), Tex->Source.GetSizeX(), static_cast<int64>(1));
+			TestEqual(TEXT("Placeholder height is 1"), Tex->Source.GetSizeY(), static_cast<int64>(1));
+			TestFalse(TEXT("Placeholder SRGB is false"), Tex->SRGB);
+			TestEqual(TEXT("Placeholder has no mipmaps"), Tex->MipGenSettings.GetValue(), TMGS_NoMipmaps);
+			TestEqual(TEXT("Placeholder uses nearest filter"), Tex->Filter.GetValue(), TF_Nearest);
+			TestEqual(TEXT("Placeholder uses TC_HDR compression"), Tex->CompressionSettings.GetValue(), TC_HDR);
+			TestTrue(TEXT("Texture lives in VAT subfolder"),
+				Tex->GetOutermost()->GetName().StartsWith(Request.PackagePath / TEXT("VAT") + TEXT("/")));
+		}
+
+		if (TestNotNull(TEXT("MI created"), MI))
+		{
+			TestEqual(TEXT("MI parent matches BaseMaterialOverride"), MI->Parent.Get(), EngineBaseMaterial);
+			TestEqual(TEXT("MI lives in VAT subfolder"),
+				MI->GetOutermost()->GetName(), (Request.PackagePath / TEXT("VAT")) / (TEXT("MI_") + Request.Name + TEXT("_VAT")));
+		}
+
+		if (TestNotNull(TEXT("VAT DataAsset created"), VAT))
+		{
+			TestEqual(TEXT("VAT DataAsset lives in PackagePath"),
+				VAT->GetOutermost()->GetName(), Request.PackagePath / (TEXT("DA_") + Request.Name + TEXT("_VAT")));
+			TestEqual(TEXT("VAT Mode is Bone"), VAT->Mode, EAnimToTextureMode::Bone);
+			TestNotNull(TEXT("BonePositionTexture wired"), VAT->BonePositionTexture.Get());
+			TestNotNull(TEXT("BoneRotationTexture wired"), VAT->BoneRotationTexture.Get());
+			TestNotNull(TEXT("BoneWeightTexture wired"), VAT->BoneWeightTexture.Get());
+			TestEqual(TEXT("TargetMaterialInstances wired"), VAT->TargetMaterialInstances.Num(), 1);
+			if (VAT->TargetMaterialInstances.Num() == 1)
+			{
+				TestEqual(TEXT("TargetMaterialInstances[0] is MI"), VAT->TargetMaterialInstances[0].Get(), MI);
+			}
+		}
+	}
+
+	// 2. Flat mode (bUseVATSubfolder = false)
+	{
+		FFluxPrimeVATBundleRequest Request;
+		Request.PackagePath = TEXT("/Game/FluxPrimeAutomation");
+		Request.Name = TEXT("VATFlat_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		Request.bUseVATSubfolder = false;
+		Request.BaseMaterialOverride = EngineBaseMaterial;
+
+		const FFluxPrimeAuthoringResult Result = FFluxPrimeAuthoringService::CreateVATBundle(Request);
+		ON_SCOPE_EXIT
+		{
+			if (!Result.CreatedAssets.IsEmpty())
+			{
+				ObjectTools::DeleteObjectsUnchecked(Result.CreatedAssets);
+			}
+		};
+
+		TestTrue(*FString::Printf(TEXT("Flat VAT bundle succeeds (%s)"), *Result.Error), Result.bSucceeded);
+		TestEqual(TEXT("Exactly 5 assets created in flat mode"), Result.CreatedAssets.Num(), 5);
+		for (UObject* Asset : Result.CreatedAssets)
+		{
+			const FString PackageFolder = FPackageName::GetLongPackagePath(Asset->GetOutermost()->GetName());
+			TestEqual(TEXT("Flat mode places all assets directly in PackagePath"), PackageFolder, Request.PackagePath);
+		}
+	}
+
+	// 3. Missing DefaultVATBaseMaterial gracefully creates unparented MI + warning
+	{
+		Settings->DefaultVATBaseMaterial = TSoftObjectPtr<UMaterialInterface>(
+			FSoftObjectPath(TEXT("/Game/FluxPrimeAutomation/DoesNotExist/M_MissingBase.M_MissingBase")));
+
+		FFluxPrimeVATBundleRequest Request;
+		Request.PackagePath = TEXT("/Game/FluxPrimeAutomation");
+		Request.Name = TEXT("VATWarn_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		Request.bUseVATSubfolder = true;
+
+		const FFluxPrimeAuthoringResult Result = FFluxPrimeAuthoringService::CreateVATBundle(Request);
+		ON_SCOPE_EXIT
+		{
+			if (!Result.CreatedAssets.IsEmpty())
+			{
+				ObjectTools::DeleteObjectsUnchecked(Result.CreatedAssets);
+			}
+		};
+
+		TestTrue(*FString::Printf(TEXT("Missing default base degrades gracefully (%s)"), *Result.Error), Result.bSucceeded);
+		TestEqual(TEXT("5 assets created despite missing default base"), Result.CreatedAssets.Num(), 5);
+		TestFalse(TEXT("Warning emitted when default base is missing"), Result.Warnings.IsEmpty());
+
+		UMaterialInstanceConstant* MI = nullptr;
+		for (UObject* Asset : Result.CreatedAssets)
+		{
+			if (auto* CandidateMI = Cast<UMaterialInstanceConstant>(Asset)) MI = CandidateMI;
+		}
+		if (TestNotNull(TEXT("Unparented MI created"), MI))
+		{
+			TestNull(TEXT("MI Parent is null when default base is missing"), MI->Parent.Get());
+		}
+	}
+
+	// 4. Unloadable explicit BaseMaterialOverride fails cleanly with zero assets created
+	{
+		FFluxPrimeVATBundleRequest Request;
+		Request.PackagePath = TEXT("/Game/FluxPrimeAutomation");
+		Request.Name = TEXT("VATFail_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		Request.bUseVATSubfolder = true;
+		Request.BaseMaterialOverride = TSoftObjectPtr<UMaterialInterface>(
+			FSoftObjectPath(TEXT("/Game/FluxPrimeAutomation/DoesNotExist/M_MissingOverride.M_MissingOverride")));
+
+		const FFluxPrimeAuthoringResult Result = FFluxPrimeAuthoringService::CreateVATBundle(Request);
+		TestFalse(TEXT("Unloadable explicit override fails"), Result.bSucceeded);
+		TestFalse(TEXT("Error explains missing override"), Result.Error.IsEmpty());
+		TestTrue(TEXT("No assets created on override failure"), Result.CreatedAssets.IsEmpty());
+		TestFalse(TEXT("No DA_*_VAT package exists"),
+			FPackageName::DoesPackageExist(Request.PackagePath / (TEXT("DA_") + Request.Name + TEXT("_VAT"))));
+	}
+
 	return true;
 }
 #endif
