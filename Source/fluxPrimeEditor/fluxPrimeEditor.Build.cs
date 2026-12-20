@@ -39,6 +39,7 @@ public class fluxPrimeEditor : ModuleRules
 				"AnimToTextureEditor",
 				"MeshDescription",
 				"StaticMeshDescription",
+				"MeshUtilities",
 				"MeshUtilitiesCommon",
 				"MeshReductionInterface",
 			}

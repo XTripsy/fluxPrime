@@ -5,7 +5,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AnimToTextureDataAsset.h"
+#include "Authoring/FluxPrimeAuthoringService.h"
 #include "Authoring/FluxPrimeVATLODService.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
@@ -14,7 +16,10 @@
 #include "MeshDescription.h"
 #include "Misc/Guid.h"
 #include "Misc/ScopeExit.h"
+#include "ObjectTools.h"
 #include "OverlappingCorners.h"
+#include "Rendering/SkeletalMeshLODModel.h"
+#include "Rendering/SkeletalMeshModel.h"
 #include "Settings/FluxPrimeEditorSettings.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
@@ -540,6 +545,210 @@ bool FFluxPrimeVATLODPopulateFromMeshTest::RunTest(const FString& Parameters)
 	{
 		const FFluxPrimeVATLODResult Result = FFluxPrimeVATLODService::ValidateForMultiLODBake(DataAsset, DefaultOptions);
 		TestTrue(TEXT("Single-LOD mesh cleanly falls back to single-LOD validation"), Result.bUsedSingleLODFallback);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeVATLODProvisionAndMirrorValidationTest,
+	"FluxPrime.Editor.VATLOD.ProvisionAndMirrorValidation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeVATLODProvisionAndMirrorValidationTest::RunTest(const FString& Parameters)
+{
+	// 1. DefaultVATAlbedoParameterName defaults to "Texture"
+	const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>();
+	if (!TestNotNull(TEXT("Editor settings available"), Settings))
+	{
+		return false;
+	}
+	TestEqual(TEXT("DefaultVATAlbedoParameterName defaults to Texture"),
+		Settings->DefaultVATAlbedoParameterName, FName(TEXT("Texture")));
+
+	// 2. Shared ProvisionVATLODAssets creates VAT/LOD1..N/ assets (with _NoWPO on last LOD), wires StaticMesh slots, and is idempotent
+	UStaticMesh* EngineCube = Cast<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube")).TryLoad());
+	UMaterialInterface* EngineBase = Cast<UMaterialInterface>(
+		FSoftObjectPath(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")).TryLoad());
+	if (!TestNotNull(TEXT("Engine Cube loads"), EngineCube) || !TestNotNull(TEXT("Engine BasicShapeMaterial loads"), EngineBase))
+	{
+		return false;
+	}
+
+	const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString Folder = TEXT("/Game/FluxPrimeAutomation");
+	const FString EntityName = TEXT("Prov_") + Suffix;
+
+	FFluxPrimeVATBundleRequest BundleReq;
+	BundleReq.PackagePath = Folder;
+	BundleReq.Name = EntityName;
+	BundleReq.bUseVATSubfolder = true;
+	BundleReq.BaseMaterialOverride = EngineBase;
+	FFluxPrimeAuthoringResult BundleResult = FFluxPrimeAuthoringService::CreateVATBundle(BundleReq);
+	TArray<UObject*> AllCreated = BundleResult.CreatedAssets;
+
+	UPackage* TempMeshPkg = CreatePackage(*FString::Printf(TEXT("/Game/FluxPrimeAutomation/TempProvMesh_%s"), *Suffix));
+	TempMeshPkg->AddToRoot();
+	ON_SCOPE_EXIT
+	{
+		if (!AllCreated.IsEmpty())
+		{
+			ObjectTools::DeleteObjectsUnchecked(AllCreated);
+		}
+		if (TempMeshPkg)
+		{
+			TempMeshPkg->SetDirtyFlag(false);
+			TempMeshPkg->RemoveFromRoot();
+			TempMeshPkg->MarkAsGarbage();
+		}
+	};
+
+	if (!TestTrue(*FString::Printf(TEXT("Base VAT bundle created (%s)"), *BundleResult.Error), BundleResult.bSucceeded))
+	{
+		return false;
+	}
+
+	UFluxPrimeAnimationData* DataAsset = nullptr;
+	for (UObject* Obj : BundleResult.CreatedAssets)
+	{
+		if (auto* DA = Cast<UFluxPrimeAnimationData>(Obj))
+		{
+			DataAsset = DA;
+			break;
+		}
+	}
+	if (!TestNotNull(TEXT("Bundle DataAsset found"), DataAsset))
+	{
+		return false;
+	}
+
+	UStaticMesh* MultiMesh = DuplicateObject<UStaticMesh>(EngineCube, TempMeshPkg, TEXT("SM_Prov"));
+	MultiMesh->SetNumSourceModels(3);
+	DataAsset->StaticMesh = MultiMesh;
+	DataAsset->bLastLODDisableWPO = true;
+	DataAsset->StaticLODBaseMaterial = EngineBase;
+	DataAsset->LODSettings.SetNum(3);
+	DataAsset->LODSettings[0].PercentTriangles = 1.0f;
+	DataAsset->LODSettings[0].ScreenSize = 1.0f;
+	DataAsset->LODSettings[1].PercentTriangles = 0.5f;
+	DataAsset->LODSettings[1].ScreenSize = 0.5f;
+	DataAsset->LODSettings[2].PercentTriangles = 0.25f;
+	DataAsset->LODSettings[2].ScreenSize = 0.1f;
+
+	// Put a GlobalParameter vector override on LOD 0 MI so we can verify propagation to newly created LOD1 & LOD2_NoWPO MIs
+	UMaterialInstanceConstant* LOD0MI = DataAsset->TargetMaterialInstances[0].LoadSynchronous();
+	TArray<FMaterialParameterInfo> VecInfos;
+	TArray<FGuid> VecGuids;
+	EngineBase->GetAllVectorParameterInfo(VecInfos, VecGuids);
+	const FMaterialParameterInfo* GlobalVec = VecInfos.FindByPredicate([](const FMaterialParameterInfo& Info)
+	{
+		return Info.Association == EMaterialParameterAssociation::GlobalParameter;
+	});
+	const FLinearColor SeedColor(0.2f, 0.4f, 0.8f, 1.0f);
+	if (LOD0MI && GlobalVec)
+	{
+		LOD0MI->SetVectorParameterValueEditorOnly(*GlobalVec, SeedColor);
+	}
+
+	FFluxPrimeVATLODProvisionRequest ProvReq;
+	ProvReq.DataAsset = DataAsset;
+	ProvReq.StaticMesh = MultiMesh;
+	ProvReq.bBindStaticMeshSlots = true;
+
+	const int32 CreatedBefore = AllCreated.Num();
+	const FFluxPrimeVATLODProvisionResult ProvRes1 = FFluxPrimeVATLODService::ProvisionVATLODAssets(ProvReq, AllCreated);
+	TestTrue(*FString::Printf(TEXT("ProvisionVATLODAssets succeeded (%s)"), *ProvRes1.Error), ProvRes1.bSucceeded);
+	// LOD1 creates TX + MI (2); LOD2_NoWPO creates MI only (1) => +3 newly created assets
+	TestEqual(TEXT("Provision created exactly 3 new assets (LOD1 TX+MI, LOD2 NoWPO MI)"), AllCreated.Num() - CreatedBefore, 3);
+	TestEqual(TEXT("3 resolved MIs"), ProvRes1.ResolvedMaterialInstances.Num(), 3);
+	TestNotNull(TEXT("LOD1 BoneWeight wired"), DataAsset->LODSettings[1].BoneWeightTexture.LoadSynchronous());
+	TestTrue(TEXT("LOD2 NoWPO BoneWeight left unset"), DataAsset->LODSettings[2].BoneWeightTexture.IsNull());
+
+	if (UMaterialInstanceConstant* LOD2MI = DataAsset->LODSettings[2].MaterialInstance.LoadSynchronous())
+	{
+		TestTrue(TEXT("LOD2 MI ends with _LOD2_NoWPO"), LOD2MI->GetName().EndsWith(TEXT("_LOD2_NoWPO")));
+		if (GlobalVec)
+		{
+			FLinearColor CopiedColor = FLinearColor::Black;
+			TestTrue(TEXT("LOD2 NoWPO MI inherited global color override on first creation"),
+				LOD2MI->GetVectorParameterValue(FHashedMaterialParameterInfo(*GlobalVec), CopiedColor, /*bOveriddenOnly=*/true));
+			TestTrue(TEXT("LOD2 NoWPO MI color matches seed"), CopiedColor.Equals(SeedColor, KINDA_SMALL_NUMBER));
+
+			// Mutate LOD2 MI before second provisioning pass to prove idempotency preserves existing overrides
+			const FLinearColor CustomLOD2Color(0.9f, 0.1f, 0.1f, 1.0f);
+			LOD2MI->SetVectorParameterValueEditorOnly(*GlobalVec, CustomLOD2Color);
+
+			const int32 CreatedBeforeSecond = AllCreated.Num();
+			const FFluxPrimeVATLODProvisionResult ProvRes2 = FFluxPrimeVATLODService::ProvisionVATLODAssets(ProvReq, AllCreated);
+			TestTrue(TEXT("Idempotent second ProvisionVATLODAssets succeeded"), ProvRes2.bSucceeded);
+			TestEqual(TEXT("Second pass created 0 duplicate assets"), AllCreated.Num(), CreatedBeforeSecond);
+
+			FLinearColor PreservedColor = FLinearColor::Black;
+			LOD2MI->GetVectorParameterValue(FHashedMaterialParameterInfo(*GlobalVec), PreservedColor, /*bOveriddenOnly=*/true);
+			TestTrue(TEXT("Second pass preserved custom LOD2 override"), PreservedColor.Equals(CustomLOD2Color, KINDA_SMALL_NUMBER));
+		}
+	}
+
+	// Verify StaticMesh Material Slots & SectionInfoMap bound for all 3 LODs
+	TestEqual(TEXT("StaticMesh has 3 material slots"), MultiMesh->GetStaticMaterials().Num(), 3);
+	for (int32 LODIdx = 0; LODIdx < 3; ++LODIdx)
+	{
+		const FMeshSectionInfo Info = MultiMesh->GetSectionInfoMap().Get(LODIdx, 0);
+		TestEqual(*FString::Printf(TEXT("StaticMesh LOD %d section 0 bound to slot %d"), LODIdx, LODIdx),
+			Info.MaterialIndex, LODIdx);
+	}
+
+	// 3. ValidateSkeletalMeshForMirroring & ExtractSkeletalMeshLODScreenSizes (pure headless tests)
+	USkeletalMesh* SyntheticSkel = NewObject<USkeletalMesh>(TempMeshPkg, TEXT("SK_Synthetic"));
+	{
+		int32 Count = 0;
+		TArray<FString> Warns;
+		FString Err;
+		TestFalse(TEXT("Empty SkeletalMesh rejected"),
+			FFluxPrimeVATLODService::ValidateSkeletalMeshForMirroring(SyntheticSkel, MAX_STATIC_MESH_LODS, Count, Warns, Err));
+	}
+
+	// Add 3 LODInfos with duplicate/non-monotonic ScreenSizes and 1 section on LOD0, 2 sections on LOD1
+	FSkeletalMeshModel* ImportedModel = SyntheticSkel->GetImportedModel();
+	if (TestNotNull(TEXT("Synthetic SkeletalMesh ImportedModel available"), ImportedModel))
+	{
+		for (int32 i = 0; i < 3; ++i)
+		{
+			FSkeletalMeshLODInfo& LODInfo = SyntheticSkel->AddLODInfo();
+			LODInfo.ScreenSize = (i == 0) ? 1.0f : 0.4f; // Duplicate 0.4 on LOD1 & LOD2
+			FSkeletalMeshLODModel* LODModel = new FSkeletalMeshLODModel();
+			LODModel->Sections.AddDefaulted(1);
+			ImportedModel->LODModels.Add(LODModel);
+		}
+
+		// All 3 LODs have 1 section -> valid
+		{
+			int32 Count = 0;
+			TArray<FString> Warns;
+			FString Err;
+			TestTrue(*FString::Printf(TEXT("Single-section 3-LOD SkeletalMesh passes mirror validation (%s)"), *Err),
+				FFluxPrimeVATLODService::ValidateSkeletalMeshForMirroring(SyntheticSkel, MAX_STATIC_MESH_LODS, Count, Warns, Err));
+			TestEqual(TEXT("Mirrored LOD count is 3"), Count, 3);
+		}
+
+		// ExtractSkeletalMeshLODScreenSizes produces strictly decreasing values
+		TArray<float> ExtractedSizes;
+		TestTrue(TEXT("ExtractSkeletalMeshLODScreenSizes succeeds"),
+			FFluxPrimeVATLODService::ExtractSkeletalMeshLODScreenSizes(SyntheticSkel, 3, ExtractedSizes));
+		TestEqual(TEXT("Extracted 3 ScreenSizes"), ExtractedSizes.Num(), 3);
+		TestTrue(TEXT("LOD1 ScreenSize < LOD0"), ExtractedSizes[1] < ExtractedSizes[0] - 0.0001f);
+		TestTrue(TEXT("LOD2 ScreenSize < LOD1"), ExtractedSizes[2] < ExtractedSizes[1] - 0.0001f);
+
+		// Add a second section on LOD 1 -> MUST be rejected with "1 material per model"
+		ImportedModel->LODModels[1].Sections.AddDefaulted(1);
+		{
+			int32 Count = 0;
+			TArray<FString> Warns;
+			FString Err;
+			TestFalse(TEXT("Multi-section LOD 1 SkeletalMesh rejected before package creation"),
+				FFluxPrimeVATLODService::ValidateSkeletalMeshForMirroring(SyntheticSkel, MAX_STATIC_MESH_LODS, Count, Warns, Err));
+			TestTrue(TEXT("Error explains 1 material per model limit"),
+				Err.Contains(TEXT("1 material per model")));
+		}
 	}
 
 	return true;

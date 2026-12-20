@@ -3,12 +3,16 @@
 #include "Authoring/FluxPrimeVATLODService.h"
 
 #include "AnimToTextureDataAsset.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Authoring/FluxPrimeAuthoringService.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Editor.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "HAL/FileManager.h"
 #include "IMeshReductionInterfaces.h"
@@ -16,11 +20,14 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
+#include "MeshUtilities.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
 #include "OverlappingCorners.h"
+#include "Rendering/SkeletalMeshModel.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "Settings/FluxPrimeEditorSettings.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
@@ -445,6 +452,72 @@ namespace FluxPrimeVATLODPrivate
 		Destination->BoneMinBBox = Source->BoneMinBBox;
 		Destination->BoneSizeBBox = Source->BoneSizeBBox;
 		Destination->Animations = Source->Animations;
+	}
+
+	static FName ResolveDefaultAlbedoParameterName()
+	{
+		if (const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>())
+		{
+			if (!Settings->DefaultVATAlbedoParameterName.IsNone())
+			{
+				return Settings->DefaultVATAlbedoParameterName;
+			}
+		}
+		return FName(TEXT("Texture"));
+	}
+
+	static bool TryApplyGlobalTextureParameter(
+		UMaterialInstanceConstant* MI,
+		const FName ParameterName,
+		UTexture2D* Texture)
+	{
+		if (!MI || !Texture || ParameterName.IsNone() || !MI->Parent || !MI->GetBaseMaterial())
+		{
+			return false;
+		}
+
+		TArray<FMaterialParameterInfo> TextureInfos;
+		TArray<FGuid> TextureGuids;
+		MI->GetAllTextureParameterInfo(TextureInfos, TextureGuids);
+		const FMaterialParameterInfo* Match = TextureInfos.FindByPredicate([ParameterName](const FMaterialParameterInfo& Info)
+		{
+			return Info.Association == EMaterialParameterAssociation::GlobalParameter && Info.Name == ParameterName;
+		});
+		if (!Match)
+		{
+			return false;
+		}
+
+		MI->Modify();
+		MI->SetTextureParameterValueEditorOnly(*Match, Texture);
+		MI->PostEditChange();
+		MI->MarkPackageDirty();
+		return true;
+	}
+
+	static int32 GetSkeletalMeshLODSectionCount(const USkeletalMesh* SkeletalMesh, const int32 LODIndex)
+	{
+		if (!SkeletalMesh || LODIndex < 0)
+		{
+			return 0;
+		}
+
+		int32 SectionCount = 0;
+		if (const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel())
+		{
+			if (ImportedModel->LODModels.IsValidIndex(LODIndex))
+			{
+				SectionCount = FMath::Max(SectionCount, ImportedModel->LODModels[LODIndex].Sections.Num());
+			}
+		}
+		if (const FSkeletalMeshRenderData* RenderData = SkeletalMesh->GetResourceForRendering())
+		{
+			if (RenderData->LODRenderData.IsValidIndex(LODIndex))
+			{
+				SectionCount = FMath::Max(SectionCount, RenderData->LODRenderData[LODIndex].RenderSections.Num());
+			}
+		}
+		return SectionCount;
 	}
 }
 
@@ -1248,6 +1321,508 @@ int32 FFluxPrimeVATLODService::CopyGlobalMaterialParameters(
 	return CopiedCount;
 }
 
+FFluxPrimeVATLODProvisionResult FFluxPrimeVATLODService::ProvisionVATLODAssets(
+	const FFluxPrimeVATLODProvisionRequest& Request,
+	TArray<UObject*>& InOutCreatedAssets)
+{
+	FFluxPrimeVATLODProvisionResult Result;
+	UFluxPrimeAnimationData* DataAsset = Request.DataAsset;
+	if (!DataAsset)
+	{
+		Result.Error = TEXT("Animation DataAsset is null.");
+		return Result;
+	}
+
+	UTexture2D* LOD0WeightTex = FluxPrimeVATLODPrivate::TryLoadSoftAsset(DataAsset->BoneWeightTexture);
+	UMaterialInstanceConstant* LOD0MI = !DataAsset->TargetMaterialInstances.IsEmpty()
+		? FluxPrimeVATLODPrivate::TryLoadSoftAsset(DataAsset->TargetMaterialInstances[0])
+		: nullptr;
+	if (!LOD0WeightTex || !LOD0MI)
+	{
+		Result.Error = TEXT("DataAsset must have valid LOD 0 BoneWeightTexture and TargetMaterialInstances[0] before provisioning per-LOD VAT assets.");
+		return Result;
+	}
+
+	const int32 LODCount = FMath::Max(1, DataAsset->LODSettings.Num());
+	if (LODCount > MAX_STATIC_MESH_LODS)
+	{
+		Result.Error = FString::Printf(
+			TEXT("LODSettings has %d entries; StaticMesh supports at most %d LODs."),
+			LODCount,
+			MAX_STATIC_MESH_LODS);
+		return Result;
+	}
+
+	const bool bUseNonWPOLastLOD = DataAsset->bLastLODDisableWPO && LODCount >= 2;
+	UMaterialInterface* AnimatedLODParent = Request.AnimatedLODBaseMaterialOverride
+		? Request.AnimatedLODBaseMaterialOverride
+		: LOD0MI->Parent.Get();
+
+	FString StaticParentPath;
+	UMaterialInterface* StaticLODParent = Request.StaticLODBaseMaterialOverride
+		? Request.StaticLODBaseMaterialOverride
+		: (bUseNonWPOLastLOD ? FluxPrimeVATLODPrivate::ResolveStaticLODBaseMaterial(DataAsset, StaticParentPath) : nullptr);
+
+	if (bUseNonWPOLastLOD && !StaticLODParent)
+	{
+		if (StaticParentPath.IsEmpty())
+		{
+			Result.Error = TEXT("bLastLODDisableWPO is enabled, but neither StaticLODBaseMaterial on this DataAsset nor DefaultStaticLODBaseMaterial in Project Settings (Plugins -> FluxPrime Editor -> VAT) is assigned.");
+		}
+		else
+		{
+			Result.Error = FString::Printf(TEXT("StaticLODBaseMaterial '%s' could not be loaded."), *StaticParentPath);
+		}
+		return Result;
+	}
+
+	const FName AlbedoParamName = FluxPrimeVATLODPrivate::ResolveDefaultAlbedoParameterName();
+	if (Request.DefaultAlbedoTexture)
+	{
+		if (!FluxPrimeVATLODPrivate::TryApplyGlobalTextureParameter(LOD0MI, AlbedoParamName, Request.DefaultAlbedoTexture))
+		{
+			Result.Warnings.Add(FString::Printf(
+				TEXT("Could not apply DefaultAlbedoTexture '%s' to LOD 0 Material Instance '%s' (parameter '%s' not found as a GlobalParameter or MI is unparented)."),
+				*Request.DefaultAlbedoTexture->GetName(),
+				*LOD0MI->GetName(),
+				*AlbedoParamName.ToString()));
+		}
+	}
+
+	if (Request.StaticMesh && !LOD0MI->PreviewMesh.IsValid())
+	{
+		LOD0MI->Modify();
+		LOD0MI->PreviewMesh = Request.StaticMesh;
+		LOD0MI->MarkPackageDirty();
+	}
+
+	const FString BaseName = FluxPrimeVATLODPrivate::DeriveEntityBaseName(DataAsset);
+	const FString VATRootFolder = FluxPrimeVATLODPrivate::ResolveVATRootFolder(DataAsset);
+
+	Result.ResolvedWeightTextures.SetNumZeroed(LODCount);
+	Result.ResolvedMaterialInstances.SetNumZeroed(LODCount);
+	Result.SlotNames.SetNum(LODCount);
+	Result.SlotMaterials.SetNumZeroed(LODCount);
+
+	// LOD 0 reuses DataAsset->BoneWeightTexture and TargetMaterialInstances[0] verbatim (backward compatible).
+	Result.ResolvedWeightTextures[0] = LOD0WeightTex;
+	Result.ResolvedMaterialInstances[0] = LOD0MI;
+	Result.SlotNames[0] = FName(TEXT("VAT_LOD0"));
+	Result.SlotMaterials[0] = LOD0MI;
+
+	DataAsset->Modify();
+	for (int32 LODIndex = 1; LODIndex < LODCount; ++LODIndex)
+	{
+		FFluxPrimeVATLODSettings& Entry = DataAsset->LODSettings[LODIndex];
+		const bool bIsNonWPO = bUseNonWPOLastLOD && (LODIndex == LODCount - 1);
+		const FString LODFolder = VATRootFolder / FString::Printf(TEXT("LOD%d"), LODIndex);
+
+		// BoneWeightTexture (skip for non-WPO final LOD)
+		if (!bIsNonWPO)
+		{
+			UTexture2D* WeightTex = FluxPrimeVATLODPrivate::TryLoadSoftAsset(Entry.BoneWeightTexture);
+			if (!WeightTex)
+			{
+				const FString TexName = FString::Printf(TEXT("TX_%s_BoneWeight_LOD%d"), *BaseName, LODIndex);
+				const FString TexPackage = LODFolder / TexName;
+				WeightTex = Cast<UTexture2D>(FluxPrimeVATLODPrivate::TryLoadExistingAssetAtPackage(TexPackage, TexName));
+				if (!WeightTex)
+				{
+					WeightTex = FFluxPrimeAuthoringService::CreatePlaceholderVATTexture(LODFolder, TexName, InOutCreatedAssets);
+				}
+			}
+
+			if (!WeightTex)
+			{
+				Result.Error = FString::Printf(TEXT("Failed to provision BoneWeight texture for LOD %d."), LODIndex);
+				return Result;
+			}
+
+			Entry.BoneWeightTexture = WeightTex;
+			Result.ResolvedWeightTextures[LODIndex] = WeightTex;
+		}
+		else
+		{
+			Entry.BoneWeightTexture.Reset();
+		}
+
+		// MaterialInstance
+		UMaterialInstanceConstant* LODMI = FluxPrimeVATLODPrivate::TryLoadSoftAsset(Entry.MaterialInstance);
+		bool bNewlyCreatedMI = false;
+		if (!LODMI)
+		{
+			const FString MIName = bIsNonWPO
+				? FString::Printf(TEXT("MI_%s_VAT_LOD%d_NoWPO"), *BaseName, LODIndex)
+				: FString::Printf(TEXT("MI_%s_VAT_LOD%d"), *BaseName, LODIndex);
+			const FString MIPackage = LODFolder / MIName;
+			LODMI = Cast<UMaterialInstanceConstant>(FluxPrimeVATLODPrivate::TryLoadExistingAssetAtPackage(MIPackage, MIName));
+			if (!LODMI)
+			{
+				UMaterialInterface* ParentMat = bIsNonWPO ? StaticLODParent : AnimatedLODParent;
+				LODMI = FFluxPrimeAuthoringService::CreateVATMaterialInstance(LODFolder, MIName, ParentMat, InOutCreatedAssets);
+				bNewlyCreatedMI = (LODMI != nullptr);
+			}
+		}
+
+		if (!LODMI)
+		{
+			Result.Error = FString::Printf(TEXT("Failed to provision Material Instance for LOD %d."), LODIndex);
+			return Result;
+		}
+
+		if (bNewlyCreatedMI)
+		{
+			// Auto-copy matching non-VAT global parameters (e.g. albedo atlas) from LOD 0 MI on first creation only.
+			CopyGlobalMaterialParameters(LOD0MI, LODMI);
+			// If LOD 0 MI was unparented or lacked the albedo param while the derived MI exposes it, apply directly.
+			if (Request.DefaultAlbedoTexture)
+			{
+				UTexture* ExistingOverride = nullptr;
+				const FHashedMaterialParameterInfo AlbedoInfo(
+					AlbedoParamName, EMaterialParameterAssociation::GlobalParameter, INDEX_NONE);
+				if (!LODMI->GetTextureParameterValue(AlbedoInfo, ExistingOverride, /*bOveriddenOnly=*/true))
+				{
+					FluxPrimeVATLODPrivate::TryApplyGlobalTextureParameter(LODMI, AlbedoParamName, Request.DefaultAlbedoTexture);
+				}
+			}
+			if (Request.StaticMesh)
+			{
+				LODMI->PreviewMesh = Request.StaticMesh;
+			}
+			LODMI->MarkPackageDirty();
+		}
+
+		Entry.MaterialInstance = LODMI;
+		Result.ResolvedMaterialInstances[LODIndex] = LODMI;
+		Result.SlotNames[LODIndex] = bIsNonWPO
+			? FName(*FString::Printf(TEXT("VAT_LOD%d_NoWPO"), LODIndex))
+			: FName(*FString::Printf(TEXT("VAT_LOD%d"), LODIndex));
+		Result.SlotMaterials[LODIndex] = LODMI;
+	}
+
+	if (Request.bBindStaticMeshSlots && Request.StaticMesh)
+	{
+		FString SlotError;
+		Request.StaticMesh->Modify();
+		if (!EnsureStaticMeshMaterialSlotsAndBindSections(
+			Request.StaticMesh,
+			Result.SlotNames,
+			Result.SlotMaterials,
+			LODCount,
+			SlotError))
+		{
+			Result.Error = FString::Printf(TEXT("Failed to wire StaticMesh material slots: %s"), *SlotError);
+			return Result;
+		}
+		Request.StaticMesh->PostEditChange();
+		Request.StaticMesh->MarkPackageDirty();
+	}
+
+	DataAsset->MarkPackageDirty();
+	Result.bSucceeded = true;
+	return Result;
+}
+
+bool FFluxPrimeVATLODService::ValidateSkeletalMeshForMirroring(
+	const USkeletalMesh* SkeletalMesh,
+	const int32 MaxLODs,
+	int32& OutMirroredLODCount,
+	TArray<FString>& OutWarnings,
+	FString& OutError)
+{
+	OutMirroredLODCount = 0;
+	OutError.Reset();
+
+	if (!SkeletalMesh)
+	{
+		OutError = TEXT("SkeletalMesh is null.");
+		return false;
+	}
+
+	const int32 RawLODCount = SkeletalMesh->GetLODNum();
+	if (RawLODCount <= 0)
+	{
+		OutError = FString::Printf(TEXT("SkeletalMesh '%s' has no valid LODs."), *SkeletalMesh->GetName());
+		return false;
+	}
+
+	const int32 ClampedMax = FMath::Clamp(MaxLODs, 1, MAX_STATIC_MESH_LODS);
+	const int32 TargetLODCount = FMath::Clamp(RawLODCount, 1, ClampedMax);
+	if (RawLODCount > MAX_STATIC_MESH_LODS && MaxLODs >= MAX_STATIC_MESH_LODS)
+	{
+		OutWarnings.Add(FString::Printf(
+			TEXT("SkeletalMesh '%s' has %d LODs; clamping mirrored StaticMesh to MAX_STATIC_MESH_LODS (%d)."),
+			*SkeletalMesh->GetName(),
+			RawLODCount,
+			MAX_STATIC_MESH_LODS));
+	}
+
+	for (int32 LODIndex = 0; LODIndex < TargetLODCount; ++LODIndex)
+	{
+		const int32 SectionCount = FluxPrimeVATLODPrivate::GetSkeletalMeshLODSectionCount(SkeletalMesh, LODIndex);
+		if (SectionCount > 1)
+		{
+			OutError = FString::Printf(
+				TEXT("SkeletalMesh '%s' LOD %d has %d material sections. The current multi-LOD VAT automation version only supports 1 material per model."),
+				*SkeletalMesh->GetName(),
+				LODIndex,
+				SectionCount);
+			return false;
+		}
+	}
+
+	OutMirroredLODCount = TargetLODCount;
+	return true;
+}
+
+bool FFluxPrimeVATLODService::ExtractSkeletalMeshLODScreenSizes(
+	const USkeletalMesh* SkeletalMesh,
+	const int32 LODCount,
+	TArray<float>& OutScreenSizes)
+{
+	OutScreenSizes.Reset();
+	if (!SkeletalMesh || LODCount <= 0)
+	{
+		return false;
+	}
+
+	const int32 ClampedCount = FMath::Clamp(LODCount, 1, MAX_STATIC_MESH_LODS);
+	OutScreenSizes.Reserve(ClampedCount);
+	for (int32 LODIndex = 0; LODIndex < ClampedCount; ++LODIndex)
+	{
+		float ScreenSize = (LODIndex == 0) ? 1.0f : (1.0f / static_cast<float>(1 << FMath::Min(LODIndex, 10)));
+		if (const FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(LODIndex))
+		{
+			if (LODInfo->ScreenSize.Default > 0.0f)
+			{
+				ScreenSize = LODInfo->ScreenSize.Default;
+			}
+		}
+		OutScreenSizes.Add(ScreenSize);
+	}
+
+	FluxPrimeVATLODPrivate::SanitizeMonotonicScreenSizes(OutScreenSizes);
+	return true;
+}
+
+UStaticMesh* FFluxPrimeVATLODService::MirrorSkeletalMeshToStaticMesh(
+	USkeletalMesh* SkeletalMesh,
+	const FString& PackagePath,
+	const FString& MeshAssetName,
+	const bool bMirrorAllLODs,
+	const int32 UVChannel,
+	const bool bLastLODDisableWPO,
+	const bool bGenerateLOD0LightmapUVs,
+	const int32 LightmapUVIndex,
+	TArray<UObject*>& InOutCreatedAssets,
+	TArray<float>& OutScreenSizes,
+	TArray<FString>& OutWarnings,
+	FString& OutError)
+{
+	OutScreenSizes.Reset();
+	OutError.Reset();
+
+	const int32 RequestedMaxLODs = bMirrorAllLODs ? MAX_STATIC_MESH_LODS : 1;
+	int32 MirroredLODCount = 0;
+	if (!ValidateSkeletalMeshForMirroring(SkeletalMesh, RequestedMaxLODs, MirroredLODCount, OutWarnings, OutError))
+	{
+		return nullptr;
+	}
+
+	if (UVChannel < 0 || UVChannel > 3)
+	{
+		OutError = FString::Printf(TEXT("UVChannel (%d) must be in [0..3]."), UVChannel);
+		return nullptr;
+	}
+
+	const FString DestinationPackage = PackagePath / MeshAssetName;
+	if (!FFluxPrimeAuthoringService::ValidateDestinationPackages({ DestinationPackage }, OutError))
+	{
+		return nullptr;
+	}
+
+	if (!GEditor || GEditor->PlayWorld || !GEditor->GetEditorWorldContext().World())
+	{
+		OutError = TEXT("Mirroring a SkeletalMesh to a StaticMesh requires an active editor world outside PIE.");
+		return nullptr;
+	}
+
+	UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.ObjectFlags |= RF_Transient;
+	AActor* TempActor = EditorWorld->SpawnActor<AActor>(SpawnParams);
+	if (!TempActor)
+	{
+		OutError = TEXT("Failed to spawn temporary actor in the editor world for SkeletalMesh conversion.");
+		return nullptr;
+	}
+
+	UStaticMesh* TempMesh = nullptr;
+	ON_SCOPE_EXIT
+	{
+		if (TempMesh)
+		{
+			FAssetRegistryModule::AssetDeleted(TempMesh);
+			TempMesh->ClearFlags(RF_Public | RF_Standalone);
+			TempMesh->MarkAsGarbage();
+		}
+		if (IsValid(TempActor))
+		{
+			TempActor->Destroy();
+		}
+	};
+
+	USkeletalMeshComponent* MeshComponent = NewObject<USkeletalMeshComponent>(TempActor, NAME_None, RF_Transient);
+	MeshComponent->SetSkeletalMesh(SkeletalMesh);
+	MeshComponent->RegisterComponent();
+
+	TArray<UMeshComponent*> MeshComponents = { MeshComponent };
+	IMeshUtilities& MeshUtilities = FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities"));
+	TempMesh = MeshUtilities.ConvertMeshesToStaticMesh(
+		MeshComponents,
+		FTransform::Identity,
+		GetTransientPackage()->GetPathName());
+	if (!TempMesh || TempMesh->GetNumSourceModels() <= 0)
+	{
+		OutError = FString::Printf(
+			TEXT("Failed to convert SkeletalMesh '%s' via IMeshUtilities::ConvertMeshesToStaticMesh."),
+			*SkeletalMesh->GetName());
+		return nullptr;
+	}
+
+	const int32 TargetLODCount = FMath::Min(MirroredLODCount, TempMesh->GetNumSourceModels());
+	if (TargetLODCount < MirroredLODCount)
+	{
+		OutWarnings.Add(FString::Printf(
+			TEXT("SkeletalMesh '%s' reported %d LODs, but conversion produced %d LOD(s)."),
+			*SkeletalMesh->GetName(),
+			MirroredLODCount,
+			TargetLODCount));
+	}
+
+	// Extract, validate (NumSections <= 1), and compact every LOD MeshDescription BEFORE creating the destination package.
+	const bool bUseNonWPOLastLOD = bLastLODDisableWPO && TargetLODCount >= 2;
+	TArray<FMeshDescription> LODDescriptions;
+	LODDescriptions.SetNum(TargetLODCount);
+
+	for (int32 LODIndex = 0; LODIndex < TargetLODCount; ++LODIndex)
+	{
+		if (!TempMesh->IsMeshDescriptionValid(LODIndex) || !TempMesh->CloneMeshDescription(LODIndex, LODDescriptions[LODIndex]) ||
+			LODDescriptions[LODIndex].IsEmpty())
+		{
+			OutError = FString::Printf(
+				TEXT("Converted SkeletalMesh '%s' produced an invalid MeshDescription on LOD %d."),
+				*SkeletalMesh->GetName(),
+				LODIndex);
+			return nullptr;
+		}
+
+		const int32 NumPolygonGroups = LODDescriptions[LODIndex].PolygonGroups().Num();
+		if (NumPolygonGroups > 1)
+		{
+			OutError = FString::Printf(
+				TEXT("SkeletalMesh '%s' LOD %d converted with %d material sections. The current multi-LOD VAT automation version only supports 1 material per model."),
+				*SkeletalMesh->GetName(),
+				LODIndex,
+				NumPolygonGroups);
+			return nullptr;
+		}
+
+		if (LODDescriptions[LODIndex].NeedsCompact())
+		{
+			FElementIDRemappings Remappings;
+			LODDescriptions[LODIndex].Compact(Remappings);
+		}
+
+		const bool bIsNonWPO = bUseNonWPOLastLOD && (LODIndex == TargetLODCount - 1);
+		int32 RequiredUVChannels = bIsNonWPO ? 1 : (UVChannel + 1);
+		if (LODIndex == 0 && bGenerateLOD0LightmapUVs)
+		{
+			RequiredUVChannels = FMath::Max(RequiredUVChannels, LightmapUVIndex + 1);
+		}
+		RequiredUVChannels = FMath::Min<int32>(RequiredUVChannels, MAX_STATIC_TEXCOORDS);
+
+		FStaticMeshAttributes Attrs(LODDescriptions[LODIndex]);
+		TVertexInstanceAttributesRef<FVector2f> UVs = Attrs.GetVertexInstanceUVs();
+		if (UVs.IsValid() && UVs.GetNumChannels() < RequiredUVChannels)
+		{
+			UVs.SetNumChannels(RequiredUVChannels);
+		}
+	}
+
+	ExtractSkeletalMeshLODScreenSizes(SkeletalMesh, TargetLODCount, OutScreenSizes);
+
+	// Now create the destination UPackage and UStaticMesh (only after all pre-checks & extractions succeeded).
+	UPackage* DestPackage = CreatePackage(*DestinationPackage);
+	if (!DestPackage)
+	{
+		OutError = FString::Printf(TEXT("Failed to create package '%s'."), *DestinationPackage);
+		return nullptr;
+	}
+
+	UStaticMesh* OutMesh = NewObject<UStaticMesh>(DestPackage, *MeshAssetName, RF_Public | RF_Standalone | RF_Transactional);
+	if (!OutMesh)
+	{
+		OutError = FString::Printf(TEXT("Failed to create UStaticMesh '%s'."), *DestinationPackage);
+		return nullptr;
+	}
+
+	OutMesh->InitResources();
+	OutMesh->SetLightingGuid();
+	OutMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+	OutMesh->SetNumSourceModels(TargetLODCount);
+	OutMesh->bAutoComputeLODScreenSize = 0;
+
+	const FMeshSectionInfoMap& TempSections = TempMesh->GetSectionInfoMap();
+	for (int32 LODIndex = 0; LODIndex < TargetLODCount; ++LODIndex)
+	{
+		const bool bIsNonWPO = bUseNonWPOLastLOD && (LODIndex == TargetLODCount - 1);
+		FStaticMeshSourceModel& SrcModel = OutMesh->GetSourceModel(LODIndex);
+		SrcModel.BuildSettings.bRecomputeNormals = false;
+		SrcModel.BuildSettings.bRecomputeTangents = false;
+		SrcModel.BuildSettings.bRemoveDegenerates = true;
+		SrcModel.BuildSettings.bUseHighPrecisionTangentBasis = false;
+		SrcModel.BuildSettings.bUseFullPrecisionUVs = !bIsNonWPO;
+		SrcModel.BuildSettings.bGenerateLightmapUVs = (LODIndex == 0) ? bGenerateLOD0LightmapUVs : false;
+		SrcModel.BuildSettings.SrcLightmapIndex = 0;
+		SrcModel.BuildSettings.DstLightmapIndex = (LODIndex == 0 && bGenerateLOD0LightmapUVs) ? LightmapUVIndex : 0;
+
+		// Lock reduction off so subsequent StaticMesh->Build() calls never regenerate LOD n or wipe baked UV1.
+		SrcModel.ReductionSettings.PercentTriangles = 1.0f;
+		SrcModel.ReductionSettings.PercentVertices = 1.0f;
+		SrcModel.ReductionSettings.MaxDeviation = 0.0f;
+		SrcModel.ReductionSettings.BaseLODModel = LODIndex;
+		SrcModel.ScreenSize = OutScreenSizes[LODIndex];
+
+		OutMesh->CreateMeshDescription(LODIndex, MoveTemp(LODDescriptions[LODIndex]));
+		OutMesh->CommitMeshDescription(LODIndex);
+
+		FMeshSectionInfo SectionInfo = TempSections.IsValidSection(LODIndex, 0)
+			? TempSections.Get(LODIndex, 0)
+			: FMeshSectionInfo(0);
+		SectionInfo.MaterialIndex = 0;
+		OutMesh->GetSectionInfoMap().Set(LODIndex, 0, SectionInfo);
+	}
+	OutMesh->GetOriginalSectionInfoMap().CopyFrom(OutMesh->GetSectionInfoMap());
+
+	UMaterialInterface* InitialSlotMat = !TempMesh->GetStaticMaterials().IsEmpty()
+		? TempMesh->GetStaticMaterials()[0].MaterialInterface.Get()
+		: nullptr;
+	OutMesh->SetStaticMaterials({ FStaticMaterial(InitialSlotMat, FName(TEXT("VAT_LOD0")), FName(TEXT("VAT_LOD0"))) });
+
+	if (bGenerateLOD0LightmapUVs)
+	{
+		OutMesh->SetLightMapCoordinateIndex(LightmapUVIndex);
+	}
+
+	OutMesh->Build(false);
+	OutMesh->PostEditChange();
+	FAssetRegistryModule::AssetCreated(OutMesh);
+	OutMesh->MarkPackageDirty();
+	InOutCreatedAssets.Add(OutMesh);
+	return OutMesh;
+}
+
 FFluxPrimeVATLODResult FFluxPrimeVATLODService::BuildAndBakeLODs(
 	UFluxPrimeAnimationData* DataAsset,
 	const FFluxPrimeVATBakeOptions& Options)
@@ -1436,96 +2011,27 @@ FFluxPrimeVATLODResult FFluxPrimeVATLODService::BuildAndBakeLODs(
 		MeshSnapshot.Restore(StaticMesh);
 	};
 
-	// Step 4: Provision or idempotently reuse per-LOD BoneWeight textures & Material Instances under VAT/LOD<n>/.
-	const FString BaseName = FluxPrimeVATLODPrivate::DeriveEntityBaseName(DataAsset);
-	const FString VATRootFolder = FluxPrimeVATLODPrivate::ResolveVATRootFolder(DataAsset);
+	// Step 4: Provision or idempotently reuse per-LOD BoneWeight textures & Material Instances under VAT/LOD<n>/
+	// via the shared ProvisionVATLODAssets helper (slots are wired once in Step 7 after baking completes).
+	FFluxPrimeVATLODProvisionRequest ProvisionRequest;
+	ProvisionRequest.DataAsset = DataAsset;
+	ProvisionRequest.StaticMesh = StaticMesh;
+	ProvisionRequest.AnimatedLODBaseMaterialOverride = AnimatedLODParent;
+	ProvisionRequest.StaticLODBaseMaterialOverride = StaticLODParent;
+	ProvisionRequest.bBindStaticMeshSlots = false;
 
-	TArray<UTexture2D*> ResolvedWeightTextures;
-	TArray<UMaterialInstanceConstant*> ResolvedMIs;
-	TArray<FName> SlotNames;
-	TArray<UMaterialInterface*> SlotMaterials;
-	ResolvedWeightTextures.SetNumZeroed(LODCount);
-	ResolvedMIs.SetNumZeroed(LODCount);
-	SlotNames.SetNum(LODCount);
-	SlotMaterials.SetNumZeroed(LODCount);
-
-	// LOD 0 reuses DataAsset->BoneWeightTexture and TargetMaterialInstances[0] verbatim (backward compatible).
-	ResolvedWeightTextures[0] = LOD0WeightTex;
-	ResolvedMIs[0] = LOD0MI;
-	SlotNames[0] = FName(TEXT("VAT_LOD0"));
-	SlotMaterials[0] = LOD0MI;
-
-	DataAsset->Modify();
-	for (int32 LODIndex = 1; LODIndex < LODCount; ++LODIndex)
+	const FFluxPrimeVATLODProvisionResult ProvisionResult = ProvisionVATLODAssets(ProvisionRequest, Result.CreatedAssets);
+	Result.Warnings.Append(ProvisionResult.Warnings);
+	if (!ProvisionResult.bSucceeded)
 	{
-		FFluxPrimeVATLODSettings& Entry = DataAsset->LODSettings[LODIndex];
-		const bool bIsNonWPO = bUseNonWPOLastLOD && (LODIndex == LODCount - 1);
-		const FString LODFolder = VATRootFolder / FString::Printf(TEXT("LOD%d"), LODIndex);
-
-		// BoneWeightTexture (skip for non-WPO final LOD)
-		if (!bIsNonWPO)
-		{
-			UTexture2D* WeightTex = FluxPrimeVATLODPrivate::TryLoadSoftAsset(Entry.BoneWeightTexture);
-			if (!WeightTex)
-			{
-				const FString TexName = FString::Printf(TEXT("TX_%s_BoneWeight_LOD%d"), *BaseName, LODIndex);
-				const FString TexPackage = LODFolder / TexName;
-				WeightTex = Cast<UTexture2D>(FluxPrimeVATLODPrivate::TryLoadExistingAssetAtPackage(TexPackage, TexName));
-				if (!WeightTex)
-				{
-					WeightTex = FFluxPrimeAuthoringService::CreatePlaceholderVATTexture(LODFolder, TexName, Result.CreatedAssets);
-				}
-			}
-
-			if (!WeightTex)
-			{
-				RollbackAll(FString::Printf(TEXT("Failed to provision BoneWeight texture for LOD %d."), LODIndex));
-				return Result;
-			}
-
-			Entry.BoneWeightTexture = WeightTex;
-			ResolvedWeightTextures[LODIndex] = WeightTex;
-		}
-
-		// MaterialInstance
-		UMaterialInstanceConstant* LODMI = FluxPrimeVATLODPrivate::TryLoadSoftAsset(Entry.MaterialInstance);
-		bool bNewlyCreatedMI = false;
-		if (!LODMI)
-		{
-			const FString MIName = bIsNonWPO
-				? FString::Printf(TEXT("MI_%s_VAT_LOD%d_NoWPO"), *BaseName, LODIndex)
-				: FString::Printf(TEXT("MI_%s_VAT_LOD%d"), *BaseName, LODIndex);
-			const FString MIPackage = LODFolder / MIName;
-			LODMI = Cast<UMaterialInstanceConstant>(FluxPrimeVATLODPrivate::TryLoadExistingAssetAtPackage(MIPackage, MIName));
-			if (!LODMI)
-			{
-				UMaterialInterface* ParentMat = bIsNonWPO ? StaticLODParent : AnimatedLODParent;
-				LODMI = FFluxPrimeAuthoringService::CreateVATMaterialInstance(LODFolder, MIName, ParentMat, Result.CreatedAssets);
-				bNewlyCreatedMI = (LODMI != nullptr);
-			}
-		}
-
-		if (!LODMI)
-		{
-			RollbackAll(FString::Printf(TEXT("Failed to provision Material Instance for LOD %d."), LODIndex));
-			return Result;
-		}
-
-		if (bNewlyCreatedMI)
-		{
-			// Auto-copy matching non-VAT global parameters (e.g. albedo atlas) from LOD 0 MI on first creation only.
-			CopyGlobalMaterialParameters(LOD0MI, LODMI);
-			LODMI->PreviewMesh = StaticMesh;
-			LODMI->MarkPackageDirty();
-		}
-
-		Entry.MaterialInstance = LODMI;
-		ResolvedMIs[LODIndex] = LODMI;
-		SlotNames[LODIndex] = bIsNonWPO
-			? FName(*FString::Printf(TEXT("VAT_LOD%d_NoWPO"), LODIndex))
-			: FName(*FString::Printf(TEXT("VAT_LOD%d"), LODIndex));
-		SlotMaterials[LODIndex] = LODMI;
+		RollbackAll(ProvisionResult.Error);
+		return Result;
 	}
+
+	const TArray<UTexture2D*>& ResolvedWeightTextures = ProvisionResult.ResolvedWeightTextures;
+	const TArray<UMaterialInstanceConstant*>& ResolvedMIs = ProvisionResult.ResolvedMaterialInstances;
+	const TArray<FName>& SlotNames = ProvisionResult.SlotNames;
+	const TArray<UMaterialInterface*>& SlotMaterials = ProvisionResult.SlotMaterials;
 
 	// Step 5: Commit StaticMesh LOD chain with materialized MeshDescriptions, disabled lightmap UV gen on LOD 1..N, and manual ScreenSizes.
 	StaticMesh->Modify();

@@ -112,4 +112,11 @@ public:
 	/** Places generated TX_* textures and MI_*_VAT in a VAT/ subfolder next to DA_<Name>_VAT. */
 	UPROPERTY(Config, EditAnywhere, Category = "VAT")
 	bool bDefaultVATUseSubfolder = true;
+
+	/**
+	 * Default GlobalParameter texture name used to apply DefaultAlbedoTexture onto generated VAT Material Instances
+	 * (matches the default texture parameter name on /fluxPrime/VAT-BaseMaterial/M_BaseBone).
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "VAT")
+	FName DefaultVATAlbedoParameterName = FName(TEXT("Texture"));
 };
