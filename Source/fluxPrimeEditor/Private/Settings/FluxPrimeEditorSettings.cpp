@@ -2,6 +2,11 @@
 
 #include "Settings/FluxPrimeEditorSettings.h"
 
+UFluxPrimeEditorSettings::UFluxPrimeEditorSettings()
+	: DefaultVATBaseMaterial(FSoftObjectPath(TEXT("/fluxPrime/Materials/M_BaseBone.M_BaseBone")))
+{
+}
+
 const FFluxPrimeAuthoringProfile* UFluxPrimeEditorSettings::FindProfile(const FName ProfileName) const
 {
 	if (ProfileName.IsNone()) return nullptr;

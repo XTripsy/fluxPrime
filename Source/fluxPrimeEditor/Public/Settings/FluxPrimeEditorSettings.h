@@ -4,11 +4,14 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "Materials/MaterialLayersFunctions.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "FluxPrimeEditorSettings.generated.h"
+
+class UMaterialInterface;
 
 /**
  * One manager/catalog pair the authoring tools and CI validate against.
@@ -21,6 +24,11 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeAuthoringProfile
 {
 	GENERATED_BODY()
 
+	bool IsEmpty() const
+	{
+		return ModuleConfiguration.IsNull() && EntityCatalogConfiguration.IsNull() && DebugConfiguration.IsNull();
+	}
+
 	UPROPERTY(Config, EditAnywhere, Category = "Profile")
 	FName ProfileName;
 
@@ -32,11 +40,6 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeAuthoringProfile
 
 	UPROPERTY(Config, EditAnywhere, Category = "Profile")
 	TSoftObjectPtr<UFluxPrimeDebugConfiguration> DebugConfiguration;
-
-	bool IsEmpty() const
-	{
-		return ModuleConfiguration.IsNull() && EntityCatalogConfiguration.IsNull() && DebugConfiguration.IsNull();
-	}
 };
 
 /**
@@ -51,6 +54,13 @@ class FLUXPRIMEEDITOR_API UFluxPrimeEditorSettings : public UDeveloperSettings
 	GENERATED_BODY()
 
 public:
+	UFluxPrimeEditorSettings();
+
+	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
+
+	const FFluxPrimeAuthoringProfile* FindProfile(FName ProfileName) const;
+	FName GetEffectiveDefaultProfileName() const;
+
 	UPROPERTY(Config, EditAnywhere, Category = "Profiles")
 	TArray<FFluxPrimeAuthoringProfile> Profiles;
 
@@ -76,8 +86,23 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Profiles")
 	FString AssetRoot = TEXT("/Game/Systems/fluxPrime");
 
-	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
+	/** Default parent material assigned to MI_<Name>_VAT when authoring new VAT bundles. */
+	UPROPERTY(Config, EditAnywhere, Category = "VAT")
+	TSoftObjectPtr<UMaterialInterface> DefaultVATBaseMaterial;
 
-	const FFluxPrimeAuthoringProfile* FindProfile(FName ProfileName) const;
-	FName GetEffectiveDefaultProfileName() const;
+	/** Default destination UV channel index for generated StaticMesh lightmap UVs. */
+	UPROPERTY(Config, EditAnywhere, Category = "VAT", meta = (ClampMin = "0", ClampMax = "7"))
+	int32 DefaultVATLightmapUVIndex = 2;
+
+	/** Whether VAT baking generates lightmap UVs on the target StaticMesh LOD. */
+	UPROPERTY(Config, EditAnywhere, Category = "VAT")
+	bool bDefaultVATGenerateLightmapUVs = true;
+
+	/** Material parameter association passed to UpdateMaterialInstanceFromDataAsset. */
+	UPROPERTY(Config, EditAnywhere, Category = "VAT")
+	TEnumAsByte<EMaterialParameterAssociation> DefaultVATParameterAssociation = EMaterialParameterAssociation::LayerParameter;
+
+	/** Places generated TX_* textures and MI_*_VAT in a VAT/ subfolder next to DA_<Name>_VAT. */
+	UPROPERTY(Config, EditAnywhere, Category = "VAT")
+	bool bDefaultVATUseSubfolder = true;
 };
