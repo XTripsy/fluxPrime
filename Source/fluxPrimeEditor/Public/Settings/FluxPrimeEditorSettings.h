@@ -86,9 +86,16 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Profiles")
 	FString AssetRoot = TEXT("/Game/Systems/fluxPrime");
 
-	/** Default parent material assigned to MI_<Name>_VAT when authoring new VAT bundles. */
+	/** Default parent material assigned to MI_<Name>_VAT_LOD0 when authoring new VAT bundles. */
 	UPROPERTY(Config, EditAnywhere, Category = "VAT")
 	TSoftObjectPtr<UMaterialInterface> DefaultVATBaseMaterial;
+
+	/**
+	 * Optional project-wide default non-WPO parent material for the farthest LOD when bLastLODDisableWPO is enabled.
+	 * Left unset by default to keep /fluxPrime/VAT-BaseMaterial/ strictly at 3 core assets.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "VAT")
+	TSoftObjectPtr<UMaterialInterface> DefaultStaticLODBaseMaterial;
 
 	/** Default destination UV channel index for generated StaticMesh lightmap UVs. */
 	UPROPERTY(Config, EditAnywhere, Category = "VAT", meta = (ClampMin = "0", ClampMax = "7"))
