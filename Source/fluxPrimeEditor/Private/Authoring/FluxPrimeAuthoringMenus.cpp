@@ -5,6 +5,12 @@
 #include "Settings/FluxPrimeEditorSettings.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "Animation/AnimSequence.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
+#include "Materials/MaterialInterface.h"
+#include "PropertyCustomizationHelpers.h"
 #include "ToolMenus.h"
 #include "Framework/Docking/TabManager.h"
 #include "ContentBrowserMenuContexts.h"
@@ -16,6 +22,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Misc/App.h"
 #include "Misc/MessageDialog.h"
@@ -228,43 +235,402 @@ namespace FluxPrimeAuthoringMenus
 
 	void OpenDraftDialog(TFunction<void(UFluxPrimeBaseEntityConfiguration*)> OnCreated)
 	{
-		auto Window = SNew(SWindow).Title(FText::FromString(TEXT("Create Entity Draft"))).ClientSize(FVector2D(440, 230)).SupportsMaximize(false).SupportsMinimize(false);
+		if (!FApp::CanEverRender() || IsRunningCommandlet() || FApp::IsUnattended())
+		{
+			return;
+		}
+
+		struct FDraftDialogState
+		{
+			FString SkeletalMeshPath;
+			FString StaticMeshPath;
+			FString StaticLODBaseMaterialPath;
+			FString DefaultAlbedoTexturePath;
+			TArray<FString> AnimSequencePaths;
+			TWeakPtr<SCheckBox> VATCheck;
+			TWeakPtr<SCheckBox> LastLODNoWPOCheck;
+			TWeakPtr<SVerticalBox> AnimListBox;
+		};
+
+		TSharedRef<FDraftDialogState> State = MakeShared<FDraftDialogState>();
+		auto Window = SNew(SWindow)
+			.Title(FText::FromString(TEXT("Create Entity Draft")))
+			.ClientSize(FVector2D(560.0f, 640.0f))
+			.SupportsMaximize(false)
+			.SupportsMinimize(false);
+
 		TSharedPtr<SEditableTextBox> Path, Name;
-		TSharedPtr<SCheckBox> VAT;
+		TSharedPtr<SCheckBox> VAT, MirrorLODs, LastLODNoWPO, AutoBakeVAT;
+		TSharedPtr<SVerticalBox> AnimListBox;
 		TWeakPtr<SWindow> WeakWindow = Window;
 		const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>();
-		Window->SetContent(SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("Project folder")))]
-			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(Path, SEditableTextBox).Text(FText::FromString(Settings ? Settings->AssetRoot : TEXT("/Game/Systems/fluxPrime")))]
-			+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("Entity name")))]
-			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(Name, SEditableTextBox)]
-			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(VAT, SCheckBox)[SNew(STextBlock).Text(FText::FromString(TEXT("Create VAT bundle (DA + 3 Textures + MI)")))]]
-			+ SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("Create draft"))).OnClicked_Lambda([WeakWindow, Path, Name, VAT, OnCreated]()
+
+		TSharedRef<TFunction<void()>> RebuildAnimList = MakeShared<TFunction<void()>>();
+		TWeakPtr<TFunction<void()>> WeakRebuildAnimList = RebuildAnimList;
+		*RebuildAnimList = [State, WeakRebuildAnimList]()
+		{
+			const TSharedPtr<SVerticalBox> ListBox = State->AnimListBox.Pin();
+			if (!ListBox.IsValid())
 			{
-				const UFluxPrimeEditorSettings* CurrentSettings = GetDefault<UFluxPrimeEditorSettings>();
-				FFluxPrimeDraftRequest Request;
-				Request.PackagePath = Path->GetText().ToString();
-				Request.Name = Name->GetText().ToString();
-				Request.bCreateVAT = VAT->IsChecked();
-				Request.bUseVATSubfolder = CurrentSettings ? CurrentSettings->bDefaultVATUseSubfolder : true;
-				if (CurrentSettings)
-				{
-					Request.IdentityTemplate = CurrentSettings->IdentityTemplate;
-					Request.StateTemplate = CurrentSettings->StateTemplate;
-				}
-				const auto Result = FFluxPrimeAuthoringService::CreateDraft(Request);
-				ShowResult(Result);
-				if (Result.bSucceeded)
-				{
-					if (OnCreated)
+				return;
+			}
+			ListBox->ClearChildren();
+			for (int32 Index = 0; Index < State->AnimSequencePaths.Num(); ++Index)
+			{
+				ListBox->AddSlot()
+				.AutoHeight()
+				.Padding(0.0f, 2.0f)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.FillWidth(1.0f)
+					.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+					[
+						SNew(SObjectPropertyEntryBox)
+						.AllowedClass(UAnimSequence::StaticClass())
+						.AllowClear(true)
+						.DisplayUseSelected(true)
+						.DisplayBrowse(true)
+						.DisplayThumbnail(false)
+						.ObjectPath_Lambda([State, Index]() -> FString
+						{
+							return State->AnimSequencePaths.IsValidIndex(Index) ? State->AnimSequencePaths[Index] : FString();
+						})
+						.OnObjectChanged_Lambda([State, Index](const FAssetData& AssetData)
+						{
+							if (State->AnimSequencePaths.IsValidIndex(Index))
+							{
+								State->AnimSequencePaths[Index] = AssetData.GetObjectPathString();
+							}
+						})
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						SNew(SButton)
+						.Text(FText::FromString(TEXT("Remove")))
+						.OnClicked_Lambda([State, Index, WeakRebuildAnimList]()
+						{
+							if (State->AnimSequencePaths.IsValidIndex(Index))
+							{
+								State->AnimSequencePaths.RemoveAt(Index);
+								if (const TSharedPtr<TFunction<void()>> PinRebuild = WeakRebuildAnimList.Pin())
+								{
+									(*PinRebuild)();
+								}
+							}
+							return FReply::Handled();
+						})
+					]
+				];
+			}
+		};
+
+		Window->SetContent(
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.FillHeight(1.0f)
+			.Padding(12.0f)
+			[
+				SNew(SScrollBox)
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+				[
+					SNew(STextBlock).Text(FText::FromString(TEXT("Project folder")))
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SAssignNew(Path, SEditableTextBox)
+					.Text(FText::FromString(Settings ? Settings->AssetRoot : TEXT("/Game/Systems/fluxPrime")))
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+				[
+					SNew(STextBlock).Text(FText::FromString(TEXT("Entity name")))
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SAssignNew(Name, SEditableTextBox)
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SAssignNew(VAT, SCheckBox)
+					[
+						SNew(STextBlock).Text(FText::FromString(TEXT("Create VAT bundle (DA + shared VAT/ textures + VAT/LOD0..N/ assets)")))
+					]
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SNew(STextBlock)
+					.AutoWrapText(true)
+					.Text(FText::FromString(TEXT("Note: Multi-LOD SkeletalMesh mirroring and VAT automation currently only supports 1 material per model.")))
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+				[
+					SNew(STextBlock).Text(FText::FromString(TEXT("SkeletalMesh (optional — auto-generates SM_<Name> when StaticMesh override is empty)")))
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SNew(SObjectPropertyEntryBox)
+					.AllowedClass(USkeletalMesh::StaticClass())
+					.AllowClear(true)
+					.DisplayUseSelected(true)
+					.DisplayBrowse(true)
+					.DisplayThumbnail(true)
+					.ObjectPath_Lambda([State]() { return State->SkeletalMeshPath; })
+					.OnObjectChanged_Lambda([State](const FAssetData& AssetData)
 					{
-						for (UObject* Asset : Result.CreatedAssets)
-							if (auto* Identity = Cast<UFluxPrimeBaseEntityConfiguration>(Asset)) OnCreated(Identity);
+						State->SkeletalMeshPath = AssetData.GetObjectPathString();
+						if (!State->SkeletalMeshPath.IsEmpty())
+						{
+							if (const TSharedPtr<SCheckBox> VATPin = State->VATCheck.Pin())
+							{
+								if (!VATPin->IsChecked())
+								{
+									VATPin->SetIsChecked(ECheckBoxState::Checked);
+								}
+							}
+						}
+					})
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+				[
+					SNew(STextBlock).Text(FText::FromString(TEXT("StaticMesh override (optional — synced to both DA_<Name>_VAT and DA_<Name>_Identity)")))
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SNew(SObjectPropertyEntryBox)
+					.AllowedClass(UStaticMesh::StaticClass())
+					.AllowClear(true)
+					.DisplayUseSelected(true)
+					.DisplayBrowse(true)
+					.DisplayThumbnail(true)
+					.ObjectPath_Lambda([State]() { return State->StaticMeshPath; })
+					.OnObjectChanged_Lambda([State](const FAssetData& AssetData)
+					{
+						State->StaticMeshPath = AssetData.GetObjectPathString();
+					})
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SAssignNew(MirrorLODs, SCheckBox)
+					.IsChecked(ECheckBoxState::Checked)
+					.IsEnabled_Lambda([State]()
+					{
+						const TSharedPtr<SCheckBox> VATPin = State->VATCheck.Pin();
+						return VATPin.IsValid() && VATPin->IsChecked() && !State->SkeletalMeshPath.IsEmpty() && State->StaticMeshPath.IsEmpty();
+					})
+					.ToolTipText(FText::FromString(TEXT("Mirror all SkeletalMesh LODs and ScreenSizes into SM_<Name> and populate DA_<Name>_VAT->LODSettings. Only supports 1 material per model.")))
+					[
+						SNew(STextBlock).Text(FText::FromString(TEXT("Mirror all SkeletalMesh LODs into SM_<Name>")))
+					]
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+				[
+					SNew(STextBlock).Text(FText::FromString(TEXT("Default Albedo Texture (optional — applied to LOD0 MI and propagated to LOD1..N / _NoWPO)")))
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SNew(SObjectPropertyEntryBox)
+					.AllowedClass(UTexture2D::StaticClass())
+					.AllowClear(true)
+					.DisplayUseSelected(true)
+					.DisplayBrowse(true)
+					.DisplayThumbnail(true)
+					.IsEnabled_Lambda([State]()
+					{
+						const TSharedPtr<SCheckBox> VATPin = State->VATCheck.Pin();
+						return VATPin.IsValid() && VATPin->IsChecked();
+					})
+					.ObjectPath_Lambda([State]() { return State->DefaultAlbedoTexturePath; })
+					.OnObjectChanged_Lambda([State](const FAssetData& AssetData)
+					{
+						State->DefaultAlbedoTexturePath = AssetData.GetObjectPathString();
+					})
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 6.0f)
+				[
+					SAssignNew(LastLODNoWPO, SCheckBox)
+					.IsEnabled_Lambda([State]()
+					{
+						const TSharedPtr<SCheckBox> VATPin = State->VATCheck.Pin();
+						return VATPin.IsValid() && VATPin->IsChecked();
+					})
+					[
+						SNew(STextBlock).Text(FText::FromString(TEXT("Disable WPO on farthest LOD (MI_*_VAT_LOD<last>_NoWPO, no BoneWeight)")))
+					]
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+				[
+					SNew(STextBlock).Text(FText::FromString(TEXT("Static LOD Base Material override (optional — falls back to Project Settings DefaultStaticLODBaseMaterial)")))
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SNew(SObjectPropertyEntryBox)
+					.AllowedClass(UMaterialInterface::StaticClass())
+					.AllowClear(true)
+					.DisplayUseSelected(true)
+					.DisplayBrowse(true)
+					.DisplayThumbnail(true)
+					.IsEnabled_Lambda([State]()
+					{
+						const TSharedPtr<SCheckBox> VATPin = State->VATCheck.Pin();
+						const TSharedPtr<SCheckBox> NoWPOPin = State->LastLODNoWPOCheck.Pin();
+						return VATPin.IsValid() && VATPin->IsChecked() && NoWPOPin.IsValid() && NoWPOPin->IsChecked();
+					})
+					.ObjectPath_Lambda([State]() { return State->StaticLODBaseMaterialPath; })
+					.OnObjectChanged_Lambda([State](const FAssetData& AssetData)
+					{
+						State->StaticLODBaseMaterialPath = AssetData.GetObjectPathString();
+					})
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 4.0f, 0.0f, 4.0f)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.FillWidth(1.0f)
+					.VAlign(VAlign_Center)
+					[
+						SNew(STextBlock).Text(FText::FromString(TEXT("AnimSequences (optional — added to DA_<Name>_VAT)")))
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					[
+						SNew(SButton)
+						.Text(FText::FromString(TEXT("+ Add AnimSequence")))
+						.IsEnabled_Lambda([State]()
+						{
+							const TSharedPtr<SCheckBox> VATPin = State->VATCheck.Pin();
+							return VATPin.IsValid() && VATPin->IsChecked();
+						})
+						.OnClicked_Lambda([State, RebuildAnimList]()
+						{
+							State->AnimSequencePaths.AddDefaulted();
+							(*RebuildAnimList)();
+							return FReply::Handled();
+						})
+					]
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					SAssignNew(AnimListBox, SVerticalBox)
+					.IsEnabled_Lambda([State]()
+					{
+						const TSharedPtr<SCheckBox> VATPin = State->VATCheck.Pin();
+						return VATPin.IsValid() && VATPin->IsChecked();
+					})
+				]
+				+ SScrollBox::Slot()
+				.Padding(0.0f, 4.0f, 0.0f, 8.0f)
+				[
+					SAssignNew(AutoBakeVAT, SCheckBox)
+					.IsEnabled_Lambda([State]()
+					{
+						const TSharedPtr<SCheckBox> VATPin = State->VATCheck.Pin();
+						if (!VATPin.IsValid() || !VATPin->IsChecked())
+						{
+							return false;
+						}
+						return State->AnimSequencePaths.ContainsByPredicate([](const FString& SeqPath)
+						{
+							return !SeqPath.IsEmpty();
+						});
+					})
+					[
+						SNew(STextBlock).Text(FText::FromString(TEXT("Auto-bake VAT LODs immediately after creating draft (requires >= 1 AnimSequence)")))
+					]
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(12.0f, 0.0f, 12.0f, 12.0f)
+			[
+				SNew(SButton)
+				.Text(FText::FromString(TEXT("Create draft")))
+				.OnClicked_Lambda([WeakWindow, Path, Name, VAT, MirrorLODs, LastLODNoWPO, AutoBakeVAT, State, OnCreated]()
+				{
+					const UFluxPrimeEditorSettings* CurrentSettings = GetDefault<UFluxPrimeEditorSettings>();
+					FFluxPrimeDraftRequest Request;
+					Request.PackagePath = Path->GetText().ToString();
+					Request.Name = Name->GetText().ToString();
+					Request.bCreateVAT = VAT->IsChecked();
+					Request.bUseVATSubfolder = CurrentSettings ? CurrentSettings->bDefaultVATUseSubfolder : true;
+					if (CurrentSettings)
+					{
+						Request.IdentityTemplate = CurrentSettings->IdentityTemplate;
+						Request.StateTemplate = CurrentSettings->StateTemplate;
 					}
-					if (WeakWindow.IsValid()) WeakWindow.Pin()->RequestDestroyWindow();
-				}
-				return FReply::Handled();
-			})]);
+					if (!State->SkeletalMeshPath.IsEmpty())
+					{
+						Request.SkeletalMesh = TSoftObjectPtr<USkeletalMesh>(FSoftObjectPath(State->SkeletalMeshPath));
+					}
+					if (!State->StaticMeshPath.IsEmpty())
+					{
+						Request.StaticMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(State->StaticMeshPath));
+					}
+					Request.bMirrorSkeletalMeshLODs = MirrorLODs.IsValid() ? MirrorLODs->IsChecked() : true;
+					Request.bLastLODDisableWPO = LastLODNoWPO.IsValid() ? LastLODNoWPO->IsChecked() : false;
+					if (!State->StaticLODBaseMaterialPath.IsEmpty())
+					{
+						Request.StaticLODBaseMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(State->StaticLODBaseMaterialPath));
+					}
+					if (!State->DefaultAlbedoTexturePath.IsEmpty())
+					{
+						Request.DefaultAlbedoTexture = TSoftObjectPtr<UTexture2D>(FSoftObjectPath(State->DefaultAlbedoTexturePath));
+					}
+					for (const FString& SeqPath : State->AnimSequencePaths)
+					{
+						if (!SeqPath.IsEmpty())
+						{
+							Request.AnimSequences.Add(TSoftObjectPtr<UAnimSequence>(FSoftObjectPath(SeqPath)));
+						}
+					}
+					Request.bAutoBakeVAT = AutoBakeVAT.IsValid() ? AutoBakeVAT->IsChecked() : false;
+
+					const auto Result = FFluxPrimeAuthoringService::CreateDraft(Request);
+					ShowResult(Result);
+					if (Result.bSucceeded)
+					{
+						if (OnCreated)
+						{
+							for (UObject* Asset : Result.CreatedAssets)
+							{
+								if (auto* Identity = Cast<UFluxPrimeBaseEntityConfiguration>(Asset))
+								{
+									OnCreated(Identity);
+								}
+							}
+						}
+						if (WeakWindow.IsValid())
+						{
+							WeakWindow.Pin()->RequestDestroyWindow();
+						}
+					}
+					return FReply::Handled();
+				})
+			]);
+
+		State->VATCheck = VAT;
+		State->LastLODNoWPOCheck = LastLODNoWPO;
+		State->AnimListBox = AnimListBox;
+
 		FSlateApplication::Get().AddModalWindow(Window, nullptr);
 	}
 
