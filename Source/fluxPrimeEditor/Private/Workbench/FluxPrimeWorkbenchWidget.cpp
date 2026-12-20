@@ -1,5 +1,6 @@
 ﻿#include "Workbench/FluxPrimeWorkbenchWidget.h"
 #include "Authoring/FluxPrimeAuthoringMenus.h"
+#include "Authoring/FluxPrimeVATBakeService.h"
 #include "Details/FluxPrimeDataConfigCustomization.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
@@ -462,7 +463,84 @@ namespace FluxPrimeWorkbench
 	{
 		return SNew(SSplitter)
 			+ SSplitter::Slot().Value(0.7f)[Details.ToSharedRef()]
-			+ SSplitter::Slot().Value(0.3f)[VATDetails.ToSharedRef()];
+			+ SSplitter::Slot().Value(0.3f)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(2.0f)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+					[
+						SNew(SButton)
+						.Text(FText::FromString(TEXT("Bake VAT")))
+						.ToolTipText(FText::FromString(TEXT("Configure lightmap UVs, bake VAT textures, sync clip frames, and update target Material Instances.")))
+						.IsEnabled_Lambda([this] { return !IsPIE() && ActiveAnimationData.IsValid(); })
+						.OnClicked_Lambda([this]
+						{
+							if (IsPIE() || !ActiveAnimationData.IsValid())
+							{
+								return FReply::Handled();
+							}
+							const FFluxPrimeVATBakeResult BakeResult = FFluxPrimeVATBakeService::BakeVAT(
+								ActiveAnimationData.Get(),
+								FFluxPrimeVATBakeOptions::FromSettings());
+							RefreshSessionDetails();
+							if (Status.IsValid())
+							{
+								Status->SetText(FText::FromString(BakeResult.ToSummary()));
+							}
+							if (!BakeResult.bSucceeded || !BakeResult.Warnings.IsEmpty())
+							{
+								FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(BakeResult.ToSummary()));
+							}
+							return FReply::Handled();
+						})
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					[
+						SNew(SButton)
+						.Text(FText::FromString(TEXT("Create VAT Bundle")))
+						.ToolTipText(FText::FromString(TEXT("Create an Animation DataAsset, 3 placeholder VAT textures, and a Material Instance.")))
+						.IsEnabled_Lambda([] { return !IsPIE(); })
+						.OnClicked_Lambda([this]
+						{
+							if (IsPIE())
+							{
+								return FReply::Handled();
+							}
+							TWeakPtr<SWorkbench> WeakWorkbench = SharedThis(this);
+							FluxPrimeAuthoringMenus::OpenVATBundleDialog([WeakWorkbench](UFluxPrimeAnimationData* CreatedVAT)
+							{
+								if (const auto Workbench = WeakWorkbench.Pin())
+								{
+									Workbench->ActiveAnimationData = CreatedVAT;
+									if (Workbench->VATDetails.IsValid())
+									{
+										Workbench->VATDetails->SetObject(CreatedVAT);
+									}
+									Workbench->RefreshSessionDetails();
+									if (Workbench->Status.IsValid() && CreatedVAT)
+									{
+										Workbench->Status->SetText(FText::FromString(
+											FString::Printf(TEXT("Created VAT bundle '%s'."), *CreatedVAT->GetName())));
+									}
+								}
+							});
+							return FReply::Handled();
+						})
+					]
+				]
+				+ SVerticalBox::Slot()
+				.FillHeight(1.0f)
+				[
+					VATDetails.ToSharedRef()
+				]
+			];
 	}
 
 	TSharedRef<SWidget> SWorkbench::MakeGraphPanel()
@@ -738,6 +816,7 @@ namespace FluxPrimeWorkbench
 				}
 			}
 		}
+		ActiveAnimationData = Animation;
 		VATDetails->SetObject(Animation);
 
 		if (GraphPanel.IsValid())

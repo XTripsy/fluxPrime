@@ -13,6 +13,7 @@ class SDockTab;
 class SFluxPrimeStateGraphPanel;
 class SScrollBox;
 class STextBlock;
+class UFluxPrimeAnimationData;
 class UFluxPrimeBaseEntityConfiguration;
 struct FFluxPrimeWorkbenchSession;
 
@@ -89,6 +90,7 @@ namespace FluxPrimeWorkbench
 		// Session & state
 		TSharedPtr<FFluxPrimeWorkbenchSession> Session;
 		TWeakPtr<SDockTab> OwnerTab;
+		TWeakObjectPtr<UFluxPrimeAnimationData> ActiveAnimationData;
 		FDelegateHandle ChangedHandle;
 		bool bStale = false;
 		double LastRefresh = 0.0;

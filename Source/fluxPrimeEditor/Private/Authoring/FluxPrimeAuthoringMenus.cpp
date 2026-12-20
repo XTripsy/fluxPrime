@@ -1,7 +1,9 @@
 #include "Authoring/FluxPrimeAuthoringMenus.h"
 #include "Authoring/FluxPrimeAuthoringService.h"
+#include "Authoring/FluxPrimeVATBakeService.h"
 #include "Settings/FluxPrimeEditorSettings.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
+#include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "ToolMenus.h"
 #include "Framework/Docking/TabManager.h"
 #include "ContentBrowserMenuContexts.h"
@@ -22,13 +24,32 @@ namespace FluxPrimeAuthoringMenus
 	{
 		if (!Result.bSucceeded)
 		{
-			FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Result.Error + TEXT("\n") + FString::Join(Result.RemainingPaths, TEXT("\n"))));
+			FString Message = Result.Error;
+			if (!Result.RemainingPaths.IsEmpty())
+			{
+				Message += TEXT("\n") + FString::Join(Result.RemainingPaths, TEXT("\n"));
+			}
+			FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Message));
+			return;
 		}
-		else if (!Result.CreatedAssets.IsEmpty())
+
+		if (!Result.CreatedAssets.IsEmpty())
 		{
 			FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser")).Get().SyncBrowserToAssets(Result.CreatedAssets);
 		}
+		if (!Result.Warnings.IsEmpty())
+		{
+			FMessageDialog::Open(
+				EAppMsgType::Ok,
+				FText::FromString(TEXT("Completed with warnings:\n - ") + FString::Join(Result.Warnings, TEXT("\n - "))));
+		}
 	}
+
+	static void ShowBakeResult(const FFluxPrimeVATBakeResult& Result)
+	{
+		FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Result.ToSummary()));
+	}
+
 	void OpenRegistrationDialog(UFluxPrimeBaseEntityConfiguration* Identity,
 		TFunction<FFluxPrimeResolvedProfile()> ResolveContext, TFunction<void()> OnRegistered)
 	{
@@ -54,25 +75,33 @@ namespace FluxPrimeAuthoringMenus
 			})]);
 		FSlateApplication::Get().AddModalWindow(Window, nullptr);
 	}
+
 	void OpenDraftDialog(TFunction<void(UFluxPrimeBaseEntityConfiguration*)> OnCreated)
 	{
 		auto Window = SNew(SWindow).Title(FText::FromString(TEXT("Create Entity Draft"))).ClientSize(FVector2D(440, 230)).SupportsMaximize(false).SupportsMinimize(false);
 		TSharedPtr<SEditableTextBox> Path, Name;
 		TSharedPtr<SCheckBox> VAT;
 		TWeakPtr<SWindow> WeakWindow = Window;
+		const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>();
 		Window->SetContent(SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("Project folder")))]
-			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(Path, SEditableTextBox).Text(FText::FromString(GetDefault<UFluxPrimeEditorSettings>()->AssetRoot))]
+			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(Path, SEditableTextBox).Text(FText::FromString(Settings ? Settings->AssetRoot : TEXT("/Game/Systems/fluxPrime")))]
 			+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("Entity name")))]
 			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(Name, SEditableTextBox)]
-			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(VAT, SCheckBox)[SNew(STextBlock).Text(FText::FromString(TEXT("Create VAT asset")))]]
+			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(VAT, SCheckBox)[SNew(STextBlock).Text(FText::FromString(TEXT("Create VAT bundle (DA + 3 Textures + MI)")))]]
 			+ SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("Create draft"))).OnClicked_Lambda([WeakWindow, Path, Name, VAT, OnCreated]()
 			{
+				const UFluxPrimeEditorSettings* CurrentSettings = GetDefault<UFluxPrimeEditorSettings>();
 				FFluxPrimeDraftRequest Request;
-				Request.PackagePath = Path->GetText().ToString(); Request.Name = Name->GetText().ToString();
+				Request.PackagePath = Path->GetText().ToString();
+				Request.Name = Name->GetText().ToString();
 				Request.bCreateVAT = VAT->IsChecked();
-				Request.IdentityTemplate = GetDefault<UFluxPrimeEditorSettings>()->IdentityTemplate;
-				Request.StateTemplate = GetDefault<UFluxPrimeEditorSettings>()->StateTemplate;
+				Request.bUseVATSubfolder = CurrentSettings ? CurrentSettings->bDefaultVATUseSubfolder : true;
+				if (CurrentSettings)
+				{
+					Request.IdentityTemplate = CurrentSettings->IdentityTemplate;
+					Request.StateTemplate = CurrentSettings->StateTemplate;
+				}
 				const auto Result = FFluxPrimeAuthoringService::CreateDraft(Request);
 				ShowResult(Result);
 				if (Result.bSucceeded)
@@ -88,6 +117,51 @@ namespace FluxPrimeAuthoringMenus
 			})]);
 		FSlateApplication::Get().AddModalWindow(Window, nullptr);
 	}
+
+	void OpenVATBundleDialog(TFunction<void(UFluxPrimeAnimationData*)> OnCreated)
+	{
+		auto Window = SNew(SWindow).Title(FText::FromString(TEXT("Create VAT Bundle"))).ClientSize(FVector2D(440, 230)).SupportsMaximize(false).SupportsMinimize(false);
+		TSharedPtr<SEditableTextBox> Path, Name;
+		TSharedPtr<SCheckBox> UseSubfolder;
+		TWeakPtr<SWindow> WeakWindow = Window;
+		const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>();
+		const bool bDefaultSubfolder = Settings ? Settings->bDefaultVATUseSubfolder : true;
+		Window->SetContent(SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("Project folder")))]
+			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(Path, SEditableTextBox).Text(FText::FromString(Settings ? Settings->AssetRoot : TEXT("/Game/Systems/fluxPrime")))]
+			+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("Asset name")))]
+			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(Name, SEditableTextBox)]
+			+ SVerticalBox::Slot().AutoHeight()[SAssignNew(UseSubfolder, SCheckBox)
+				.IsChecked(bDefaultSubfolder ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
+				[SNew(STextBlock).Text(FText::FromString(TEXT("Place textures and MI in VAT/ subfolder")))]]
+			+ SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("Create VAT bundle"))).OnClicked_Lambda([WeakWindow, Path, Name, UseSubfolder, OnCreated]()
+			{
+				FFluxPrimeVATBundleRequest Request;
+				Request.PackagePath = Path->GetText().ToString();
+				Request.Name = Name->GetText().ToString();
+				Request.bUseVATSubfolder = UseSubfolder->IsChecked();
+				const auto Result = FFluxPrimeAuthoringService::CreateVATBundle(Request);
+				ShowResult(Result);
+				if (Result.bSucceeded)
+				{
+					if (OnCreated)
+					{
+						for (UObject* Asset : Result.CreatedAssets)
+						{
+							if (auto* AnimationData = Cast<UFluxPrimeAnimationData>(Asset))
+							{
+								OnCreated(AnimationData);
+								break;
+							}
+						}
+					}
+					if (WeakWindow.IsValid()) WeakWindow.Pin()->RequestDestroyWindow();
+				}
+				return FReply::Handled();
+			})]);
+		FSlateApplication::Get().AddModalWindow(Window, nullptr);
+	}
+
 	void Register()
 	{
 		FToolMenuOwnerScoped Owner(TEXT("FluxPrimeAuthoring"));
@@ -96,8 +170,13 @@ namespace FluxPrimeAuthoringMenus
 				FText::FromString(TEXT("Inspect and validate entity configurations.")), FSlateIcon(),
 				FUIAction(FExecuteAction::CreateLambda([] { FGlobalTabmanager::Get()->TryInvokeTab(FName(TEXT("FluxPrimeWorkbench"))); })));
 		UToolMenu* Add = UToolMenus::Get()->ExtendMenu(TEXT("ContentBrowser.AddNewContextMenu"));
-		Add->FindOrAddSection(TEXT("FluxPrime")).AddMenuEntry(TEXT("FluxPrimeDraft"), FText::FromString(TEXT("Create Entity Draft")),
-			FText::FromString(TEXT("Create unregistered State, Identity and optional VAT assets.")), FSlateIcon(), FUIAction(FExecuteAction::CreateLambda([] { OpenDraftDialog({}); })));
+		FToolMenuSection& AddSection = Add->FindOrAddSection(TEXT("FluxPrime"));
+		AddSection.AddMenuEntry(TEXT("FluxPrimeDraft"), FText::FromString(TEXT("Create Entity Draft")),
+			FText::FromString(TEXT("Create unregistered State, Identity and optional VAT bundle assets.")), FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([] { OpenDraftDialog({}); })));
+		AddSection.AddMenuEntry(TEXT("FluxPrimeVATBundle"), FText::FromString(TEXT("Create VAT Bundle")),
+			FText::FromString(TEXT("Create Animation DataAsset, 3 placeholder VAT textures, and a Material Instance.")), FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([] { OpenVATBundleDialog({}); })));
 		UToolMenu* Assets = UToolMenus::Get()->ExtendMenu(TEXT("ContentBrowser.AssetContextMenu"));
 		Assets->AddDynamicSection(TEXT("FluxPrimeRegistration"), FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
 		{
@@ -117,6 +196,26 @@ namespace FluxPrimeAuthoringMenus
 							[Profile] { return FFluxPrimeConfigurationResolver::ResolveProfile(Profile); }, {});
 					})));
 			}
+		}));
+		Assets->AddDynamicSection(TEXT("FluxPrimeVATActions"), FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
+		{
+			const auto* Context = Menu->FindContext<UContentBrowserAssetContextMenuContext>();
+			if (!Context || Context->SelectedAssets.Num() != 1) return;
+			const FAssetData Asset = Context->SelectedAssets[0];
+			UClass* Class = Asset.GetClass();
+			if (!Class || !Class->IsChildOf(UFluxPrimeAnimationData::StaticClass())) return;
+			Menu->FindOrAddSection(TEXT("FluxPrime")).AddMenuEntry(TEXT("FluxPrimeBakeVAT"),
+				FText::FromString(TEXT("Bake VAT")),
+				FText::FromString(TEXT("Configure lightmap UVs, bake VAT textures, sync clip frame ranges, and update target Material Instances.")),
+				FSlateIcon(),
+				FUIAction(FExecuteAction::CreateLambda([Asset]()
+				{
+					UFluxPrimeAnimationData* AnimationData = Cast<UFluxPrimeAnimationData>(Asset.GetAsset());
+					const FFluxPrimeVATBakeResult BakeResult = FFluxPrimeVATBakeService::BakeVAT(
+						AnimationData,
+						FFluxPrimeVATBakeOptions::FromSettings());
+					ShowBakeResult(BakeResult);
+				})));
 		}));
 	}
 	void Unregister() { UToolMenus::UnregisterOwner(TEXT("FluxPrimeAuthoring")); }
