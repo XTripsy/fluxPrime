@@ -267,7 +267,7 @@ FFluxPrimeVATBakeResult FFluxPrimeVATBakeService::ValidateForBake(
 			if (!MaterialInstance->Parent || !MaterialInstance->GetBaseMaterial())
 			{
 				Result.Errors.Add(FString::Printf(
-					TEXT("Target Material Instance '%s' has no valid parent material. Assign a parent material (e.g. /fluxPrime/Materials/M_BaseBone) before baking."),
+					TEXT("Target Material Instance '%s' has no valid parent material. Assign a parent material (e.g. /fluxPrime/VAT-BaseMaterial/M_BaseBone) before baking."),
 					*MaterialInstance->GetName()));
 			}
 		}

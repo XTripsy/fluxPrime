@@ -3,7 +3,7 @@
 #include "Settings/FluxPrimeEditorSettings.h"
 
 UFluxPrimeEditorSettings::UFluxPrimeEditorSettings()
-	: DefaultVATBaseMaterial(FSoftObjectPath(TEXT("/fluxPrime/Materials/M_BaseBone.M_BaseBone")))
+	: DefaultVATBaseMaterial(FSoftObjectPath(TEXT("/fluxPrime/VAT-BaseMaterial/M_BaseBone.M_BaseBone")))
 {
 }
 
