@@ -1,6 +1,9 @@
 ﻿#include "Workbench/FluxPrimeWorkbenchWidget.h"
 #include "Authoring/FluxPrimeAuthoringMenus.h"
 #include "Authoring/FluxPrimeVATBakeService.h"
+#include "Authoring/FluxPrimeVATLODService.h"
+#include "ContentBrowserModule.h"
+#include "IContentBrowserSingleton.h"
 #include "Details/FluxPrimeDataConfigCustomization.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
@@ -502,10 +505,43 @@ namespace FluxPrimeWorkbench
 					]
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
+					.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+					[
+						SNew(SButton)
+						.Text(FText::FromString(TEXT("Build & Bake VAT LODs")))
+						.ToolTipText(FText::FromString(TEXT("Build StaticMesh LODs, provision VAT/LOD<n>/ assets, wire per-LOD Material Slots, and bake Bone-mode VAT per LOD (falls back to single-LOD Bake VAT when LODSettings is empty). Note: the current automation version only supports 1 material per model.")))
+						.IsEnabled_Lambda([this] { return !IsPIE() && ActiveAnimationData.IsValid(); })
+						.OnClicked_Lambda([this]
+						{
+							if (IsPIE() || !ActiveAnimationData.IsValid())
+							{
+								return FReply::Handled();
+							}
+							const FFluxPrimeVATLODResult LODResult = FFluxPrimeVATLODService::BuildAndBakeLODs(
+								ActiveAnimationData.Get(),
+								FFluxPrimeVATBakeOptions::FromSettings());
+							if (LODResult.bSucceeded && !LODResult.CreatedAssets.IsEmpty())
+							{
+								FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser")).Get().SyncBrowserToAssets(LODResult.CreatedAssets);
+							}
+							RefreshSessionDetails();
+							if (Status.IsValid())
+							{
+								Status->SetText(FText::FromString(LODResult.ToSummary()));
+							}
+							if (!LODResult.bSucceeded || !LODResult.Warnings.IsEmpty())
+							{
+								FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(LODResult.ToSummary()));
+							}
+							return FReply::Handled();
+						})
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
 					[
 						SNew(SButton)
 						.Text(FText::FromString(TEXT("Create VAT Bundle")))
-						.ToolTipText(FText::FromString(TEXT("Create an Animation DataAsset, 3 placeholder VAT textures, and a Material Instance.")))
+						.ToolTipText(FText::FromString(TEXT("Create an Animation DataAsset, shared BonePosition/BoneRotation textures in VAT/, and LOD0 BoneWeight + Material Instance in VAT/LOD0/.")))
 						.IsEnabled_Lambda([] { return !IsPIE(); })
 						.OnClicked_Lambda([this]
 						{
@@ -534,6 +570,14 @@ namespace FluxPrimeWorkbench
 							return FReply::Handled();
 						})
 					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(4.0f, 0.0f, 4.0f, 2.0f)
+				[
+					SNew(STextBlock)
+					.AutoWrapText(true)
+					.Text(FText::FromString(TEXT("Multi-LOD VAT automation supports Bone mode and 1 material per model.")))
 				]
 				+ SVerticalBox::Slot()
 				.FillHeight(1.0f)
