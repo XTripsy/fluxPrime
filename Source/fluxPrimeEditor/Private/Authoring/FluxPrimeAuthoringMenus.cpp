@@ -17,6 +17,7 @@
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Misc/App.h"
 #include "Misc/MessageDialog.h"
 
 namespace FluxPrimeAuthoringMenus
@@ -58,6 +59,145 @@ namespace FluxPrimeAuthoringMenus
 			FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser")).Get().SyncBrowserToAssets(Result.CreatedAssets);
 		}
 		FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Result.ToSummary()));
+	}
+
+	bool RunBuildAndBakeVATLODsWithPrompt(UFluxPrimeAnimationData* AnimationData, FFluxPrimeVATLODResult& OutResult)
+	{
+		FFluxPrimeVATBakeOptions Options = FFluxPrimeVATBakeOptions::FromSettings();
+
+		if (AnimationData && AnimationData->LODSettings.IsEmpty())
+		{
+			const FFluxPrimeVATLODMeshInspection Inspection = FFluxPrimeVATLODService::InspectMeshLODCounts(AnimationData);
+			if (Inspection.bHasMultiLODSource && FApp::CanEverRender() && !IsRunningCommandlet() && !FApp::IsUnattended())
+			{
+				enum class EEmptyLODChoice : uint8
+				{
+					Cancel,
+					AutoFillAndBakeAll,
+					BakeLOD0Only
+				};
+
+				EEmptyLODChoice Choice = EEmptyLODChoice::Cancel;
+				FString BodyText = FString::Printf(
+					TEXT("LODSettings is currently empty on '%s', but mesh LODs were detected:\n"
+						" - StaticMesh LODs: %d\n"
+						" - SkeletalMesh LODs: %d\n\n"
+						"How would you like to proceed?"),
+					*AnimationData->GetName(),
+					Inspection.StaticMeshLODCount,
+					Inspection.SkeletalMeshLODCount);
+
+				if (Inspection.bStaticSingleWhileSkeletalMulti)
+				{
+					BodyText += FString::Printf(
+						TEXT("\n\nWarning: StaticMesh currently has only %d LOD while SkeletalMesh has %d LODs. "
+							"Auto-filling populates LODSettings from SkeletalMesh with PercentTriangles = 1.0; "
+							"adjust PercentTriangles < 1.0 on LOD 1..N or mirror SkeletalMesh LODs via Create Entity Draft."),
+						Inspection.StaticMeshLODCount,
+						Inspection.SkeletalMeshLODCount);
+				}
+
+				TSharedRef<SWindow> PromptWindow = SNew(SWindow)
+					.Title(FText::FromString(TEXT("LODSettings Empty — Multi-LOD Mesh Detected")))
+					.ClientSize(FVector2D(520.0f, Inspection.bStaticSingleWhileSkeletalMulti ? 230.0f : 180.0f))
+					.SupportsMaximize(false)
+					.SupportsMinimize(false);
+				TWeakPtr<SWindow> WeakPrompt = PromptWindow;
+
+				PromptWindow->SetContent(
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot()
+					.FillHeight(1.0f)
+					.Padding(12.0f)
+					[
+						SNew(STextBlock)
+						.AutoWrapText(true)
+						.Text(FText::FromString(BodyText))
+					]
+					+ SVerticalBox::Slot()
+					.AutoHeight()
+					.Padding(12.0f, 0.0f, 12.0f, 12.0f)
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(0.0f, 0.0f, 8.0f, 0.0f)
+						[
+							SNew(SButton)
+							.Text(FText::FromString(TEXT("Auto-fill from Mesh LODs & Bake All")))
+							.OnClicked_Lambda([&Choice, WeakPrompt]()
+							{
+								Choice = EEmptyLODChoice::AutoFillAndBakeAll;
+								if (const TSharedPtr<SWindow> Pin = WeakPrompt.Pin())
+								{
+									Pin->RequestDestroyWindow();
+								}
+								return FReply::Handled();
+							})
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(0.0f, 0.0f, 8.0f, 0.0f)
+						[
+							SNew(SButton)
+							.Text(FText::FromString(TEXT("Bake LOD0 Only")))
+							.OnClicked_Lambda([&Choice, WeakPrompt]()
+							{
+								Choice = EEmptyLODChoice::BakeLOD0Only;
+								if (const TSharedPtr<SWindow> Pin = WeakPrompt.Pin())
+								{
+									Pin->RequestDestroyWindow();
+								}
+								return FReply::Handled();
+							})
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SButton)
+							.Text(FText::FromString(TEXT("Cancel")))
+							.OnClicked_Lambda([&Choice, WeakPrompt]()
+							{
+								Choice = EEmptyLODChoice::Cancel;
+								if (const TSharedPtr<SWindow> Pin = WeakPrompt.Pin())
+								{
+									Pin->RequestDestroyWindow();
+								}
+								return FReply::Handled();
+							})
+						]
+					]);
+
+				FSlateApplication::Get().AddModalWindow(PromptWindow, nullptr);
+
+				if (Choice == EEmptyLODChoice::Cancel)
+				{
+					return false;
+				}
+				if (Choice == EEmptyLODChoice::BakeLOD0Only)
+				{
+					const FFluxPrimeVATBakeResult SingleResult = FFluxPrimeVATBakeService::BakeVAT(AnimationData, Options);
+					OutResult = FFluxPrimeVATLODResult();
+					OutResult.bSucceeded = SingleResult.bSucceeded;
+					OutResult.bUsedSingleLODFallback = true;
+					OutResult.UpdatedMaterialCount = SingleResult.UpdatedMaterialCount;
+					OutResult.Errors = SingleResult.Errors;
+					OutResult.Warnings = SingleResult.Warnings;
+					OutResult.DirtyAssets = SingleResult.DirtyAssets;
+					if (OutResult.bSucceeded)
+					{
+						OutResult.BuiltLODCount = 1;
+						OutResult.BakedVATLODCount = 1;
+					}
+					return true;
+				}
+
+				Options.bAutoPopulateLODSettingsFromMesh = true;
+			}
+		}
+
+		OutResult = FFluxPrimeVATLODService::BuildAndBakeLODs(AnimationData, Options);
+		return true;
 	}
 
 	void OpenRegistrationDialog(UFluxPrimeBaseEntityConfiguration* Identity,
@@ -234,10 +374,11 @@ namespace FluxPrimeAuthoringMenus
 				FUIAction(FExecuteAction::CreateLambda([Asset]()
 				{
 					UFluxPrimeAnimationData* AnimationData = Cast<UFluxPrimeAnimationData>(Asset.GetAsset());
-					const FFluxPrimeVATLODResult LODResult = FFluxPrimeVATLODService::BuildAndBakeLODs(
-						AnimationData,
-						FFluxPrimeVATBakeOptions::FromSettings());
-					ShowLODBakeResult(LODResult);
+					FFluxPrimeVATLODResult LODResult;
+					if (RunBuildAndBakeVATLODsWithPrompt(AnimationData, LODResult))
+					{
+						ShowLODBakeResult(LODResult);
+					}
 				})));
 		}));
 	}

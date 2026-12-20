@@ -517,9 +517,11 @@ namespace FluxPrimeWorkbench
 							{
 								return FReply::Handled();
 							}
-							const FFluxPrimeVATLODResult LODResult = FFluxPrimeVATLODService::BuildAndBakeLODs(
-								ActiveAnimationData.Get(),
-								FFluxPrimeVATBakeOptions::FromSettings());
+							FFluxPrimeVATLODResult LODResult;
+							if (!FluxPrimeAuthoringMenus::RunBuildAndBakeVATLODsWithPrompt(ActiveAnimationData.Get(), LODResult))
+							{
+								return FReply::Handled();
+							}
 							if (LODResult.bSucceeded && !LODResult.CreatedAssets.IsEmpty())
 							{
 								FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser")).Get().SyncBrowserToAssets(LODResult.CreatedAssets);

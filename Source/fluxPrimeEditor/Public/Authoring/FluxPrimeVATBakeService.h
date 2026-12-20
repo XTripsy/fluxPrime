@@ -18,6 +18,12 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeVATBakeOptions
 	bool bGenerateLightmapUVs = true;
 	/** When false, skips SetLightMapIndex (preserving mesh-wide LightMapCoordinateIndex on reduced LODs) and ensures UVChannel + 1 channels with bGenerateLightmapUVs = false. */
 	bool bConfigureLightmapIndex = true;
+	/**
+	 * When true and DataAsset->LODSettings is empty while StaticMesh or SkeletalMesh has > 1 LOD,
+	 * BuildAndBakeLODs auto-populates LODSettings from the mesh LODs before baking.
+	 * Defaults to false so headless callers and tests never silently mutate DataAsset.
+	 */
+	bool bAutoPopulateLODSettingsFromMesh = false;
 	EMaterialParameterAssociation ParameterAssociation = EMaterialParameterAssociation::LayerParameter;
 	/** Optional override; when empty, reads DataAsset->TargetMaterialInstances. */
 	TArray<TSoftObjectPtr<UMaterialInstanceConstant>> TargetMaterialOverrides;

@@ -31,6 +31,47 @@
 namespace FluxPrimeVATLODPrivate
 {
 	static constexpr float MinScreenSizeMonotonicDelta = 0.0001f;
+	static constexpr float SafeScreenSizeStep = 0.0002f;
+
+	static void SanitizeMonotonicScreenSizes(TArray<float>& InOutScreenSizes)
+	{
+		const int32 Count = InOutScreenSizes.Num();
+		if (Count <= 0)
+		{
+			return;
+		}
+
+		const float MinLOD0Size = (Count > 1)
+			? (static_cast<float>(Count - 1) * SafeScreenSizeStep + 0.001f)
+			: 0.0f;
+
+		if (!FMath::IsFinite(InOutScreenSizes[0]) || InOutScreenSizes[0] <= 0.0f)
+		{
+			InOutScreenSizes[0] = 1.0f;
+		}
+		InOutScreenSizes[0] = FMath::Max(InOutScreenSizes[0], MinLOD0Size);
+
+		for (int32 Index = 1; Index < Count; ++Index)
+		{
+			float Raw = InOutScreenSizes[Index];
+			if (!FMath::IsFinite(Raw) || Raw < 0.0f)
+			{
+				Raw = InOutScreenSizes[Index - 1] * 0.5f;
+			}
+			const float MaxAllowed = InOutScreenSizes[Index - 1] - SafeScreenSizeStep;
+			const float MinRemaining = static_cast<float>(Count - 1 - Index) * SafeScreenSizeStep;
+			InOutScreenSizes[Index] = FMath::Clamp(Raw, MinRemaining, FMath::Max(MinRemaining, MaxAllowed));
+		}
+	}
+
+	static int32 GetEffectiveStaticMeshLODCount(const UStaticMesh* StaticMesh)
+	{
+		if (!StaticMesh)
+		{
+			return 0;
+		}
+		return FMath::Max(StaticMesh->GetNumLODs(), StaticMesh->GetNumSourceModels());
+	}
 
 	template <typename TAsset>
 	static TAsset* TryLoadSoftAsset(const TSoftObjectPtr<TAsset>& SoftPtr)
@@ -460,6 +501,137 @@ FString FFluxPrimeVATLODResult::ToSummary() const
 	return FString::Join(Lines, TEXT("\n"));
 }
 
+FFluxPrimeVATLODMeshInspection FFluxPrimeVATLODService::InspectMeshLODCounts(const UFluxPrimeAnimationData* DataAsset)
+{
+	FFluxPrimeVATLODMeshInspection Info;
+	if (!DataAsset)
+	{
+		return Info;
+	}
+
+	if (const UStaticMesh* StaticMesh = FluxPrimeVATLODPrivate::TryLoadSoftAsset(DataAsset->StaticMesh))
+	{
+		Info.StaticMeshLODCount = FluxPrimeVATLODPrivate::GetEffectiveStaticMeshLODCount(StaticMesh);
+	}
+
+	if (const USkeletalMesh* SkeletalMesh = FluxPrimeVATLODPrivate::TryLoadSoftAsset(DataAsset->SkeletalMesh))
+	{
+		Info.SkeletalMeshLODCount = SkeletalMesh->GetLODNum();
+	}
+
+	Info.bHasMultiLODSource = (Info.StaticMeshLODCount > 1) || (Info.SkeletalMeshLODCount > 1);
+	Info.bStaticSkeletalLODCountMismatch =
+		(Info.StaticMeshLODCount > 0) &&
+		(Info.SkeletalMeshLODCount > 0) &&
+		(Info.StaticMeshLODCount != Info.SkeletalMeshLODCount);
+	Info.bStaticSingleWhileSkeletalMulti = (Info.StaticMeshLODCount <= 1) && (Info.SkeletalMeshLODCount > 1);
+	return Info;
+}
+
+bool FFluxPrimeVATLODService::PopulateLODSettingsFromMesh(
+	UFluxPrimeAnimationData* DataAsset,
+	TArray<FString>& OutWarnings,
+	FString& OutError)
+{
+	OutError.Reset();
+	if (!DataAsset)
+	{
+		OutError = TEXT("Animation DataAsset is null.");
+		return false;
+	}
+
+	const UStaticMesh* StaticMesh = FluxPrimeVATLODPrivate::TryLoadSoftAsset(DataAsset->StaticMesh);
+	const USkeletalMesh* SkeletalMesh = FluxPrimeVATLODPrivate::TryLoadSoftAsset(DataAsset->SkeletalMesh);
+	const int32 StaticLODCount = FluxPrimeVATLODPrivate::GetEffectiveStaticMeshLODCount(StaticMesh);
+	const int32 SkeletalLODCount = SkeletalMesh ? SkeletalMesh->GetLODNum() : 0;
+
+	if (StaticLODCount <= 0 && SkeletalLODCount <= 0)
+	{
+		OutError = TEXT("Neither StaticMesh nor SkeletalMesh has any valid LODs to populate LODSettings.");
+		return false;
+	}
+
+	const bool bUseStaticMesh = (StaticLODCount > 1) || (SkeletalLODCount <= 1 && StaticLODCount > 0);
+	const int32 RawCount = bUseStaticMesh ? StaticLODCount : SkeletalLODCount;
+	const int32 TargetCount = FMath::Clamp(RawCount, 1, MAX_STATIC_MESH_LODS);
+
+	if (RawCount > MAX_STATIC_MESH_LODS)
+	{
+		OutWarnings.Add(FString::Printf(
+			TEXT("Source mesh has %d LODs; clamped populated LODSettings to MAX_STATIC_MESH_LODS (%d)."),
+			RawCount,
+			MAX_STATIC_MESH_LODS));
+	}
+
+	if (StaticLODCount > 0 && SkeletalLODCount > 0 && StaticLODCount != SkeletalLODCount)
+	{
+		if (bUseStaticMesh)
+		{
+			OutWarnings.Add(FString::Printf(
+				TEXT("StaticMesh has %d LODs while SkeletalMesh has %d LODs; populated LODSettings from StaticMesh."),
+				StaticLODCount,
+				SkeletalLODCount));
+		}
+		else
+		{
+			OutWarnings.Add(FString::Printf(
+				TEXT("StaticMesh currently has only %d LOD while SkeletalMesh has %d LODs; populated LODSettings from SkeletalMesh. Set PercentTriangles < 1.0 on LOD 1..N to reduce from LOD 0, or mirror SkeletalMesh LODs via Create Entity Draft."),
+				StaticLODCount,
+				SkeletalLODCount));
+		}
+	}
+
+	TArray<float> RawScreenSizes;
+	RawScreenSizes.Reserve(TargetCount);
+	for (int32 LODIndex = 0; LODIndex < TargetCount; ++LODIndex)
+	{
+		float ScreenSize = (LODIndex == 0) ? 1.0f : (1.0f / static_cast<float>(1 << FMath::Min(LODIndex, 10)));
+		if (bUseStaticMesh && StaticMesh)
+		{
+			if (StaticMesh->IsSourceModelValid(LODIndex))
+			{
+				const float SourceScreenSize = StaticMesh->GetSourceModel(LODIndex).ScreenSize.Default;
+				if (SourceScreenSize > 0.0f)
+				{
+					ScreenSize = SourceScreenSize;
+				}
+			}
+			if (StaticMesh->GetRenderData() && StaticMesh->GetRenderData()->LODResources.IsValidIndex(LODIndex))
+			{
+				const float RenderScreenSize = StaticMesh->GetRenderData()->ScreenSize[LODIndex].Default;
+				if (RenderScreenSize > 0.0f && (!StaticMesh->IsSourceModelValid(LODIndex) || StaticMesh->GetSourceModel(LODIndex).ScreenSize.Default <= 0.0f))
+				{
+					ScreenSize = RenderScreenSize;
+				}
+			}
+		}
+		else if (SkeletalMesh)
+		{
+			if (const FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(LODIndex))
+			{
+				if (LODInfo->ScreenSize.Default > 0.0f)
+				{
+					ScreenSize = LODInfo->ScreenSize.Default;
+				}
+			}
+		}
+		RawScreenSizes.Add(ScreenSize);
+	}
+
+	FluxPrimeVATLODPrivate::SanitizeMonotonicScreenSizes(RawScreenSizes);
+
+	DataAsset->Modify();
+	DataAsset->LODSettings.SetNum(TargetCount);
+	for (int32 LODIndex = 0; LODIndex < TargetCount; ++LODIndex)
+	{
+		FFluxPrimeVATLODSettings& Entry = DataAsset->LODSettings[LODIndex];
+		Entry.PercentTriangles = 1.0f;
+		Entry.ScreenSize = RawScreenSizes[LODIndex];
+	}
+	DataAsset->MarkPackageDirty();
+	return true;
+}
+
 FFluxPrimeVATLODResult FFluxPrimeVATLODService::ValidateForMultiLODBake(
 	const UFluxPrimeAnimationData* DataAsset,
 	const FFluxPrimeVATBakeOptions& Options,
@@ -474,18 +646,54 @@ FFluxPrimeVATLODResult FFluxPrimeVATLODService::ValidateForMultiLODBake(
 		return Result;
 	}
 
-	// Graceful degradation: empty LODSettings falls back cleanly to single-LOD BakeVAT.
+	// Never silently fall back to single-LOD if StaticMesh or SkeletalMesh has > 1 LOD.
 	if (DataAsset->LODSettings.IsEmpty())
 	{
-		const FFluxPrimeVATBakeResult SingleResult = FFluxPrimeVATBakeService::ValidateForBake(
-			DataAsset,
-			Options,
-			bRequireEditorWorld);
-		Result.bSucceeded = SingleResult.bSucceeded;
-		Result.bUsedSingleLODFallback = true;
-		Result.Errors = SingleResult.Errors;
-		Result.Warnings = SingleResult.Warnings;
-		return Result;
+		const FFluxPrimeVATLODMeshInspection Inspection = InspectMeshLODCounts(DataAsset);
+		if (!Inspection.bHasMultiLODSource)
+		{
+			const FFluxPrimeVATBakeResult SingleResult = FFluxPrimeVATBakeService::ValidateForBake(
+				DataAsset,
+				Options,
+				bRequireEditorWorld);
+			Result.bSucceeded = SingleResult.bSucceeded;
+			Result.bUsedSingleLODFallback = true;
+			Result.Errors = SingleResult.Errors;
+			Result.Warnings = SingleResult.Warnings;
+			return Result;
+		}
+
+		if (!Options.bAutoPopulateLODSettingsFromMesh)
+		{
+			Result.Errors.Add(FString::Printf(
+				TEXT("LODSettings is empty, but StaticMesh has %d LOD(s) and SkeletalMesh has %d LOD(s). Populate LODSettings (or run Build & Bake VAT LODs with Auto-fill from Mesh LODs) instead of silently baking LOD 0 only."),
+				Inspection.StaticMeshLODCount,
+				Inspection.SkeletalMeshLODCount));
+			Result.bSucceeded = false;
+			return Result;
+		}
+
+		// Read-only preview validation via transient copy so ValidateForMultiLODBake never mutates DataAsset.
+		UFluxPrimeAnimationData* PreviewCopy = DuplicateObject<UFluxPrimeAnimationData>(DataAsset, GetTransientPackage());
+		if (!PreviewCopy)
+		{
+			Result.Errors.Add(TEXT("Failed to create transient preview DataAsset to auto-populate LODSettings."));
+			Result.bSucceeded = false;
+			return Result;
+		}
+		TArray<FString> PopulateWarnings;
+		FString PopulateError;
+		if (!PopulateLODSettingsFromMesh(PreviewCopy, PopulateWarnings, PopulateError))
+		{
+			Result.Errors.Add(PopulateError);
+			Result.bSucceeded = false;
+			return Result;
+		}
+		FFluxPrimeVATBakeOptions PreviewOptions = Options;
+		PreviewOptions.bAutoPopulateLODSettingsFromMesh = false;
+		FFluxPrimeVATLODResult PreviewResult = ValidateForMultiLODBake(PreviewCopy, PreviewOptions, bRequireEditorWorld);
+		PreviewResult.Warnings.Append(PopulateWarnings);
+		return PreviewResult;
 	}
 
 	// Base single-LOD validation (PIE, editor world, SkeletalMesh, StaticMesh, AnimSequences, Bone textures, LOD 0 MI, lightmap UV conflict).
@@ -1044,7 +1252,26 @@ FFluxPrimeVATLODResult FFluxPrimeVATLODService::BuildAndBakeLODs(
 	UFluxPrimeAnimationData* DataAsset,
 	const FFluxPrimeVATBakeOptions& Options)
 {
+	TArray<FString> PrePopulateWarnings;
+	if (DataAsset && DataAsset->LODSettings.IsEmpty() && Options.bAutoPopulateLODSettingsFromMesh)
+	{
+		const FFluxPrimeVATLODMeshInspection Inspection = InspectMeshLODCounts(DataAsset);
+		if (Inspection.bHasMultiLODSource)
+		{
+			FString PopulateError;
+			if (!PopulateLODSettingsFromMesh(DataAsset, PrePopulateWarnings, PopulateError))
+			{
+				FFluxPrimeVATLODResult FailResult;
+				FailResult.bSucceeded = false;
+				FailResult.Errors.Add(PopulateError);
+				FailResult.Warnings = MoveTemp(PrePopulateWarnings);
+				return FailResult;
+			}
+		}
+	}
+
 	FFluxPrimeVATLODResult Result = ValidateForMultiLODBake(DataAsset, Options, /*bRequireEditorWorld=*/true);
+	Result.Warnings.Append(PrePopulateWarnings);
 	if (!Result.bSucceeded)
 	{
 		return Result;

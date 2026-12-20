@@ -13,6 +13,15 @@ struct FMeshDescription;
 struct FMeshReductionSettings;
 struct FOverlappingCorners;
 
+struct FLUXPRIMEEDITOR_API FFluxPrimeVATLODMeshInspection
+{
+	int32 StaticMeshLODCount = 0;
+	int32 SkeletalMeshLODCount = 0;
+	bool bHasMultiLODSource = false;
+	bool bStaticSkeletalLODCountMismatch = false;
+	bool bStaticSingleWhileSkeletalMulti = false;
+};
+
 struct FLUXPRIMEEDITOR_API FFluxPrimeVATLODResult
 {
 	FString ToSummary() const;
@@ -38,6 +47,19 @@ struct FLUXPRIMEEDITOR_API FFluxPrimeVATLODResult
 class FLUXPRIMEEDITOR_API FFluxPrimeVATLODService
 {
 public:
+	/** Inspects StaticMesh and SkeletalMesh LOD counts without mutating any asset; safe in headless -NullRHI. */
+	static FFluxPrimeVATLODMeshInspection InspectMeshLODCounts(const UFluxPrimeAnimationData* DataAsset);
+
+	/**
+	 * Populates DataAsset->LODSettings[0..N-1] with PercentTriangles = 1.0f and strictly decreasing ScreenSize
+	 * thresholds from StaticMesh (or SkeletalMesh if StaticMesh has <= 1 LOD, clamped to MAX_STATIC_MESH_LODS).
+	 * Marks DataAsset dirty on success.
+	 */
+	static bool PopulateLODSettingsFromMesh(
+		UFluxPrimeAnimationData* DataAsset,
+		TArray<FString>& OutWarnings,
+		FString& OutError);
+
 	/** Pure read-only pre-flight validation; safe in headless -NullRHI without an editor world. */
 	static FFluxPrimeVATLODResult ValidateForMultiLODBake(
 		const UFluxPrimeAnimationData* DataAsset,

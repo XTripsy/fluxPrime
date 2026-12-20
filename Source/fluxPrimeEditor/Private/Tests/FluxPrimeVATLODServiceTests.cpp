@@ -441,4 +441,108 @@ bool FFluxPrimeVATLODCopyGlobalParamsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeVATLODPopulateFromMeshTest,
+	"FluxPrime.Editor.VATLOD.EmptyLODSettingsAndPopulateFromMesh",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeVATLODPopulateFromMeshTest::RunTest(const FString& Parameters)
+{
+	UStaticMesh* EngineCube = Cast<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube")).TryLoad());
+	if (!TestNotNull(TEXT("Engine Cube loads"), EngineCube))
+	{
+		return false;
+	}
+
+	const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	UPackage* TestPkg = CreatePackage(
+		*FString::Printf(TEXT("/Game/FluxPrimeAutomation/VATLODPopulate_%s"), *Suffix));
+	TestPkg->SetDirtyFlag(false);
+	TestPkg->AddToRoot();
+	ON_SCOPE_EXIT
+	{
+		if (TestPkg)
+		{
+			TestPkg->SetDirtyFlag(false);
+			TestPkg->RemoveFromRoot();
+			TestPkg->MarkAsGarbage();
+		}
+	};
+
+	UStaticMesh* MultiLODMesh = DuplicateObject<UStaticMesh>(EngineCube, TestPkg, TEXT("SM_MultiLOD"));
+	if (!TestNotNull(TEXT("MultiLODMesh duplicated"), MultiLODMesh))
+	{
+		return false;
+	}
+
+	// Author 4 LODs with non-monotonic / duplicate ScreenSizes to prove strict monotonicity sanitization.
+	MultiLODMesh->SetNumSourceModels(4);
+	MultiLODMesh->GetSourceModel(0).ScreenSize = 1.0f;
+	MultiLODMesh->GetSourceModel(1).ScreenSize = 0.5f;
+	MultiLODMesh->GetSourceModel(2).ScreenSize = 0.5f; // Duplicate -> must be strictly reduced
+	MultiLODMesh->GetSourceModel(3).ScreenSize = 0.0f; // Zero -> must be sanitized cleanly
+
+	UFluxPrimeAnimationData* DataAsset = NewObject<UFluxPrimeAnimationData>(TestPkg, TEXT("DA_MultiLOD_VAT"), RF_Public | RF_Standalone);
+	DataAsset->Mode = EAnimToTextureMode::Bone;
+	DataAsset->StaticMesh = MultiLODMesh;
+
+	// 1. InspectMeshLODCounts reports multi-LOD source
+	const FFluxPrimeVATLODMeshInspection Inspection = FFluxPrimeVATLODService::InspectMeshLODCounts(DataAsset);
+	TestEqual(TEXT("InspectMeshLODCounts sees 4 StaticMesh LODs"), Inspection.StaticMeshLODCount, 4);
+	TestTrue(TEXT("bHasMultiLODSource is true"), Inspection.bHasMultiLODSource);
+
+	// 2. Empty LODSettings with multi-LOD mesh MUST NOT silently fall back when bAutoPopulateLODSettingsFromMesh == false
+	FFluxPrimeVATBakeOptions DefaultOptions = FFluxPrimeVATBakeOptions::FromSettings();
+	TestFalse(TEXT("bAutoPopulateLODSettingsFromMesh defaults to false"), DefaultOptions.bAutoPopulateLODSettingsFromMesh);
+	{
+		const FFluxPrimeVATLODResult Result = FFluxPrimeVATLODService::ValidateForMultiLODBake(DataAsset, DefaultOptions);
+		TestFalse(TEXT("Validation rejects silent fallback on multi-LOD mesh"), Result.bSucceeded);
+		TestFalse(TEXT("Did not flag single-LOD fallback"), Result.bUsedSingleLODFallback);
+		TestTrue(TEXT("Explains LODSettings is empty while mesh has multiple LODs"),
+			FluxPrimeVATLODTestPrivate::ContainsSubstring(Result.Errors, TEXT("LODSettings is empty")));
+		TestTrue(TEXT("DataAsset LODSettings was not mutated by ValidateForMultiLODBake"), DataAsset->LODSettings.IsEmpty());
+	}
+
+	// 3. ValidateForMultiLODBake with bAutoPopulateLODSettingsFromMesh == true stays read-only (does not mutate DataAsset)
+	{
+		FFluxPrimeVATBakeOptions AutoOptions = DefaultOptions;
+		AutoOptions.bAutoPopulateLODSettingsFromMesh = true;
+		const FFluxPrimeVATLODResult Result = FFluxPrimeVATLODService::ValidateForMultiLODBake(DataAsset, AutoOptions);
+		TestFalse(TEXT("Preview validation clears the empty-LODSettings error"),
+			FluxPrimeVATLODTestPrivate::ContainsSubstring(Result.Errors, TEXT("LODSettings is empty")));
+		TestTrue(TEXT("Read-only ValidateForMultiLODBake still leaves DataAsset->LODSettings empty"), DataAsset->LODSettings.IsEmpty());
+	}
+
+	// 4. PopulateLODSettingsFromMesh populates 4 entries with PercentTriangles = 1.0f and strictly decreasing ScreenSize (> 0.0001f)
+	TArray<FString> Warnings;
+	FString Error;
+	const bool bPopulated = FFluxPrimeVATLODService::PopulateLODSettingsFromMesh(DataAsset, Warnings, Error);
+	TestTrue(*FString::Printf(TEXT("PopulateLODSettingsFromMesh succeeded (%s)"), *Error), bPopulated);
+	TestEqual(TEXT("Populated 4 LODSettings entries"), DataAsset->LODSettings.Num(), 4);
+	TestTrue(TEXT("DataAsset package marked dirty"), DataAsset->GetOutermost()->IsDirty());
+	for (int32 i = 0; i < DataAsset->LODSettings.Num(); ++i)
+	{
+		TestTrue(*FString::Printf(TEXT("LODSettings[%d].PercentTriangles == 1.0f"), i),
+			FMath::IsNearlyEqual(DataAsset->LODSettings[i].PercentTriangles, 1.0f, KINDA_SMALL_NUMBER));
+		TestTrue(*FString::Printf(TEXT("LODSettings[%d].ScreenSize >= 0.0f"), i),
+			DataAsset->LODSettings[i].ScreenSize >= 0.0f);
+		if (i > 0)
+		{
+			TestTrue(*FString::Printf(TEXT("LODSettings[%d].ScreenSize strictly < prev by > 0.0001f"), i),
+				DataAsset->LODSettings[i].ScreenSize < DataAsset->LODSettings[i - 1].ScreenSize - 0.0001f);
+		}
+	}
+
+	// 5. Single-LOD mesh still uses single-LOD fallback cleanly when LODSettings is empty
+	UStaticMesh* SingleLODMesh = DuplicateObject<UStaticMesh>(EngineCube, TestPkg, TEXT("SM_SingleLOD"));
+	SingleLODMesh->SetNumSourceModels(1);
+	DataAsset->StaticMesh = SingleLODMesh;
+	DataAsset->LODSettings.Reset();
+	{
+		const FFluxPrimeVATLODResult Result = FFluxPrimeVATLODService::ValidateForMultiLODBake(DataAsset, DefaultOptions);
+		TestTrue(TEXT("Single-LOD mesh cleanly falls back to single-LOD validation"), Result.bUsedSingleLODFallback);
+	}
+
+	return true;
+}
+
 #endif
