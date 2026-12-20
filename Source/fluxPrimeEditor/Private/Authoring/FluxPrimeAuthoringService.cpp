@@ -1,8 +1,14 @@
 #include "Authoring/FluxPrimeAuthoringService.h"
 
+#include "AnimToTextureDataAsset.h"
+#include "Animation/AnimSequence.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
+#include "Authoring/FluxPrimeVATBakeService.h"
+#include "Authoring/FluxPrimeVATLODService.h"
 #include "Editor.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Factories/DataAssetFactory.h"
 #include "Factories/MaterialInstanceConstantFactoryNew.h"
@@ -17,6 +23,7 @@
 #include "IAssetTools.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
+#include "MeshDescription.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ObjectTools.h"
@@ -302,8 +309,141 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 		return Result;
 	}
 
+	// Resolve optional mesh, material, texture, and animation sequence inputs BEFORE creating any packages.
+	USkeletalMesh* ResolvedSkeletalMesh = Request.SkeletalMesh.LoadSynchronous();
+	if (!Request.SkeletalMesh.IsNull() && !ResolvedSkeletalMesh)
+	{
+		Result.Error = FString::Printf(TEXT("SkeletalMesh '%s' could not be loaded."), *Request.SkeletalMesh.ToString());
+		return Result;
+	}
+
+	UStaticMesh* ResolvedStaticMesh = Request.StaticMesh.LoadSynchronous();
+	if (!Request.StaticMesh.IsNull() && !ResolvedStaticMesh)
+	{
+		Result.Error = FString::Printf(TEXT("StaticMesh '%s' could not be loaded."), *Request.StaticMesh.ToString());
+		return Result;
+	}
+
+	UMaterialInterface* ExplicitStaticLODBaseMaterial = Request.StaticLODBaseMaterial.LoadSynchronous();
+	if (!Request.StaticLODBaseMaterial.IsNull() && !ExplicitStaticLODBaseMaterial)
+	{
+		Result.Error = FString::Printf(
+			TEXT("StaticLODBaseMaterial '%s' could not be loaded."),
+			*Request.StaticLODBaseMaterial.ToString());
+		return Result;
+	}
+
+	UTexture2D* ResolvedAlbedoTexture = Request.DefaultAlbedoTexture.LoadSynchronous();
+	if (!Request.DefaultAlbedoTexture.IsNull() && !ResolvedAlbedoTexture)
+	{
+		Result.Error = FString::Printf(
+			TEXT("DefaultAlbedoTexture '%s' could not be loaded."),
+			*Request.DefaultAlbedoTexture.ToString());
+		return Result;
+	}
+
+	TArray<UAnimSequence*> ResolvedAnimSequences;
+	ResolvedAnimSequences.Reserve(Request.AnimSequences.Num());
+	for (const TSoftObjectPtr<UAnimSequence>& SeqPtr : Request.AnimSequences)
+	{
+		if (SeqPtr.IsNull())
+		{
+			continue;
+		}
+		UAnimSequence* Seq = SeqPtr.LoadSynchronous();
+		if (!Seq)
+		{
+			Result.Error = FString::Printf(TEXT("AnimSequence '%s' could not be loaded."), *SeqPtr.ToString());
+			return Result;
+		}
+		ResolvedAnimSequences.Add(Seq);
+	}
+
+	const bool bShouldGenerateStaticMesh = Request.bCreateVAT && (ResolvedSkeletalMesh != nullptr) && (ResolvedStaticMesh == nullptr);
+	int32 PlannedLODCount = 1;
+	TArray<FString> PreWarnings;
+
+	if (bShouldGenerateStaticMesh)
+	{
+		const int32 MaxLODs = Request.bMirrorSkeletalMeshLODs ? MAX_STATIC_MESH_LODS : 1;
+		if (!FFluxPrimeVATLODService::ValidateSkeletalMeshForMirroring(
+			ResolvedSkeletalMesh,
+			MaxLODs,
+			PlannedLODCount,
+			PreWarnings,
+			Result.Error))
+		{
+			return Result;
+		}
+		if (!GEditor || GEditor->PlayWorld || !GEditor->GetEditorWorldContext().World())
+		{
+			Result.Error = TEXT("Auto-generating a StaticMesh from SkeletalMesh requires an active editor world outside PIE.");
+			return Result;
+		}
+	}
+	else if (Request.bCreateVAT && ResolvedStaticMesh != nullptr)
+	{
+		const int32 RawStaticLODs = FMath::Max(ResolvedStaticMesh->GetNumLODs(), ResolvedStaticMesh->GetNumSourceModels());
+		PlannedLODCount = FMath::Clamp(RawStaticLODs, 1, MAX_STATIC_MESH_LODS);
+		if (RawStaticLODs > MAX_STATIC_MESH_LODS)
+		{
+			PreWarnings.Add(FString::Printf(
+				TEXT("StaticMesh '%s' has %d LODs; clamping provisioned VAT LODs to MAX_STATIC_MESH_LODS (%d)."),
+				*ResolvedStaticMesh->GetName(),
+				RawStaticLODs,
+				MAX_STATIC_MESH_LODS));
+		}
+
+		// Guard v1 single-material-per-model rule up front for multi-LOD StaticMeshes.
+		if (PlannedLODCount > 1)
+		{
+			int32 LOD0Sections = ResolvedStaticMesh->GetNumSections(0);
+			if (ResolvedStaticMesh->IsMeshDescriptionValid(0))
+			{
+				if (const FMeshDescription* MD0 = ResolvedStaticMesh->GetMeshDescription(0))
+				{
+					LOD0Sections = FMath::Max(LOD0Sections, MD0->PolygonGroups().Num());
+				}
+			}
+			if (LOD0Sections > 1)
+			{
+				Result.Error = FString::Printf(
+					TEXT("StaticMesh '%s' has %d material sections on LOD 0. The current multi-LOD VAT automation version only supports 1 material per model."),
+					*ResolvedStaticMesh->GetName(),
+					LOD0Sections);
+				return Result;
+			}
+		}
+	}
+
+	const bool bUseNonWPOLastLOD = Request.bCreateVAT && Request.bLastLODDisableWPO && PlannedLODCount >= 2;
+	UMaterialInterface* ResolvedStaticLODParent = ExplicitStaticLODBaseMaterial;
+	if (bUseNonWPOLastLOD && !ResolvedStaticLODParent)
+	{
+		if (const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>())
+		{
+			if (!Settings->DefaultStaticLODBaseMaterial.IsNull())
+			{
+				ResolvedStaticLODParent = Settings->DefaultStaticLODBaseMaterial.LoadSynchronous();
+				if (!ResolvedStaticLODParent)
+				{
+					Result.Error = FString::Printf(
+						TEXT("DefaultStaticLODBaseMaterial '%s' in Project Settings could not be loaded."),
+						*Settings->DefaultStaticLODBaseMaterial.ToString());
+					return Result;
+				}
+			}
+		}
+		if (!ResolvedStaticLODParent)
+		{
+			Result.Error = TEXT("bLastLODDisableWPO is enabled for a multi-LOD draft, but neither StaticLODBaseMaterial nor Project Settings DefaultStaticLODBaseMaterial is assigned.");
+			return Result;
+		}
+	}
+
 	const FString StateAssetName = TEXT("DA_") + Request.Name + TEXT("_State");
 	const FString IdentityAssetName = TEXT("DA_") + Request.Name + TEXT("_Identity");
+	const FString StaticMeshAssetName = TEXT("SM_") + Request.Name;
 	TArray<FString> DestinationPackages = {
 		Request.PackagePath / StateAssetName,
 		Request.PackagePath / IdentityAssetName
@@ -314,12 +454,33 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 	{
 		VATTargets = FluxPrimeAuthoringPrivate::BuildVATBundleTargets(Request.PackagePath, Request.Name, Request.bUseVATSubfolder);
 		VATTargets.AppendPackages(DestinationPackages);
+
+		if (bShouldGenerateStaticMesh)
+		{
+			DestinationPackages.Add(Request.PackagePath / StaticMeshAssetName);
+		}
+
+		for (int32 LODIndex = 1; LODIndex < PlannedLODCount; ++LODIndex)
+		{
+			const FString LODFolder = VATTargets.SharedOutputFolder / FString::Printf(TEXT("LOD%d"), LODIndex);
+			const bool bIsNonWPO = bUseNonWPOLastLOD && (LODIndex == PlannedLODCount - 1);
+			if (!bIsNonWPO)
+			{
+				DestinationPackages.Add(LODFolder / FString::Printf(TEXT("TX_%s_BoneWeight_LOD%d"), *Request.Name, LODIndex));
+			}
+			const FString MIName = bIsNonWPO
+				? FString::Printf(TEXT("MI_%s_VAT_LOD%d_NoWPO"), *Request.Name, LODIndex)
+				: FString::Printf(TEXT("MI_%s_VAT_LOD%d"), *Request.Name, LODIndex);
+			DestinationPackages.Add(LODFolder / MIName);
+		}
 	}
 
 	if (!FFluxPrimeAuthoringService::ValidateDestinationPackages(DestinationPackages, Result.Error))
 	{
 		return Result;
 	}
+
+	Result.Warnings.Append(PreWarnings);
 
 	UMaterialInterface* VATBaseMaterial = nullptr;
 	if (Request.bCreateVAT)
@@ -353,6 +514,16 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 			Result.CreatedAssets.Add(Asset);
 		}
 		return Asset;
+	};
+
+	auto RollbackDraft = [&Result]() -> FFluxPrimeAuthoringResult
+	{
+		FFluxPrimeAuthoringService::RollbackCreatedAssets(
+			Result.CreatedAssets,
+			Result.RemainingPaths,
+			Result.Error,
+			TEXT("Draft creation failed. Operation-owned partial assets were scheduled for cleanup."));
+		return Result;
 	};
 
 	UClass* IdentityClass = nullptr;
@@ -391,11 +562,120 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 		Animation = FluxPrimeAuthoringPrivate::CreateVATBundleAssets(Tools, VATTargets, VATBaseMaterial, Result.CreatedAssets);
 	}
 
-	bool bReferenceFailed = false;
-	if (Identity && Animation)
+	if (!State || !Identity || (Request.bCreateVAT && !Animation))
 	{
-		TArray<FFluxPrimeConfigReference> References;
-		Identity->GetConfigurationReferences(References);
+		return RollbackDraft();
+	}
+
+	// Auto-generate SM_<Name> from SkeletalMesh when requested and wire all DA_<Name>_VAT fields + VAT/LOD0..N/ assets.
+	if (Request.bCreateVAT && Animation)
+	{
+		TArray<float> MirroredScreenSizes;
+		if (bShouldGenerateStaticMesh)
+		{
+			const UFluxPrimeEditorSettings* Settings = GetDefault<UFluxPrimeEditorSettings>();
+			const bool bGenLM = Settings ? Settings->bDefaultVATGenerateLightmapUVs : true;
+			const int32 LMIndex = Settings ? Settings->DefaultVATLightmapUVIndex : 2;
+			TArray<FString> MirrorWarnings;
+			FString MirrorError;
+			UStaticMesh* GeneratedMesh = FFluxPrimeVATLODService::MirrorSkeletalMeshToStaticMesh(
+				ResolvedSkeletalMesh,
+				Request.PackagePath,
+				StaticMeshAssetName,
+				Request.bMirrorSkeletalMeshLODs,
+				/*UVChannel=*/1,
+				Request.bLastLODDisableWPO,
+				bGenLM,
+				LMIndex,
+				Result.CreatedAssets,
+				MirroredScreenSizes,
+				MirrorWarnings,
+				MirrorError);
+			Result.Warnings.Append(MirrorWarnings);
+			if (!GeneratedMesh)
+			{
+				Result.Error = MirrorError;
+				return RollbackDraft();
+			}
+			ResolvedStaticMesh = GeneratedMesh;
+		}
+
+		Animation->Modify();
+		Animation->Mode = EAnimToTextureMode::Bone;
+		Animation->SkeletalMesh = ResolvedSkeletalMesh;
+		Animation->SkeletalLODIndex = 0;
+		Animation->StaticMesh = ResolvedStaticMesh;
+		Animation->StaticLODIndex = 0;
+		Animation->UVChannel = 1;
+		Animation->bLastLODDisableWPO = Request.bLastLODDisableWPO;
+		if (ExplicitStaticLODBaseMaterial)
+		{
+			Animation->StaticLODBaseMaterial = ExplicitStaticLODBaseMaterial;
+		}
+
+		if (!ResolvedAnimSequences.IsEmpty())
+		{
+			Animation->AnimSequences.Reset();
+			for (UAnimSequence* Seq : ResolvedAnimSequences)
+			{
+				FAnimToTextureAnimSequenceInfo SeqInfo;
+				SeqInfo.bEnabled = true;
+				SeqInfo.AnimSequence = Seq;
+				Animation->AnimSequences.Add(SeqInfo);
+			}
+		}
+
+		if (bShouldGenerateStaticMesh && !MirroredScreenSizes.IsEmpty())
+		{
+			Animation->LODSettings.SetNum(MirroredScreenSizes.Num());
+			for (int32 LODIndex = 0; LODIndex < MirroredScreenSizes.Num(); ++LODIndex)
+			{
+				Animation->LODSettings[LODIndex].PercentTriangles = 1.0f;
+				Animation->LODSettings[LODIndex].ScreenSize = MirroredScreenSizes[LODIndex];
+			}
+		}
+		else if (ResolvedStaticMesh != nullptr && PlannedLODCount > 1)
+		{
+			TArray<FString> PopWarnings;
+			FString PopError;
+			if (!FFluxPrimeVATLODService::PopulateLODSettingsFromMesh(Animation, PopWarnings, PopError))
+			{
+				Result.Error = PopError;
+				return RollbackDraft();
+			}
+			Result.Warnings.Append(PopWarnings);
+		}
+
+		// Provision VAT/LOD0..N/ (TX_*_BoneWeight_LOD<n>, MI_*_VAT_LOD<n> / _NoWPO), apply DefaultAlbedoTexture,
+		// and bind all Material Slots & Sections on ResolvedStaticMesh even when AnimSequences is empty or !bAutoBakeVAT.
+		if (PlannedLODCount > 1 || ResolvedAlbedoTexture != nullptr || ResolvedStaticMesh != nullptr)
+		{
+			FFluxPrimeVATLODProvisionRequest ProvReq;
+			ProvReq.DataAsset = Animation;
+			ProvReq.StaticMesh = ResolvedStaticMesh;
+			ProvReq.AnimatedLODBaseMaterialOverride = VATBaseMaterial;
+			ProvReq.StaticLODBaseMaterialOverride = ResolvedStaticLODParent;
+			ProvReq.DefaultAlbedoTexture = ResolvedAlbedoTexture;
+			ProvReq.bBindStaticMeshSlots = (ResolvedStaticMesh != nullptr);
+
+			const FFluxPrimeVATLODProvisionResult ProvRes = FFluxPrimeVATLODService::ProvisionVATLODAssets(
+				ProvReq,
+				Result.CreatedAssets);
+			Result.Warnings.Append(ProvRes.Warnings);
+			if (!ProvRes.bSucceeded)
+			{
+				Result.Error = ProvRes.Error;
+				return RollbackDraft();
+			}
+		}
+	}
+
+	// Wire Animation and Mesh slots on DA_<Name>_Identity via neutral GetConfigurationReferences/SetConfigurationReference.
+	TArray<FFluxPrimeConfigReference> References;
+	Identity->GetConfigurationReferences(References);
+
+	if (Animation)
+	{
 		const bool bHasAnimationSlot = References.ContainsByPredicate(
 			[](const FFluxPrimeConfigReference& Reference)
 			{
@@ -407,27 +687,62 @@ FFluxPrimeAuthoringResult FFluxPrimeAuthoringService::CreateDraft(const FFluxPri
 			if (!Identity->SetConfigurationReference(FName(TEXT("Animation")), Animation, ReferenceError))
 			{
 				Result.Error = ReferenceError;
-				bReferenceFailed = true;
+				return RollbackDraft();
 			}
 		}
 	}
 
-	if (!State || !Identity || bReferenceFailed || (Request.bCreateVAT && !Animation))
+	if (ResolvedStaticMesh)
 	{
-		FFluxPrimeAuthoringService::RollbackCreatedAssets(
-			Result.CreatedAssets,
-			Result.RemainingPaths,
-			Result.Error,
-			TEXT("Draft creation failed. Operation-owned partial assets were scheduled for cleanup."));
-		return Result;
+		const bool bHasMeshSlot = References.ContainsByPredicate(
+			[](const FFluxPrimeConfigReference& Reference)
+			{
+				return Reference.Slot == FName(TEXT("Mesh"));
+			});
+		if (bHasMeshSlot)
+		{
+			FString ReferenceError;
+			if (!Identity->SetConfigurationReference(FName(TEXT("Mesh")), ResolvedStaticMesh, ReferenceError))
+			{
+				Result.Error = ReferenceError;
+				return RollbackDraft();
+			}
+		}
 	}
 
 	Identity->Modify();
 	Identity->Identity = FName(*Request.Name);
 	Identity->StateIdentity = State;
+
+	// Optional immediate auto-bake when AnimSequences is non-empty AND bAutoBakeVAT is requested.
+	if (Request.bCreateVAT && Animation && !ResolvedAnimSequences.IsEmpty() && Request.bAutoBakeVAT)
+	{
+		const FFluxPrimeVATLODResult BakeResult = FFluxPrimeVATLODService::BuildAndBakeLODs(
+			Animation,
+			FFluxPrimeVATBakeOptions::FromSettings());
+		for (UObject* BakeCreated : BakeResult.CreatedAssets)
+		{
+			if (BakeCreated)
+			{
+				Result.CreatedAssets.AddUnique(BakeCreated);
+			}
+		}
+		Result.Warnings.Append(BakeResult.Warnings);
+		if (!BakeResult.bSucceeded)
+		{
+			Result.Error = FString::Printf(
+				TEXT("Auto-bake failed after creating draft: %s"),
+				*FString::Join(BakeResult.Errors, TEXT("; ")));
+			return RollbackDraft();
+		}
+	}
+
 	for (UObject* Asset : Result.CreatedAssets)
 	{
-		Asset->MarkPackageDirty();
+		if (Asset)
+		{
+			Asset->MarkPackageDirty();
+		}
 	}
 	Result.bSucceeded = true;
 	return Result;

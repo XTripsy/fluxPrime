@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Authoring/FluxPrimeAuthoringService.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
@@ -616,6 +617,156 @@ bool FFluxPrimeCreateVATBundleTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("No assets created on override failure"), Result.CreatedAssets.IsEmpty());
 		TestFalse(TEXT("No DA_*_VAT package exists"),
 			FPackageName::DoesPackageExist(Request.PackagePath / (TEXT("DA_") + Request.Name + TEXT("_VAT"))));
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeDraftMultiLODStaticMeshAndRollbackTest,
+	"FluxPrime.Editor.Authoring.DraftMultiLODStaticMeshAndCollision",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FFluxPrimeDraftMultiLODStaticMeshAndRollbackTest::RunTest(const FString& Parameters)
+{
+	UStaticMesh* EngineCube = Cast<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube")).TryLoad());
+	UMaterialInterface* EngineBase = Cast<UMaterialInterface>(
+		FSoftObjectPath(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")).TryLoad());
+	if (!TestNotNull(TEXT("Engine Cube loads"), EngineCube) || !TestNotNull(TEXT("Engine BasicShapeMaterial loads"), EngineBase))
+	{
+		return false;
+	}
+
+	const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	UPackage* FixturePkg = CreatePackage(*FString::Printf(TEXT("/Game/FluxPrimeAutomation/DraftMultiLODFix_%s"), *Suffix));
+	FixturePkg->AddToRoot();
+	ON_SCOPE_EXIT
+	{
+		if (FixturePkg)
+		{
+			FixturePkg->SetDirtyFlag(false);
+			FixturePkg->RemoveFromRoot();
+			FixturePkg->MarkAsGarbage();
+		}
+	};
+
+	UStaticMesh* MultiLODMesh = DuplicateObject<UStaticMesh>(EngineCube, FixturePkg, TEXT("SM_SuppliedMulti"));
+	MultiLODMesh->SetNumSourceModels(3);
+	MultiLODMesh->GetSourceModel(0).ScreenSize = 1.0f;
+	MultiLODMesh->GetSourceModel(1).ScreenSize = 0.5f;
+	MultiLODMesh->GetSourceModel(2).ScreenSize = 0.15f;
+
+	const FString Folder = TEXT("/Game/FluxPrimeAutomation");
+
+	// 1. Multi-LOD StaticMesh + bLastLODDisableWPO creates full VAT/LOD0..2/, syncs StaticMesh to BOTH DA_*_VAT and DA_*_Identity, and wires all 3 slots even with empty AnimSequences.
+	{
+		FFluxPrimeDraftRequest Request;
+		Request.PackagePath = Folder;
+		Request.Name = TEXT("MultiDraft_") + Suffix;
+		Request.bCreateVAT = true;
+		Request.bUseVATSubfolder = true;
+		Request.VATBaseMaterialOverride = EngineBase;
+		Request.StaticMesh = MultiLODMesh;
+		Request.bLastLODDisableWPO = true;
+		Request.StaticLODBaseMaterial = EngineBase;
+		Request.bAutoBakeVAT = false;
+
+		const FFluxPrimeAuthoringResult Result = FFluxPrimeAuthoringService::CreateDraft(Request);
+		ON_SCOPE_EXIT
+		{
+			if (!Result.CreatedAssets.IsEmpty())
+			{
+				ObjectTools::DeleteObjectsUnchecked(Result.CreatedAssets);
+			}
+		};
+
+		TestTrue(*FString::Printf(TEXT("Multi-LOD CreateDraft succeeded (%s)"), *Result.Error), Result.bSucceeded);
+		// 2 (State+Identity) + 5 (Base VAT bundle) + 2 (LOD1 TX+MI) + 1 (LOD2 NoWPO MI) = 10 created assets
+		TestEqual(TEXT("Created 10 assets (State, Identity, VAT, 2 shared TX, LOD0 TX+MI, LOD1 TX+MI, LOD2 NoWPO MI)"),
+			Result.CreatedAssets.Num(), 10);
+
+		UFluxPrimeBaseEntityConfiguration* Identity = nullptr;
+		UFluxPrimeAnimationData* VAT = nullptr;
+		for (UObject* Obj : Result.CreatedAssets)
+		{
+			if (auto* Id = Cast<UFluxPrimeBaseEntityConfiguration>(Obj)) Identity = Id;
+			else if (auto* Anim = Cast<UFluxPrimeAnimationData>(Obj)) VAT = Anim;
+		}
+
+		if (TestNotNull(TEXT("Identity created"), Identity) && TestNotNull(TEXT("VAT created"), VAT))
+		{
+			TestEqual(TEXT("DA_*_VAT->StaticMesh synced to supplied mesh"), VAT->StaticMesh.Get(), MultiLODMesh);
+			TestEqual(TEXT("DA_*_Identity->Mesh synced to supplied mesh"), Identity->Mesh.Get(), MultiLODMesh);
+			TestEqual(TEXT("DA_*_VAT->UVChannel is 1"), VAT->UVChannel, 1);
+			TestEqual(TEXT("DA_*_VAT->LODSettings populated with 3 entries"), VAT->LODSettings.Num(), 3);
+			TestTrue(TEXT("DA_*_VAT->bLastLODDisableWPO preserved"), VAT->bLastLODDisableWPO);
+			TestNotNull(TEXT("LOD1 BoneWeight provisioned"), VAT->LODSettings[1].BoneWeightTexture.LoadSynchronous());
+			TestNotNull(TEXT("LOD1 MI provisioned"), VAT->LODSettings[1].MaterialInstance.LoadSynchronous());
+			TestTrue(TEXT("LOD2 NoWPO has no BoneWeight"), VAT->LODSettings[2].BoneWeightTexture.IsNull());
+			TestNotNull(TEXT("LOD2 NoWPO MI provisioned"), VAT->LODSettings[2].MaterialInstance.LoadSynchronous());
+
+			TestEqual(TEXT("MultiLODMesh has 3 material slots wired"), MultiLODMesh->GetStaticMaterials().Num(), 3);
+			for (int32 LODIdx = 0; LODIdx < 3; ++LODIdx)
+			{
+				TestEqual(*FString::Printf(TEXT("MultiLODMesh LOD %d section 0 points to slot %d"), LODIdx, LODIdx),
+					MultiLODMesh->GetSectionInfoMap().Get(LODIdx, 0).MaterialIndex, LODIdx);
+			}
+		}
+	}
+
+	// 2. Pre-check collision on VAT/LOD1/MI_* rejects entire draft with 0 created assets
+	{
+		const FString Name = TEXT("MultiCol_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		const FString OccupiedLOD1 = Folder / TEXT("VAT/LOD1") / FString::Printf(TEXT("MI_%s_VAT_LOD1"), *Name);
+		UPackage* Occupied = NewObject<UPackage>(nullptr, *OccupiedLOD1, RF_Transient);
+		UFluxPrimeAnimationData* Placeholder = NewObject<UFluxPrimeAnimationData>(Occupied);
+		ON_SCOPE_EXIT
+		{
+			if (Occupied)
+			{
+				Occupied->MarkAsGarbage();
+			}
+		};
+
+		FFluxPrimeDraftRequest Request;
+		Request.PackagePath = Folder;
+		Request.Name = Name;
+		Request.bCreateVAT = true;
+		Request.bUseVATSubfolder = true;
+		Request.VATBaseMaterialOverride = EngineBase;
+		Request.StaticMesh = MultiLODMesh;
+
+		const FFluxPrimeAuthoringResult Result = FFluxPrimeAuthoringService::CreateDraft(Request);
+		TestFalse(TEXT("Collision on VAT/LOD1 MI rejects whole draft"), Result.bSucceeded);
+		TestTrue(TEXT("Zero assets created on LOD1 collision"), Result.CreatedAssets.IsEmpty());
+		TestTrue(TEXT("Occupied placeholder remains valid"), IsValid(Placeholder));
+	}
+
+	// 3. Missing StaticLODBaseMaterial when bLastLODDisableWPO = true on multi-LOD rejects before creating any asset
+	{
+		UFluxPrimeEditorSettings* Settings = GetMutableDefault<UFluxPrimeEditorSettings>();
+		const TSoftObjectPtr<UMaterialInterface> SavedStaticLOD = Settings ? Settings->DefaultStaticLODBaseMaterial : TSoftObjectPtr<UMaterialInterface>();
+		if (Settings)
+		{
+			Settings->DefaultStaticLODBaseMaterial.Reset();
+		}
+		ON_SCOPE_EXIT
+		{
+			if (Settings)
+			{
+				Settings->DefaultStaticLODBaseMaterial = SavedStaticLOD;
+			}
+		};
+
+		FFluxPrimeDraftRequest Request;
+		Request.PackagePath = Folder;
+		Request.Name = TEXT("NoWPOFail_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		Request.bCreateVAT = true;
+		Request.VATBaseMaterialOverride = EngineBase;
+		Request.StaticMesh = MultiLODMesh;
+		Request.bLastLODDisableWPO = true;
+
+		const FFluxPrimeAuthoringResult Result = FFluxPrimeAuthoringService::CreateDraft(Request);
+		TestFalse(TEXT("Missing StaticLODBaseMaterial rejected up front"), Result.bSucceeded);
+		TestTrue(TEXT("Zero assets created when StaticLODBaseMaterial missing"), Result.CreatedAssets.IsEmpty());
 	}
 
 	return true;
