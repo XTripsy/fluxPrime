@@ -37,6 +37,10 @@ public class fluxPrimeEditor : ModuleRules
 				"Json",
 				"Projects",
 				"AnimToTextureEditor",
+				"MeshDescription",
+				"StaticMeshDescription",
+				"MeshUtilitiesCommon",
+				"MeshReductionInterface",
 			}
 			);
 	}
