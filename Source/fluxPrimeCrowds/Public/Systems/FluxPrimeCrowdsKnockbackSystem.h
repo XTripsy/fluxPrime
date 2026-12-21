@@ -3,7 +3,6 @@
 #include "CoreMinimal.h"
 #include "fluxPrime.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
-#include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Framework/Systems/FluxPrimeBaseSystem.h"
 #include "FluxPrimeCrowdsKnockbackSystem.generated.h"
@@ -31,6 +30,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataVelocityConfig;
+};
+
+struct FFluxPrimeCrowdsKnockbackResult
+{
+	FVector AppliedVelocityDelta = FVector::ZeroVector;
 };
 
 USTRUCT(BlueprintType)
@@ -63,14 +67,12 @@ public:
 
 		const int32 countData = dataStores.Num();
 		EntityDataHealthID.Init(INDEX_NONE, countData);
-		EntityDataDamageTakenID.Init(INDEX_NONE, countData);
-		EntityDataConditionAliveID.Init(INDEX_NONE, countData);
 		EntityDataVelocityID.Init(INDEX_NONE, countData);
 
 		if (!IsAllDataValid)
 		{
 			UE_LOG(LogFluxPrime, Error,
-				TEXT("KNOCKBACK SYSTEM :: requires valid Health, DamageTaken, ConditionAlive and Velocity bindings."));
+				TEXT("KNOCKBACK SYSTEM :: requires valid Health and Velocity bindings."));
 			return;
 		}
 
@@ -82,22 +84,22 @@ public:
 		}
 	}
 
-	void ApplyHitKnockback(
+	FFluxPrimeCrowdsKnockbackResult ApplyHitKnockback(
 		TArray<FFluxPrimeArchetypeDataStore>& dataStores,
 		int32 archetypeIndex,
 		int32 rowIndex,
 		const FVector& hitDirection,
 		int32 maxHealth)
 	{
-		if (!IsAllDataValid || !dataStores.IsValidIndex(archetypeIndex)) return;
+		if (!IsAllDataValid || !dataStores.IsValidIndex(archetypeIndex)) return {};
 
 		FFluxPrimeArchetypeDataStore& store = dataStores[archetypeIndex];
-		if (rowIndex < 0 || rowIndex >= store.GetActiveEntityCount()) return;
+		if (rowIndex < 0 || rowIndex >= store.GetActiveEntityCount()) return {};
 
 		if (!EntityDataHealthID.IsValidIndex(archetypeIndex)
 			|| !EntityDataVelocityID.IsValidIndex(archetypeIndex))
 		{
-			return;
+			return {};
 		}
 
 		const int16 healthID = EntityDataHealthID[archetypeIndex];
@@ -108,44 +110,38 @@ public:
 			|| rowIndex >= store.GetElementCount(healthID)
 			|| rowIndex >= store.GetElementCount(velocityID))
 		{
-			return;
+			return {};
 		}
 
 		const auto* health = reinterpret_cast<const FFluxPrimeWrapperInt16*>(store.GetRawBufferData(healthID));
 		auto* velocity = reinterpret_cast<FVector*>(store.GetRawBufferData(velocityID));
-		if (!health || !velocity) return;
+		if (!health || !velocity) return {};
 
 		const int32 preHitHealth = static_cast<int32>(health[rowIndex].ValueInt16);
-		if (preHitHealth <= 0) return;
-
-		if (preHitHealth <= 0)
-		{
-			velocity[rowIndex] = FVector::ZeroVector;
-			return;
-		}
-
-		if (maxHealth <= 0 || hitDirection.ContainsNaN()) return;
+		if (preHitHealth <= 0 || maxHealth <= 0 || hitDirection.ContainsNaN()) return {};
 
 		const FVector dir2D = hitDirection.GetSafeNormal2D();
-		if (dir2D.IsNearlyZero()) return;
+		if (dir2D.IsNearlyZero()) return {};
 
 		const float impulseSpeed = ComputeHealthScaledSpeed(preHitHealth, maxHealth);
-		if (impulseSpeed <= 0.0f) return;
+		if (impulseSpeed <= 0.0f) return {};
 
 		if (velocity[rowIndex].ContainsNaN())
 		{
 			velocity[rowIndex] = FVector::ZeroVector;
 		}
 
+		const FVector baselineVelocity = velocity[rowIndex];
 		velocity[rowIndex] += dir2D * static_cast<double>(impulseSpeed);
 		velocity[rowIndex] = velocity[rowIndex].GetClampedToMaxSize2D(static_cast<double>(MaxKnockbackSpeed));
+		return { FVector(velocity[rowIndex].X - baselineVelocity.X, velocity[rowIndex].Y - baselineVelocity.Y, 0.0) };
 	}
 
 	UPROPERTY(EditAnywhere)
 	FKnockbackSystemDataTagConfig DataTagConfig;
 
 	UPROPERTY(EditAnywhere, Category = "Knockback", meta = (ClampMin = "0", Units = "cm/s"))
-	float BaseSpeed = 600.0f;
+	float BaseSpeed = 1000.0f;
 
 	UPROPERTY(EditAnywhere, Category = "Knockback", meta = (ClampMin = "0"))
 	float MinMultiplier = 1.0f;
@@ -157,7 +153,7 @@ public:
 	float CurveExp = 1.0f;
 
 	UPROPERTY(EditAnywhere, Category = "Knockback", meta = (ClampMin = "0", Units = "cm/s"))
-	float MaxKnockbackSpeed = 1200.0f;
+	float MaxKnockbackSpeed = 1600.0f;
 
 private:
 	float ComputeHealthScaledSpeed(const int32 effectiveHP, const int32 maxHealth) const
@@ -182,5 +178,5 @@ private:
 		return FMath::Clamp(BaseSpeed * multiplier, 0.0f, MaxKnockbackSpeed);
 	}
 
-	TArray<int16> EntityDataHealthID, EntityDataDamageTakenID, EntityDataConditionAliveID, EntityDataVelocityID;
+	TArray<int16> EntityDataHealthID, EntityDataVelocityID;
 };

@@ -103,6 +103,7 @@ public:
 				if (!entityDataConditionAlive[index].ValueBool && entityDataRequestBackToPool[index].ValueBool)
 				{
 					SwapCrowdsData(dataStore, index, lastIndex);
+					if (OnRowRemoved) OnRowRemoved(indexDataID, index, lastIndex);
 					if (index != lastIndex && RelocatePresentation) RelocatePresentation(indexDataID, lastIndex, index);
 					--lastIndex;
 				}
@@ -118,6 +119,8 @@ public:
 
 	/** Called synchronously after a row move: archetype, source row, destination row. */
 	TFunction<void(int32, int32, int32)> RelocatePresentation;
+	/** Archetype, removed slot, and previous tail (equal for tail-only removal). */
+	TFunction<void(int32, int32, int32)> OnRowRemoved;
 
 private:
 	void SwapCrowdsData(FFluxPrimeArchetypeDataStore& dataStore, int32 currentIndex, int32 lastIndex)

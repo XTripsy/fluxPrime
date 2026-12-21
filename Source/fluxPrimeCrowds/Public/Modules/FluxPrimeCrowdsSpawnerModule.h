@@ -129,6 +129,7 @@ struct FFluxPrimeCrowdsSpawnerComponentContext
 	FRotator rotation;
 	FGameplayTag newState;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
+	TFunction<void(int32, int32)> resetPresentation;
 };
 
 USTRUCT(BlueprintType)
@@ -408,6 +409,7 @@ private:
 		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataStartTimeAnimationID[indexDataID]))[indexSelected].ValueFloat = 0.0f;
 		reinterpret_cast<FFluxPrimeWrapperFloat*>(dataStore.GetRawBufferData(EntityDataPreviousAnimationFrameID[indexDataID]))[indexSelected].ValueFloat = -1.0f;
 		ResetRowForReuse(dataStore, indexDataID, indexSelected);
+		if (context.resetPresentation) context.resetPresentation(indexDataID, indexSelected);
 		return true;
 	}
 

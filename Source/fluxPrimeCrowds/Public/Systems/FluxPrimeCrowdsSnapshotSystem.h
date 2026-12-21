@@ -96,6 +96,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeSnapshotSystemContext
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
 	FOnFluxPrimePayload* onOutboundPayload = nullptr;
 	bool hasAuthority = false;
+	TFunction<void(int32, int32)> ResetClientReaction;
 };
 
 /**
@@ -114,6 +115,59 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSnapshotSystem : public FFluxPrimeSna
 	GENERATED_BODY()
 	
 public:
+	void SetInterpolationSampleGap(float MaxGap) { MaxReactionSampleGap = MaxGap; }
+
+	int32 FindReactionRow(const FFluxPrimeArchetypeDataStore& Store, int32 Archetype, const FVector& Position,
+		float MaxDistance, float AmbiguityMargin) const
+	{
+		const int16 LocationID = BufferID(EntityDataCurrentWaypointLocationID, Archetype);
+		const int16 AliveID = BufferID(EntityDataConditionAliveID, Archetype);
+		if (!Store.IsValidBufferIndex(LocationID) || Position.ContainsNaN()
+			|| !FMath::IsFinite(MaxDistance) || MaxDistance <= 0.f) return INDEX_NONE;
+
+		const auto* Locations = reinterpret_cast<const FVector*>(Store.GetRawBufferData(LocationID));
+		const auto* Alive = Store.IsValidBufferIndex(AliveID)
+			? reinterpret_cast<const FFluxPrimeWrapperBool*>(Store.GetRawBufferData(AliveID)) : nullptr;
+		const auto* AwaitingRows = PendingCompactionRows.IsValidIndex(Archetype) ? &PendingCompactionRows[Archetype] : nullptr;
+		int32 Count = FMath::Min(Store.GetActiveEntityCount(), Store.GetElementCount(LocationID));
+		if (Alive) Count = FMath::Min(Count, Store.GetElementCount(AliveID));
+		if (!Locations) return INDEX_NONE;
+
+		const int16 ArrivalID = BufferID(EntityDataSnapshotConsumedTimeID, Archetype);
+		const int16 SampleID = BufferID(EntityDataSnapshotSampleTimeID, Archetype);
+		const auto* Arrivals = Store.GetElementCount(ArrivalID) >= Count
+			? reinterpret_cast<const FFluxPrimeWrapperFloat*>(Store.GetRawBufferData(ArrivalID)) : nullptr;
+		const auto* Samples = Store.GetElementCount(SampleID) >= Count
+			? reinterpret_cast<const FFluxPrimeWrapperFloat*>(Store.GetRawBufferData(SampleID)) : nullptr;
+		const double OldestArrival = GetSampleArrivalTime() - MaxReactionSampleGap;
+		const double MaxDistanceSquared = FMath::Square(double(MaxDistance));
+		double BestSquared = TNumericLimits<double>::Max();
+		double SecondSquared = TNumericLimits<double>::Max();
+		int32 BestRow = INDEX_NONE;
+		for (int32 Row = 0; Row < Count; ++Row)
+		{
+			if ((Alive && !Alive[Row].ValueBool) || (AwaitingRows && AwaitingRows->IsValidIndex(Row) && (*AwaitingRows)[Row])) continue;
+			if (Samples && Arrivals && Samples[Row].ValueFloat > 0.f && Arrivals[Row].ValueFloat < OldestArrival) continue;
+			const double DistanceSquared = FVector::DistSquared(Position, Locations[Row]);
+			if (!FMath::IsFinite(DistanceSquared) || DistanceSquared > MaxDistanceSquared) continue;
+
+			if (DistanceSquared < BestSquared)
+			{
+				SecondSquared = BestSquared;
+				BestSquared = DistanceSquared;
+				BestRow = Row;
+			}
+			else
+			{
+				SecondSquared = FMath::Min(SecondSquared, DistanceSquared);
+			}
+		}
+		const double Margin = FMath::IsFinite(AmbiguityMargin) ? FMath::Max(AmbiguityMargin, 0.f) : 0.0;
+		if (SecondSquared <= MaxDistanceSquared && (SecondSquared == BestSquared
+			|| FMath::Sqrt(SecondSquared) - FMath::Sqrt(BestSquared) < Margin)) return INDEX_NONE;
+		return BestRow;
+	}
+
 	virtual void ValidateConfiguration(const FFluxPrimeConfigurationView& View,
 		TArray<FFluxPrimeConfigDiagnostic>& Out) const override
 	{
@@ -153,6 +207,10 @@ private:
 	};
 
 	TArray<FArchetypeView> ArchetypeViews;
+	TFunction<void(int32, int32)> ResetClientReaction;
+	/** A generation can arrive in several sparse batches. Old positions cannot identify moved rows. */
+	TArray<TBitArray<>> PendingCompactionRows;
+	float MaxReactionSampleGap = 1.5f;
 
 	/** Reused payload instance: arrays keep capacity, so a steady-state tick does not allocate. */
 	FInstancedStruct PayloadInstance;
@@ -352,6 +410,8 @@ protected:
 		Animation = nullptr;
 		PlaybackViews.Reset();
 		const int32 archetypeCount = Context.DataStores ? Context.DataStores->Num() : 0;
+		PendingCompactionRows.Reset();
+		if (!bAuthority && ResetClientReaction) PendingCompactionRows.SetNum(archetypeCount);
 
 		EntityDataIdID.Init(INDEX_NONE, archetypeCount);
 		EntityDataCellIdID.Init(INDEX_NONE, archetypeCount);
@@ -533,6 +593,7 @@ protected:
 			FFluxPrimeArchetypeDataStore& dataStore = DataStores[archetype];
 			const int32 activeCount = FMath::Clamp(dataStore.GetActiveEntityCount(), 0,
 				GetBufferRowLimit(dataStore, archetype));
+			if (PendingCompactionRows.IsValidIndex(archetype)) PendingCompactionRows[archetype].Init(true, activeCount);
 			if (activeCount <= 0) continue;
 
 			const FVector* waypoints = TryGetVectorBuffer(dataStore, BufferID(EntityDataCurrentWaypointLocationID, archetype));
@@ -546,6 +607,7 @@ protected:
 
 			for (int32 i = 0; i < activeCount; ++i)
 			{
+				if (ResetClientReaction) ResetClientReaction(archetype, i);
 				if (Animation && !bAuthority) PlaybackViews[archetype].Invalidate(i);
 				if (prevLocations && waypoints) prevLocations[i] = waypoints[i];
 				if (prevRotations && targetRotations) prevRotations[i] = targetRotations[i];
@@ -589,13 +651,14 @@ protected:
 		// Counts repeat in every batch. Only invalidate rows crossing the active boundary.
 		for (int32 index = 0; index < counts.Num(); ++index)
 		{
-			if (Animation && !bAuthority)
+			if (!bAuthority && (Animation || ResetClientReaction))
 			{
 				const int32 OldCount = FMath::Clamp(DataStores[index].GetActiveEntityCount(), 0, GetApplyRowLimit(DataStores[index], index));
 				const int32 End = FMath::Max(OldCount, counts[index]);
 				for (int32 Row = FMath::Min(OldCount, counts[index]); Row < End; ++Row)
 				{
-					PlaybackViews[index].Invalidate(Row);
+					if (Animation) PlaybackViews[index].Invalidate(Row);
+					if (ResetClientReaction) ResetClientReaction(index, Row);
 				}
 			}
 			DataStores[index].SetActiveEntityCount(counts[index]);
@@ -638,6 +701,7 @@ protected:
 
 			const bool bHasInterpolationState = sampleTime && interval && arrivalTime
 				&& prevLocation && prevRotation && targetRotation;
+			bool bDiscontinuous = false;
 
 			if (bHasInterpolationState)
 			{
@@ -645,9 +709,21 @@ protected:
 				interval[row.CrowdIndex].ValueFloat = previousSampleTime > 0.0f
 					? FMath::Max(data->Envelope.SampleTime - previousSampleTime, 0.0f)
 					: 0.0f;
+				const float Span = interval[row.CrowdIndex].ValueFloat;
+				bDiscontinuous = Span <= 0.0f || Span > MaxReactionSampleGap;
 
 				prevLocation[row.CrowdIndex] = currentWaypoint[row.CrowdIndex];
 				prevRotation[row.CrowdIndex] = targetRotation[row.CrowdIndex];
+			}
+
+			if (ResetClientReaction && (!row.CrowdConditionAlive || !alive[row.CrowdIndex].ValueBool || bDiscontinuous))
+			{
+				ResetClientReaction(row.CrowdType, row.CrowdIndex);
+			}
+			if (PendingCompactionRows.IsValidIndex(row.CrowdType)
+				&& PendingCompactionRows[row.CrowdType].IsValidIndex(row.CrowdIndex))
+			{
+				PendingCompactionRows[row.CrowdType][row.CrowdIndex] = false;
 			}
 
 			if (Animation && !bAuthority)
@@ -697,6 +773,7 @@ public:
 	/** Crowd-typed entry point; forwards to the core base with a domain-neutral context. */
 	void Initialized(const FFluxPrimeSnapshotSystemContext& Context)
 	{
+		ResetClientReaction = Context.hasAuthority ? TFunction<void(int32, int32)>{} : Context.ResetClientReaction;
 		FFluxPrimeSnapshotInitContext base;
 		base.World = Context.world;
 		base.DataStores = Context.dataStores;

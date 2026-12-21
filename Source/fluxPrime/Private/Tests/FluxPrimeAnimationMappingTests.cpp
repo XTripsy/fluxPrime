@@ -90,7 +90,7 @@ struct FAnimationMappingFixture
 		GridConfig.EntityDataCellIdConfig.ExpectedStructType = FFluxPrimeWrapperInt32::StaticStruct();
 
 		Components.Add(NewObject<UInstancedStaticMeshComponent>());
-		Components[0]->SetNumCustomDataFloats(6);
+		Components[0]->SetNumCustomDataFloats(FluxPrimeCustomDataLayout::TotalCustomDataFloatCount);
 		Components[0]->AddInstance(FTransform::Identity);
 
 		UFluxPrimeAnimationData* Animation = NewObject<UFluxPrimeAnimationData>();
@@ -395,6 +395,8 @@ bool FFluxPrimeAnimationEntryTest::RunTest(const FString& Parameters)
 	auto& Cycle = F.Row<FFluxPrimeWrapperUint32>(TAG_AnimationMappingCycle).ValueUint32;
 	auto& Cursor = F.Row<FFluxPrimeWrapperFloat>(TAG_AnimationMappingFrame).ValueFloat;
 	auto& Request = F.Row<FFluxPrimeWrapperInt32>(TAG_AnimationMappingRequest).ValueInt32;
+	TestEqual(TEXT("Instance custom data has eight floats"), F.Components[0]->PerInstanceSMCustomData.Num(), 8);
+	FluxPrimeCustomDataLayout::SetReaction(*F.Components[0], 0, 2.0f, -0.75f);
 	const auto CheckBlend = [&](float OldTime, float OldStart, float OldEnd, float Time, float Start, float End)
 	{
 		const float Expected[] = { OldTime, OldStart, OldEnd, Time, Start, End };
@@ -402,6 +404,8 @@ bool FFluxPrimeAnimationEntryTest::RunTest(const FString& Parameters)
 		{
 			TestEqual(FString::Printf(TEXT("Blend slot %d at %g"), I, Time), F.Components[0]->PerInstanceSMCustomData[I], Expected[I]);
 		}
+		TestEqual(TEXT("Animation leaves reaction time intact"), F.Components[0]->PerInstanceSMCustomData[6], 2.0f);
+		TestEqual(TEXT("Animation leaves reaction angle intact"), F.Components[0]->PerInstanceSMCustomData[7], -0.75f);
 	};
 
 	State = AnimState = 5;

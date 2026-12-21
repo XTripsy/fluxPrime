@@ -98,8 +98,16 @@ public:
 	void ShootRay(TArray<FFluxPrimeArchetypeDataStore>& dataStores, FVector startRay, FVector endRay, 
 		int32& outEntityType, int32& outEntityIndex)
 	{
+		FVector selectedEntityLocation;
+		ShootRay(dataStores, startRay, endRay, outEntityType, outEntityIndex, selectedEntityLocation);
+	}
+
+	void ShootRay(TArray<FFluxPrimeArchetypeDataStore>& dataStores, FVector startRay, FVector endRay,
+		int32& outEntityType, int32& outEntityIndex, FVector& outSelectedEntityLocation)
+	{
 		outEntityType = INDEX_NONE;
 		outEntityIndex = INDEX_NONE;
+		outSelectedEntityLocation = FVector::ZeroVector;
 
 		if (!IsAllDataValid || !SpatialGridSystems.IsDataValid())
 		{
@@ -124,7 +132,8 @@ public:
 		
 		if (!ShootRayGridTraversal(startRay, endRay, ScratchCellIds)) return;
 		GetEntitysOnCellId(ScratchCellIds, ScratchEntityIndices, ScratchEntityTypes);
-		GetCloserEntityOnCellId(startRay, endRay, dataStores, ScratchEntityTypes, ScratchEntityIndices, outEntityType, outEntityIndex);
+		GetCloserEntityOnCellId(startRay, endRay, dataStores, ScratchEntityTypes, ScratchEntityIndices,
+			outEntityType, outEntityIndex, outSelectedEntityLocation);
 	}
 	
 	virtual void ExecuteSystem(float deltaTime, TArray<FFluxPrimeArchetypeDataStore>& dataStores) override
@@ -229,7 +238,8 @@ private:
 	}
 	
 	void GetCloserEntityOnCellId(const FVector& startRay, const FVector& endRay, const TArray<FFluxPrimeArchetypeDataStore>& dataStores,
-		const TArray<int32>& entityType, const TArray<int32>& entityIndex, int32& outEntityType, int32& outEntityIndex)
+		const TArray<int32>& entityType, const TArray<int32>& entityIndex, int32& outEntityType, int32& outEntityIndex,
+		FVector& outSelectedEntityLocation)
 	{
 		float closestDistSquared = TNumericLimits<float>::Max();
 		int32 shortedEntityIndex = INDEX_NONE;
@@ -265,6 +275,7 @@ private:
 			
 			closestDistSquared = distSquared;
 			shortedEntityIndex = i;
+			outSelectedEntityLocation = entityLocation;
 		}
 		
 		if (shortedEntityIndex == INDEX_NONE) return;

@@ -156,8 +156,10 @@ bool FFluxPrimeMovementOverspeedTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("Movement initializes with only the 6 standard configs"), Fixture.Movement.IsAllDataValid)) return false;
 
 	Fixture.Movement.SteeringResponsiveness = 1000.0f;
-	Fixture.Movement.MaxVelocitySpeed = 1200.0f;
-	Fixture.Movement.OverspeedDrag = 9.0f;
+	TestEqual(TEXT("Default planar ceiling"), Fixture.Movement.MaxVelocitySpeed, 1600.0f);
+	TestEqual(TEXT("Default overspeed drag"), Fixture.Movement.OverspeedDrag, 16.0f);
+	TestTrue(TEXT("Speed reaches ten percent in about 144 ms"),
+		FMath::IsNearlyEqual(FMath::Loge(10.0) / Fixture.Movement.OverspeedDrag, 0.144, 0.001));
 
 	FVector* Location = Fixture.Buffer<FVector>(TAG_MovementHoldLocation);
 	FRotator* Rotation = Fixture.Buffer<FRotator>(TAG_MovementHoldRotation);
@@ -168,8 +170,8 @@ bool FFluxPrimeMovementOverspeedTest::RunTest(const FString& Parameters)
 
 	// Row 0: Normal moving locomotion (unchanged cap at maxSpeed * VelocityOverspeedFactor).
 	// Row 1: Moving toward +X, hit with strong backward impulse (-900) exceeding NormalMaxSpeed (180).
-	// Row 2: Moving toward +X, hit with extreme impulse (-2500) capped at MaxVelocitySpeed (1200).
-	// Row 3: Holding with Boids separation + overspeed impulse (+900 X) -> moves XY, advances waypoint, preserves yaw/Z.
+	// Row 2: Moving toward +X, hit with extreme impulse (-2500) capped at MaxVelocitySpeed (1600).
+	// Row 3: Holding with Boids separation and an overspeed impulse (+1000 X).
 	// Row 4: Dead (maxSpeed = 0) with non-zero velocity -> cleared without sliding.
 	Location[0] = FVector(0.0, 0.0, 0.0);
 	Location[1] = FVector(500.0, 0.0, 0.0);
@@ -203,13 +205,14 @@ bool FFluxPrimeMovementOverspeedTest::RunTest(const FString& Parameters)
 
 	Velocity[0] = FVector::ZeroVector;
 	Velocity[1] = FVector(150.0, 0.0, 0.0) + FVector(-900.0, 0.0, 0.0); // -750 cm/s overspeed
-	Velocity[2] = FVector(-2500.0, 0.0, 0.0); // exceeds MaxVelocitySpeed (1200)
-	Velocity[3] = FVector(900.0, 0.0, 0.0);
+	Velocity[2] = FVector(-2500.0, 0.0, 0.0);
+	Velocity[3] = FVector(1000.0, 0.0, 0.0);
 	Velocity[4] = FVector(600.0, 0.0, 0.0);
 
 	const float Dt = 0.05f;
-	const double DecayFactor = FMath::Exp(-9.0 * static_cast<double>(Dt));
+	const double DecayFactor = FMath::Exp(-16.0 * static_cast<double>(Dt));
 	const double OverspeedAlpha = 1.0 - DecayFactor;
+	const double StepScale = OverspeedAlpha / 16.0;
 
 	Fixture.Movement.ExecuteSystem(Dt, Fixture.Stores);
 
@@ -222,17 +225,17 @@ bool FFluxPrimeMovementOverspeedTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Moving overspeed blends smoothly via OverspeedDrag"),
 		FMath::IsNearlyEqual(Velocity[1].X, ExpectedRow1VelX, 0.1));
 	TestTrue(TEXT("Moving entity still moves backward under strong knockback"), Location[1].X < 500.0);
+	TestTrue(TEXT("Moving displacement integrates the excess velocity around the steering target"),
+		FMath::IsNearlyEqual(Location[1].X, 500.0 + 150.0 * Dt - 900.0 * StepScale, 0.01));
 	TestTrue(TEXT("Moving entity yaw never turns backward toward knockback"), FMath::IsNearlyEqual(Rotation[1].Yaw, 0.0));
 	TestTrue(TEXT("Moving entity destination waypoint preserved"), Waypoint[1].Equals(FVector(1500.0, 0.0, 0.0)));
 
-	// Row 2: Overspeed clamped to MaxVelocitySpeed (1200) before drag blend.
-	const double ExpectedRow2VelX = FMath::Lerp(-1200.0, 150.0, OverspeedAlpha);
+	const double ExpectedRow2VelX = FMath::Lerp(-1600.0, 150.0, OverspeedAlpha);
 	TestTrue(TEXT("Extreme overspeed is capped at MaxVelocitySpeed before blending"),
 		FMath::IsNearlyEqual(Velocity[2].X, ExpectedRow2VelX, 0.1));
 
-	// Row 3: Hold overspeed applies V * dt to Location & CurrentWaypoint XY, keeps Boids hold cap, preserves yaw & Z.
-	TestTrue(TEXT("Hold overspeed moves X by V * dt (45 cm)"),
-		FMath::IsNearlyEqual(Location[3].X, 900.0 * Dt, 0.05));
+	TestTrue(TEXT("Hold displacement matches the exponential integral and is shorter than the Euler step"),
+		FMath::IsNearlyEqual(Location[3].X, 1000.0 * StepScale, 0.01) && Location[3].X < 1000.0 * Dt);
 	TestTrue(TEXT("Hold Boids separation stays clamped (2.5 cm in 0.05s)"),
 		FMath::IsNearlyEqual(Location[3].Y, 200.0 + 50.0 * Dt, 0.05));
 	TestTrue(TEXT("Hold overspeed preserves Z"), FMath::IsNearlyEqual(Location[3].Z, 42.0));
@@ -240,7 +243,7 @@ bool FFluxPrimeMovementOverspeedTest::RunTest(const FString& Parameters)
 		FMath::IsNearlyEqual(Waypoint[3].X, Location[3].X, 0.01) && FMath::IsNearlyEqual(Waypoint[3].Y, Location[3].Y, 0.01));
 	TestTrue(TEXT("Hold overspeed preserves Rotation.Yaw"), FMath::IsNearlyEqual(Rotation[3].Yaw, 35.0));
 	TestTrue(TEXT("Hold overspeed decays via exp(-OverspeedDrag * dt)"),
-		FMath::IsNearlyEqual(Velocity[3].X, 900.0 * DecayFactor, 0.1));
+		FMath::IsNearlyEqual(Velocity[3].X, 1000.0 * DecayFactor, 0.1));
 
 	// Row 4: Dead row (maxSpeed == 0) never slides and zeroes velocity.
 	TestTrue(TEXT("Dead moving row clears velocity without sliding"),
@@ -252,6 +255,8 @@ bool FFluxPrimeMovementOverspeedTest::RunTest(const FString& Parameters)
 		Fixture.Movement.ExecuteSystem(0.05f, Fixture.Stores);
 	}
 	TestTrue(TEXT("Hold overspeed decays cleanly to zero"), Velocity[3].IsZero());
+	TestTrue(TEXT("Moving row settles at the steering speed without overshooting"),
+		FMath::IsNearlyEqual(Velocity[1].X, 150.0, 0.01));
 	const FVector SettledHoldLocation = Location[3];
 	Fixture.Movement.ExecuteSystem(0.1f, Fixture.Stores);
 	TestTrue(TEXT("Settled hold entity does not snap back after impulse ends"),

@@ -171,12 +171,21 @@ public:
 			auto* entityDataRotation = reinterpret_cast<FRotator*>(dataStore.GetRawBufferData(EntityDataRotationID[i]));
 			auto* entityDataID = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataIdID[i]));
 			auto* entityDataSize = reinterpret_cast<FFluxPrimeWrapperInt16*>(dataStore.GetRawBufferData(EntityDataSizeID[i]));
-			crowdsComponents[i]->ClearInstances();
+			auto& Component = *crowdsComponents[i];
+			const bool bInitializeReaction = Component.GetNetMode() != NM_DedicatedServer;
+			Component.ClearInstances();
+			Component.SetNumCustomDataFloats(FluxPrimeCustomDataLayout::TotalCustomDataFloatCount);
 			for (int32 j = 0; j < entityCatalog[i].TotalEntityOnPool; ++j)
 			{
 				entityDataLocation[j] = FVector::ZeroVector;
 				entityDataRotation[j] = FRotator::ZeroRotator;
-				entityDataID[j].ValueInt16 = crowdsComponents[i]->AddInstance(tempTransform, false);
+				const int32 InstanceIndex = Component.AddInstance(tempTransform, false);
+				entityDataID[j].ValueInt16 = InstanceIndex;
+				if (bInitializeReaction)
+				{
+					FluxPrimeCustomDataLayout::SetReaction(Component, InstanceIndex,
+						FluxPrimeCustomDataLayout::DefaultReactionStartTime, FluxPrimeCustomDataLayout::DefaultReactionAngle);
+				}
 				entityDataSize[j].ValueInt16 = entityCatalog[i].EntityIdentity->Size;
 			}
 		}

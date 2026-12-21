@@ -121,6 +121,8 @@ public:
 			? FMath::Exp(-safeOverspeedDrag * deltaTime)
 			: 1.0f;
 		const float overspeedBlendAlpha = 1.0f - overspeedDecayFactor;
+		const float overspeedStepScale = safeOverspeedDrag > KINDA_SMALL_NUMBER
+			? overspeedBlendAlpha / safeOverspeedDrag : deltaTime;
 		const float safeMaxVelocitySpeed = FMath::IsFinite(MaxVelocitySpeed) ? FMath::Max(MaxVelocitySpeed, 0.0f) : 0.0f;
 		const float steeringAlpha = FMath::Clamp(SteeringResponsiveness * deltaTime, 0.0f, 1.0f);
 
@@ -170,10 +172,8 @@ public:
 					FVector avoidanceVelocity = ClampAvoidanceVelocity(desiredVelocity, entityDataAcceleration[i], AvoidanceWeight);
 					FVector finalDesiredVelocity = desiredVelocity + avoidanceVelocity;
 					
-					UpdateMovingVelocity(entityDataVelocity[i], finalDesiredVelocity, maxSpeed,
-						normalMaxSpeed, effectiveMaxSpeedCap, overspeedBlendAlpha, steeringAlpha);
-					
-					entityDataLocation[i] += entityDataVelocity[i] * deltaTime;
+					entityDataLocation[i] += UpdateMovingVelocity(entityDataVelocity[i], finalDesiredVelocity, maxSpeed,
+						normalMaxSpeed, effectiveMaxSpeedCap, deltaTime, overspeedStepScale, overspeedDecayFactor, steeringAlpha);
 				}
 				else
 				{
@@ -187,7 +187,7 @@ public:
 					entityDataCurrentWaypoint[i] = entityDataLocation[i];
 
 					UpdateHoldVelocity(entityDataLocation[i], entityDataCurrentWaypoint[i], entityDataVelocity[i],
-						maxSpeed, normalMaxSpeed, effectiveMaxSpeedCap, deltaTime, overspeedDecayFactor);
+						maxSpeed, normalMaxSpeed, effectiveMaxSpeedCap, overspeedStepScale, overspeedDecayFactor);
 				}
 
 				entityDataAcceleration[i] = FVector::ZeroVector;
@@ -210,10 +210,10 @@ public:
 	float VelocityOverspeedFactor = 1.2f;
 	/** Hard planar ceiling for overspeed impulses to minimize single-frame tunneling. */
 	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0", Units = "cm/s"))
-	float MaxVelocitySpeed = 1200.0f;
+	float MaxVelocitySpeed = 1600.0f;
 	/** Exponential recovery rate (1/s) applied when planar velocity exceeds normal locomotion speed. */
 	UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0"))
-	float OverspeedDrag = 9.0f;
+	float OverspeedDrag = 16.0f;
 	/**
 	 * Upper bound on avoidance relative to the desired steering velocity. Separation can be
 	 * authored higher than max speed, so this keeps the waypoint direction authoritative.
@@ -237,27 +237,31 @@ private:
 	 * normal locomotion speed (e.g. an external impulse), preserves momentum up to
 	 * MaxVelocitySpeed and decays smoothly via OverspeedDrag instead of hard-clamping.
 	 */
-	void UpdateMovingVelocity(FVector& Velocity, const FVector& FinalDesiredVelocity,
+	FVector UpdateMovingVelocity(FVector& Velocity, const FVector& FinalDesiredVelocity,
 		const float MaxSpeed, const float NormalMaxSpeed, const float MaxCapSpeed,
-		const float OverspeedAlpha, const float SteeringAlpha) const
+		const float DeltaTime, const float StepScale, const float DecayFactor, const float SteeringAlpha) const
 	{
 		if (MaxSpeed <= 0.0f || Velocity.ContainsNaN())
 		{
 			Velocity = FVector::ZeroVector;
-			return;
+			return FVector::ZeroVector;
 		}
 
 		const double NormalMaxSq = static_cast<double>(FMath::Square(NormalMaxSpeed));
 		if (Velocity.SizeSquared2D() > NormalMaxSq)
 		{
 			Velocity = Velocity.GetClampedToMaxSize2D(static_cast<double>(MaxCapSpeed));
-			Velocity = FMath::Lerp(Velocity, FinalDesiredVelocity, static_cast<double>(OverspeedAlpha));
 			Velocity.Z = 0.0;
-			return;
+			const FVector Target = FVector(FinalDesiredVelocity.X, FinalDesiredVelocity.Y, 0.0)
+				.GetClampedToMaxSize2D(NormalMaxSpeed);
+			const FVector Excess = Velocity - Target;
+			Velocity = Target + Excess * DecayFactor;
+			return Target * DeltaTime + Excess * StepScale;
 		}
 
 		Velocity += (FinalDesiredVelocity - Velocity) * SteeringAlpha;
 		Velocity = Velocity.GetClampedToMaxSize(NormalMaxSpeed);
+		return Velocity * DeltaTime;
 	}
 
 	/**
@@ -267,7 +271,7 @@ private:
 	 */
 	void UpdateHoldVelocity(FVector& Location, FVector& CurrentWaypoint, FVector& Velocity,
 		const float MaxSpeed, const float NormalMaxSpeed, const float MaxCapSpeed,
-		const float DeltaTime, const float DecayFactor) const
+		const float StepScale, const float DecayFactor) const
 	{
 		if (MaxSpeed <= 0.0f || Velocity.ContainsNaN())
 		{
@@ -289,16 +293,12 @@ private:
 		Velocity.Z = 0.0;
 		Velocity = Velocity.GetClampedToMaxSize2D(static_cast<double>(MaxCapSpeed));
 
-		const double OffsetX = Velocity.X * static_cast<double>(DeltaTime);
-		const double OffsetY = Velocity.Y * static_cast<double>(DeltaTime);
-		Location.X += OffsetX;
-		Location.Y += OffsetY;
-		CurrentWaypoint.X += OffsetX;
-		CurrentWaypoint.Y += OffsetY;
+		const FVector Offset2D(Velocity.X * StepScale, Velocity.Y * StepScale, 0.0);
+		Location += Offset2D;
+		CurrentWaypoint += Offset2D;
 
-		Velocity.X *= static_cast<double>(DecayFactor);
-		Velocity.Y *= static_cast<double>(DecayFactor);
-		if (Velocity.SizeSquared2D() <= HoldOverspeedThresholdSq)
+		Velocity *= DecayFactor;
+		if (Velocity.SizeSquared2D() < HoldStopSpeedSq)
 		{
 			Velocity = FVector::ZeroVector;
 		}

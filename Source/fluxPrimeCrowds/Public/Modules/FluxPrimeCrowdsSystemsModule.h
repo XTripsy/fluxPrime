@@ -36,6 +36,10 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsSystemsModuleContext
 	TObjectPtr<UWorld> world;
 	
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>>* crowdsComponents = nullptr;
+	TFunction<void(int32)> markCustomDataDirty;
+	TFunction<void(int32, int32)> ResetClientReaction;
+	TFunction<void(int32, int32, const FVector&)> OnDeathVFX;
+	TFunction<void(int32, int32, int32)> OnRowRemoved;
 	TArray<FFluxPrimeArchetypeEntityCatalog>* entityCatalog = nullptr;
 	/** Catalog entries already resolved to UFluxPrimeCrowdsIdentity, in archetype order. */
 	TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>>* resolvedIdentities = nullptr;
@@ -258,7 +262,7 @@ public:
 					}
 				}
 				tempContext.world = context.world;
-				tempContext.componentsISMC = context.crowdsComponents;
+				tempContext.componentsISMC = context.world->GetNetMode() == NM_DedicatedServer ? nullptr : context.crowdsComponents;
 				tempContext.resolvedAnimationData = context.resolvedAnimationData;
 				tempContext.getStateID = context.getStateID;
 				tempContext.getNotifyID = context.getNotifyID;
@@ -281,6 +285,7 @@ public:
 				tempContext.hasAuthority = context.hasAuthority;
 				tempContext.getNotifyID = context.getNotifyID;
 				tempContext.dataStores = context.dataStores;
+				tempContext.OnDeathVFX = context.OnDeathVFX;
 				
 				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
 				FFluxPrimeCrowdsAnimationNotifySystem& system = Executor.Data->GetMutable<FFluxPrimeCrowdsAnimationNotifySystem>();
@@ -296,6 +301,7 @@ public:
 				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
 				FFluxPrimeCrowdsCompactSystem& system = Executor.Data->GetMutable<FFluxPrimeCrowdsCompactSystem>();
 				system.Initialized(*context.dataStores);
+				system.OnRowRemoved = context.OnRowRemoved;
 			}
 			
 			if (auto* pairSystem = fragment.GetPtr<FFluxPrimeGroundHeightSystem>())
@@ -425,6 +431,7 @@ public:
 				tempContext.world = context.world;
 				tempContext.hasAuthority = context.hasAuthority;
 				tempContext.onOutboundPayload = context.onOutboundPayload;
+				tempContext.ResetClientReaction = context.ResetClientReaction;
 				
 				FSystemExecutor& Executor = GetSystemExecutor(executorIndex);
 				FFluxPrimeCrowdsSnapshotSystem& system = Executor.Data->GetMutable<FFluxPrimeCrowdsSnapshotSystem>();
@@ -465,6 +472,14 @@ public:
 			}
 		}
 		
+		if (auto* Snapshot = GetSystem<FFluxPrimeCrowdsSnapshotSystem>())
+		{
+			if (const auto* Interpolation = GetSystem<FFluxPrimeVisualInterpolationSystem>())
+			{
+				Snapshot->SetInterpolationSampleGap(Interpolation->MaxSampleGap);
+			}
+		}
+
 		// Duplicate animation fragments share the same ISM buffer; relocate it once per move.
 		FFluxPrimeAnimationSystem* Animation = GetSystem<FFluxPrimeAnimationSystem>();
 		if (Animation && Animation->IsAllDataValid && Animation->UsesReplicatedPlayback())
@@ -488,8 +503,19 @@ public:
 		GetSystems(CompactSystems);
 		for (FFluxPrimeCrowdsCompactSystem* Compact : CompactSystems)
 		{
-			Compact->RelocatePresentation = Animation ? Animation->CreatePresentationRelocator()
-				: TFunction<void(int32, int32, int32)>();
+			if (Animation)
+			{
+				Compact->RelocatePresentation = Animation->CreatePresentationRelocator(nullptr, context.markCustomDataDirty);
+			}
+			else if (context.markCustomDataDirty && context.world->GetNetMode() != NM_DedicatedServer)
+			{
+				Compact->RelocatePresentation = FFluxPrimeAnimationSystem::CreatePresentationRelocator(
+					context.crowdsComponents, MakeShared<FFluxPrimePresentationRelocatorStats>(), context.markCustomDataDirty);
+			}
+			else
+			{
+				Compact->RelocatePresentation.Reset();
+			}
 		}
 
 		BindSharedPreMovementSpatialGrid();

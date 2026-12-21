@@ -62,6 +62,14 @@ bool FFluxPrimeCrowdsModuleDataValidationTest::RunTest(const FString& Parameters
 	dataModule.Initialized(context);
 	TestTrue(TEXT("Data module recovers after fixing configuration"), dataModule.IsAllDataValid);
 	TestEqual(TEXT("Pool instances created"), components[0]->GetInstanceCount(), 2);
+	TestEqual(TEXT("Crowd pool allocates eight floats per instance"), components[0]->NumCustomDataFloats, 8);
+	TestEqual(TEXT("Two instances have 16 custom floats"), components[0]->PerInstanceSMCustomData.Num(), 16);
+	for (int32 Row = 0; Row < 2; ++Row)
+	{
+		const int32 Offset = Row * components[0]->NumCustomDataFloats;
+		TestEqual(TEXT("Inactive slot has the no-reaction sentinel"), components[0]->PerInstanceSMCustomData[Offset + 6], -100.0f);
+		TestEqual(TEXT("Inactive slot has zero reaction angle"), components[0]->PerInstanceSMCustomData[Offset + 7], 0.0f);
+	}
 	dataModule.Initialized(context);
 	TestEqual(TEXT("Reinitialization replaces instead of appending instances"), components[0]->GetInstanceCount(), 2);
 	TestEqual(TEXT("Cached arrays do not accumulate"), dataModule.EntityDataLocationID.Num(), 1);

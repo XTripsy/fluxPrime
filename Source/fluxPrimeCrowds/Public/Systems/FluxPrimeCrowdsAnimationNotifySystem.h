@@ -22,6 +22,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeAnimationNotifySystemsContext
 	FGetNotifyID getNotifyID = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
 	bool hasAuthority = true;
+	TFunction<void(int32, int32, const FVector&)> OnDeathVFX;
 };
 
 USTRUCT(BlueprintType)
@@ -38,7 +39,7 @@ public:
 		IsAllDataValid = true;
 		BlockedRequests.Reset();
 		RegisterAbilityExecutors(*Context.dataStores, Context.world, Context.getNotifyID,
-			Context.hasAuthority && Context.world->GetNetMode() != NM_Client);
+			Context.hasAuthority && Context.world->GetNetMode() != NM_Client, Context.OnDeathVFX);
 	}
 
 	virtual void ExecuteSystem(float DeltaTime, TArray<FFluxPrimeArchetypeDataStore>& Stores) override
@@ -74,7 +75,7 @@ public:
 
 private:
 	void RegisterAbilityExecutors(TArray<FFluxPrimeArchetypeDataStore>& dataStores, const TObjectPtr<UWorld> world,
-		const FGetNotifyID& getNotifyID, bool bAuthority)
+		const FGetNotifyID& getNotifyID, bool bAuthority, const TFunction<void(int32, int32, const FVector&)>& OnDeathVFX)
 	{
 		NotifyExecutors.Reset();
 		NotifyExecutors.Reserve(NotifyFragments.Num());
@@ -120,6 +121,7 @@ private:
 				FFluxPrimeCrowdsNotifyDeadContext context;
 				context.getNotifyID = getNotifyID;
 				context.dataStores = &dataStores;
+				context.OnDeathVFX = OnDeathVFX;
 
 				FNotifyExecutor& Executor = NotifyExecutors[executorIndex];
 				FFluxPrimeCrowdsNotifyDead& ability = Executor.Data->GetMutable<FFluxPrimeCrowdsNotifyDead>();
@@ -151,6 +153,7 @@ private:
 
 				FNotifyExecutor& Executor = NotifyExecutors[executorIndex];
 				FFluxPrimeCrowdsNotifySpawnVFX& ability = Executor.Data->GetMutable<FFluxPrimeCrowdsNotifySpawnVFX>();
+				if (bAuthority && ability.UsesDeathVFXProfile()) context.OnDeathVFX = OnDeathVFX;
 				ability.Initialized(context);
 			}
 		}
