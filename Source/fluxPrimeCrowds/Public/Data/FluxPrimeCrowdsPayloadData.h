@@ -9,6 +9,97 @@
 
 class UFluxPrimeCrowdsIdentity;
 
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsCosmeticPosition
+{
+	static constexpr int32 MaxCoordinate = 8388607;
+
+	static bool TryEncode(const FVector& Position, FFluxPrimeCrowdsCosmeticPosition& Out);
+	bool IsValid() const;
+	bool Serialize(FArchive& Ar);
+	FVector Decode() const { return FVector(X, Y, Z); }
+
+	int32 X = 0;
+	int32 Y = 0;
+	int32 Z = 0;
+};
+
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsHitCosmeticRecord
+{
+	static constexpr uint8 KnockbackVFX = 1 << 0;
+	static constexpr uint8 HitReaction = 1 << 1;
+	static constexpr int32 WireBytes = 15;
+
+	static uint16 EncodeYaw(double Radians);
+	double DecodeYaw() const;
+	bool IsValid() const;
+	bool Serialize(FArchive& Ar);
+
+	uint8 Flags = 0;
+	uint8 ArchetypeIndex = 0;
+	FFluxPrimeCrowdsCosmeticPosition Position;
+	uint16 DirectionYaw = 0;
+	uint16 ImpulseCmPerSec = 0;
+};
+
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsDeathVFXRecord
+{
+	static constexpr int32 WireBytes = 10;
+
+	bool IsValid() const { return EffectProfile == 0 && Position.IsValid(); }
+	bool Serialize(FArchive& Ar);
+
+	uint8 EffectProfile = 0;
+	FFluxPrimeCrowdsCosmeticPosition Position;
+};
+
+USTRUCT()
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsHitCosmeticBatchPayload
+{
+	GENERATED_BODY()
+
+	static constexpr uint8 CurrentVersion = 1;
+	static constexpr int32 HeaderBytes = 4;
+	static constexpr int32 MaxRecords = 55;
+
+	bool IsValid() const;
+	bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
+
+	uint8 Version = CurrentVersion;
+	uint16 BatchSequence = 0;
+	TArray<FFluxPrimeCrowdsHitCosmeticRecord> Records;
+};
+
+template<>
+struct TStructOpsTypeTraits<FFluxPrimeCrowdsHitCosmeticBatchPayload>
+	: TStructOpsTypeTraitsBase2<FFluxPrimeCrowdsHitCosmeticBatchPayload>
+{
+	enum { WithNetSerializer = true, WithCopy = true };
+};
+
+USTRUCT()
+struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsDeathVFXBatchPayload
+{
+	GENERATED_BODY()
+
+	static constexpr uint8 CurrentVersion = 1;
+	static constexpr int32 HeaderBytes = 4;
+	static constexpr int32 MaxRecords = 85;
+
+	bool IsValid() const;
+	bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
+
+	uint8 Version = CurrentVersion;
+	uint16 BatchSequence = 0;
+	TArray<FFluxPrimeCrowdsDeathVFXRecord> Records;
+};
+
+template<>
+struct TStructOpsTypeTraits<FFluxPrimeCrowdsDeathVFXBatchPayload>
+	: TStructOpsTypeTraitsBase2<FFluxPrimeCrowdsDeathVFXBatchPayload>
+{
+	enum { WithNetSerializer = true, WithCopy = true };
+};
+
 /**
  * One replicated crowd row.
  *

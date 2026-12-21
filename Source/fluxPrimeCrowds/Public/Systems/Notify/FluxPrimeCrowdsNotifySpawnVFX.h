@@ -42,6 +42,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifySpawnVFXContext
 	
 	FGetNotifyID getNotifyID = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
+	TFunction<void(int32, int32, const FVector&)> OnDeathVFX;
 };
 
 USTRUCT(BlueprintType)
@@ -55,6 +56,7 @@ public:
 		check(context.world);
 		check(context.getNotifyID);
 		check(context.dataStores);
+		OnDeathVFX = MoveTemp(context.OnDeathVFX);
 		
 		IsAllDataValid = true;
 		NotifyID = INDEX_NONE;
@@ -114,6 +116,11 @@ public:
 		
 		// Consume even when publication fails: cosmetic events must not replay on later frames.
 		entityDataRequestNotify[indexMember].ValueInt32 = INDEX_NONE;
+		if (OnDeathVFX)
+		{
+			OnDeathVFX(indexDataID, indexMember, entityDataLocation[indexMember]);
+			return;
+		}
 		if (!HasValidChannelSchema()) return;
 
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_NotifyVFX_WriteDataChannel);
@@ -123,6 +130,14 @@ public:
 			if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
 				VFX->Publish(VFXSystem, DataChannel, PositionVariable, Position);
 		}
+	}
+
+	bool UsesDeathVFXProfile() const
+	{
+		// Profile 0 is the existing authored death channel. The saved tag also identifies the
+		// marker when the channel asset is unavailable on a dedicated server.
+		return DataChannel ? DataChannel->GetFName() == FName(TEXT("DC_Dead"))
+			: GetNotifyTag().GetTagName() == FName(TEXT("fluxPrime.Notify.SpawnVFX"));
 	}
 
 	UPROPERTY(EditAnywhere)
@@ -152,4 +167,6 @@ private:
 	{
 		return UFluxPrimeCrowdsVFXSubsystem::IsConfigurationValid(VFXSystem, DataChannel, PositionVariable);
 	}
+
+	TFunction<void(int32, int32, const FVector&)> OnDeathVFX;
 };

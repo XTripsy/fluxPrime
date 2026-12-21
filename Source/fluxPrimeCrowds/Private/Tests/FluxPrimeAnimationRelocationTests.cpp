@@ -65,7 +65,7 @@ struct FAnimationRelocationFixture
 			Stores[Arch].SetActiveEntityCount(NumInstances);
 
 			UInstancedStaticMeshComponent* Component = NewObject<UInstancedStaticMeshComponent>(World);
-			Component->SetNumCustomDataFloats(7);
+			Component->SetNumCustomDataFloats(FluxPrimeCustomDataLayout::TotalCustomDataFloatCount);
 			for (int32 Row = 0; Row < NumInstances; ++Row)
 			{
 				Component->AddInstance(FTransform::Identity);
@@ -155,7 +155,7 @@ struct FAnimationRelocationFixture
 				Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationTime, Arch)[Row].ValueFloat = -0.625f;
 				Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationFrame, Arch)[Row].ValueFloat = 18.75f;
 				Buffer<FFluxPrimeWrapperInt32>(TAG_RelocationNotify, Arch)[Row].ValueInt32 = INDEX_NONE;
-				for (int32 Field = 0; Field < 7; ++Field)
+				for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
 				{
 					Components[Arch]->SetCustomDataValue(Row, Field,
 						static_cast<float>(Arch * 10000 + Row * 100 + Field) + 0.25f, false);
@@ -262,12 +262,11 @@ bool FFluxPrimeAnimationPlaybackRelocationTest::RunTest(const FString& Parameter
 		TestEqual(TEXT("Cursor follows survivor"), Frames[Row].ValueFloat, Original + 0.75f);
 		TestEqual(TEXT("Notify follows survivor"), Requests[Row].ValueInt32, 42 + Original);
 		const auto& Data = F.Components[0]->PerInstanceSMCustomData;
-		for (int32 Field = 0; Field < 6; ++Field)
+		for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
 		{
 			const float Expected = Field == 3 ? 70000.625f + Original : Original * 100 + Field + 0.25f;
-			TestEqual(TEXT("VAT blend follows survivor"), Data[Row * 7 + Field], Expected);
+			TestEqual(TEXT("Custom data follows survivor"), Data[Row * FluxPrimeCustomDataLayout::TotalCustomDataFloatCount + Field], Expected);
 		}
-		TestEqual(TEXT("Seventh float stays in its slot"), Data[Row * 7 + 6], Row * 100 + 6.25f);
 	};
 
 	const uint32 Before = Store.GetCompactionGeneration();
@@ -301,6 +300,11 @@ bool FFluxPrimeAnimationPlaybackRelocationTest::RunTest(const FString& Parameter
 	Context.identity = F.Identities[0];
 	Context.crowdsTypes = &Types;
 	Context.dataStores = &F.Stores;
+	Context.resetPresentation = [&F](int32 Archetype, int32 Row)
+	{
+		FluxPrimeCustomDataLayout::SetReaction(*F.Components[Archetype], Row,
+			FluxPrimeCustomDataLayout::DefaultReactionStartTime, FluxPrimeCustomDataLayout::DefaultReactionAngle);
+	};
 	// Reuse the unswapped tail first and then both swapped-out slots.
 	for (int32 Row = 2; Row < Count; ++Row)
 	{
@@ -315,6 +319,9 @@ bool FFluxPrimeAnimationPlaybackRelocationTest::RunTest(const FString& Parameter
 		TestEqual(TEXT("Start time reset"), Times[Row].ValueFloat, 0.f);
 		TestEqual(TEXT("Cursor reset"), Frames[Row].ValueFloat, -1.f);
 		TestEqual(TEXT("Notify cleared"), Requests[Row].ValueInt32, INDEX_NONE);
+		const int32 Offset = Row * FluxPrimeCustomDataLayout::TotalCustomDataFloatCount;
+		TestEqual(TEXT("Reuse clears the reaction start time"), F.Components[0]->PerInstanceSMCustomData[Offset + 6], -100.0f);
+		TestEqual(TEXT("Reuse clears the reaction angle"), F.Components[0]->PerInstanceSMCustomData[Offset + 7], 0.0f);
 	}
 	TestEqual(TEXT("Reuse does not swap rows"), Store.GetCompactionGeneration(), Before + 2u);
 	CheckSurvivor(0, 4);
@@ -389,7 +396,7 @@ bool FFluxPrimeAnimationVariantRelocationTest::RunTest(const FString& Parameters
 	TestEqual(TEXT("Crossing frame 15 on the client emits no gameplay"),
 		F.Buffer<FFluxPrimeWrapperInt32>(TAG_RelocationNotify)[0].ValueInt32, INDEX_NONE);
 	const float Expected[] = { 70000.125f, 100.f, 129.f, 70000.625f, 0.f, 29.f };
-	for (int32 Field = 0; Field < 6; ++Field)
+	for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::AnimationFloatCount; ++Field)
 	{
 		TestEqual(FString::Printf(TEXT("Relocated variant blend slot %d"), Field),
 			F.Components[0]->PerInstanceSMCustomData[Field], Expected[Field]);
@@ -413,9 +420,8 @@ bool FFluxPrimeAnimationRelocationTest::RunTest(const FString& Parameters)
 		for (int32 Row = 0; Row < 2; ++Row)
 		{
 			const int32 Id = F.Buffer<FFluxPrimeWrapperInt16>(TAG_RelocationId)[Row].ValueInt16;
-			for (int32 Field = 0; Field < 6; ++Field)
-				TestEqual(TEXT("Same-frame complete VAT state follows survivor"), F.Components[0]->PerInstanceSMCustomData[Row * 7 + Field], Id * 100 + Field + 0.25f);
-			TestEqual(TEXT("Unowned custom data is untouched"), F.Components[0]->PerInstanceSMCustomData[Row * 7 + 6], Row * 100 + 6.25f);
+			for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
+				TestEqual(TEXT("All eight custom floats follow the survivor"), F.Components[0]->PerInstanceSMCustomData[Row * FluxPrimeCustomDataLayout::TotalCustomDataFloatCount + Field], Id * 100 + Field + 0.25f);
 			TestEqual(TEXT("Relocation preserves playback start"), F.Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationTime)[Row].ValueFloat, -0.625f);
 			TestEqual(TEXT("Relocation preserves notify phase"), F.Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationFrame)[Row].ValueFloat, 18.75f);
 		}
@@ -426,7 +432,7 @@ bool FFluxPrimeAnimationRelocationTest::RunTest(const FString& Parameters)
 		F.Remove(1);
 		F.Module.GetSystem<FFluxPrimeCrowdsCompactSystem>()->ExecuteSystem(0, F.Stores);
 		TestEqual(TEXT("Tail removal leaves one survivor"), F.Stores[0].GetActiveEntityCount(), 1);
-		for (int32 Field = 0; Field < 6; ++Field)
+		for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
 			TestEqual(TEXT("Tail removal leaves survivor VAT untouched"), F.Components[0]->PerInstanceSMCustomData[Field], 200 + Field + 0.25f);
 	}
 	{
@@ -437,7 +443,7 @@ bool FFluxPrimeAnimationRelocationTest::RunTest(const FString& Parameters)
 		FInstancedStruct Copied = FInstancedStruct::Make(*F.Module.GetSystem<FFluxPrimeCrowdsCompactSystem>());
 		F.Remove(0);
 		Copied.GetMutable<FFluxPrimeCrowdsCompactSystem>().ExecuteSystem(0, F.Stores);
-		for (int32 Field = 0; Field < 6; ++Field)
+		for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
 			TestEqual(TEXT("Copied compact fragment retains complete VAT relocation"), F.Components[0]->PerInstanceSMCustomData[Field], 400 + Field + 0.25f);
 		TestEqual(TEXT("Moved row retains its playback start"), F.Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationTime)[0].ValueFloat, -0.875f);
 		TestEqual(TEXT("Moved row retains its notify phase"), F.Buffer<FFluxPrimeWrapperFloat>(TAG_RelocationFrame)[0].ValueFloat, 26.25f);
@@ -448,7 +454,7 @@ bool FFluxPrimeAnimationRelocationTest::RunTest(const FString& Parameters)
 		FAnimationRelocationFixture F;
 		Detached = F.Module.GetSystem<FFluxPrimeAnimationSystem>()->CreatePresentationRelocator();
 		Detached(0, 4, 4);
-		TestEqual(TEXT("Self relocation is a no-op"), F.Components[0]->PerInstanceSMCustomData[28], 400.25f);
+		TestEqual(TEXT("Self relocation is a no-op"), F.Components[0]->PerInstanceSMCustomData[4 * FluxPrimeCustomDataLayout::TotalCustomDataFloatCount], 400.25f);
 		Detached(0, -1, 0);
 		Detached(9, 0, 1);
 	}
@@ -459,7 +465,7 @@ bool FFluxPrimeAnimationRelocationTest::RunTest(const FString& Parameters)
 	Headless.Module.ExecuteModule(0, Headless.Stores);
 	TestEqual(TEXT("Compaction works without animation"), Headless.Stores[0].GetActiveEntityCount(), 4);
 	TestEqual(TEXT("Headless compaction moves the last entity"), Headless.Buffer<FFluxPrimeWrapperInt16>(TAG_RelocationId)[0].ValueInt16, static_cast<int16>(4));
-	for (int32 Field = 0; Field < 7; ++Field)
+	for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
 		TestEqual(TEXT("Without animation custom data stays untouched"), Headless.Components[0]->PerInstanceSMCustomData[Field], Field + 0.25f);
 	return true;
 }
@@ -575,15 +581,12 @@ bool FFluxPrimeAnimationRelocationCoalescingTest::RunTest(const FString& Paramet
 		for (int32 Row = 0; Row < InstanceCount - KillCount; ++Row)
 		{
 			const int32 Id = BatchedFixture.Buffer<FFluxPrimeWrapperInt16>(TAG_RelocationId, 0)[Row].ValueInt16;
-			for (int32 Field = 0; Field < 6; ++Field)
+			for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
 			{
-				TestEqual(TEXT("Coalesced 50-kill survivor retains exact 6-float VAT custom data"),
-					BatchedFixture.Components[0]->PerInstanceSMCustomData[Row * 7 + Field],
+				TestEqual(TEXT("Coalesced 50-kill survivor retains all eight custom floats"),
+					BatchedFixture.Components[0]->PerInstanceSMCustomData[Row * FluxPrimeCustomDataLayout::TotalCustomDataFloatCount + Field],
 					static_cast<float>(Id * 100 + Field) + 0.25f);
 			}
-			TestEqual(TEXT("Coalesced 50-kill leaves unowned custom data float untouched"),
-				BatchedFixture.Components[0]->PerInstanceSMCustomData[Row * 7 + 6],
-				static_cast<float>(Row * 100 + 6) + 0.25f);
 		}
 
 		UE_LOG(LogFluxPrime, Display,
@@ -650,10 +653,10 @@ bool FFluxPrimeAnimationRelocationCoalescingTest::RunTest(const FString& Paramet
 			for (int32 Row = 0; Row < F.Stores[Arch].GetActiveEntityCount(); ++Row)
 			{
 				const int32 Id = F.Buffer<FFluxPrimeWrapperInt16>(TAG_RelocationId, Arch)[Row].ValueInt16;
-				for (int32 Field = 0; Field < 6; ++Field)
+				for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
 				{
 					TestEqual(TEXT("Multi-archetype survivor retains exact VAT custom data"),
-						F.Components[Arch]->PerInstanceSMCustomData[Row * 7 + Field],
+						F.Components[Arch]->PerInstanceSMCustomData[Row * FluxPrimeCustomDataLayout::TotalCustomDataFloatCount + Field],
 						static_cast<float>(Arch * 10000 + Id * 100 + Field) + 0.25f);
 				}
 			}
@@ -726,10 +729,10 @@ bool FFluxPrimeAnimationRelocationCoalescingTest::RunTest(const FString& Paramet
 		for (int32 Row = 0; Row < 10; ++Row)
 		{
 			const int32 Id = F.Buffer<FFluxPrimeWrapperInt16>(TAG_RelocationId, 0)[Row].ValueInt16;
-			for (int32 Field = 0; Field < 6; ++Field)
+			for (int32 Field = 0; Field < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount; ++Field)
 			{
 				TestEqual(TEXT("Copied compact fragment preserves survivor VAT custom data"),
-					F.Components[0]->PerInstanceSMCustomData[Row * 7 + Field],
+					F.Components[0]->PerInstanceSMCustomData[Row * FluxPrimeCustomDataLayout::TotalCustomDataFloatCount + Field],
 					static_cast<float>(Id * 100 + Field) + 0.25f);
 			}
 		}

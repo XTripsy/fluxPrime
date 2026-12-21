@@ -11,52 +11,27 @@
 #include "Framework/Core/FluxPrimeDebugReadView.h"
 #include "FluxPrimeCrowdsManager.generated.h"
 
+class UNiagaraDataChannelAsset;
+class UNiagaraSystem;
+
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent), HideCategories=(Tags, Activation, Cooking, AssetUserData, Navigation))
 class FLUXPRIMECROWDS_API UFluxPrimeCrowdsManager : public UFluxPrimeBaseManager
 {
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(VisibleAnywhere, Category = "Crowds | Crowds Manager | Targets", meta = (AllowPrivateAccess = true))
-	TArray<FFluxPrimeTargetCatalog> CrowdsTarget;
-	
-private:
-	UPROPERTY()
-	TArray<TObjectPtr<UInstancedStaticMeshComponent>> CrowdsComponents;
-	
-#pragma region SoftRefrence
-	
-	TMap<FName, TSoftObjectPtr<UStaticMesh>> CrowdsMeshSoftRef;
-	TMap<FName, TSoftObjectPtr<UFluxPrimeAnimationData>> CrowdsAnimationSoftRef;
-	TSharedPtr<FStreamableHandle> StreamingHandle;
-	
-#pragma endregion 
-	
-	UPROPERTY(VisibleAnywhere)
-	TMap<FUniqueNetIdRepl, int32> PlayerKillsData;
-	TMap<FName, int8> CrowdsTypes;
-	TArray<FGameplayTag> NotifyID;
-
-	/** Catalog entries resolved once at initialization. Archetype indices are positional. */
-	UPROPERTY()
-	TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>> ResolvedCrowdIdentities;
-
-	/** One validated animation asset per archetype, in the same order as the catalog. */
-	UPROPERTY()
-	TArray<TObjectPtr<UFluxPrimeAnimationData>> ResolvedAnimationData;
-	
-	int16 CrowdsSpawnerModuleIndex = INDEX_NONE, CrowdsSystemModuleIndex = INDEX_NONE, CrowdsDataModuleIndex = INDEX_NONE;
-
-	/** True only when every module that was present initialized successfully; gates TickComponent. */
-	bool bModulesInitialized = false;
-	
-protected:
-	/** Module configuration owned by the duplicated manager configuration. */
-	TArray<FInstancedStruct>* ModuleFragments = nullptr;
-	
-public:
 	UFluxPrimeCrowdsManager();
 	void PreLoading();
+	void RequestAction(const FInstancedStruct& payload);
+	void HandleDeathVFX(const FFluxPrimeCrowdsDeathVFXBatchPayload& Payload);
+
+	inline const TMap<FUniqueNetIdRepl, int32>& GetPlayerKillsData() const { return PlayerKillsData; }
+	inline const TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>>& GetResolvedCrowdIdentities() const { return ResolvedCrowdIdentities; }
+
+#if !UE_BUILD_SHIPPING
+	/** Read-only inspection view for the debug layer. Valid for the current pass only. */
+	virtual TConstArrayView<FFluxPrimeDebugArchetypeMeta> GetDebugArchetypeMeta() override;
+#endif
 
 	/** Resolves a cached module index to the expected module type, or null when absent/mismatched. */
 	template<typename T>
@@ -65,6 +40,22 @@ public:
 		if (!ModuleFragments || !ModuleFragments->IsValidIndex(cachedIndex)) return nullptr;
 		return (*ModuleFragments)[cachedIndex].GetMutablePtr<T>();
 	}
+
+	UPROPERTY(VisibleAnywhere, Category = "Crowds | Crowds Manager | Targets", meta = (AllowPrivateAccess = true))
+	TArray<FFluxPrimeTargetCatalog> CrowdsTarget;
+
+#if !UE_BUILD_SHIPPING
+	TArray<FFluxPrimeDebugArchetypeMeta> DebugArchetypeMeta;
+#endif
+
+protected:
+	/** Validates and resolves the catalog before any asset is loaded. Exposed for tests and subclasses. */
+	bool ValidateAndResolveConfiguration();
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	/** Module configuration owned by the duplicated manager configuration. */
+	TArray<FInstancedStruct>* ModuleFragments = nullptr;
 
 private:
 	UFUNCTION()
@@ -93,32 +84,98 @@ private:
 
 		return INDEX_NONE;
 	}
-	
-protected:
-	/** Validates and resolves the catalog before any asset is loaded. Exposed for tests and subclasses. */
-	bool ValidateAndResolveConfiguration();
-
-	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
-	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
-	
-public:
-	void RequestAction(const FInstancedStruct& payload);
-
-private:
 	/** Registers the inbound payload types this manager owns with the base routing table. */
 	void RegisterNetworkHandlers();
 
 	void HandleSpawnAction(const FInstancedStruct& payload);
 	void HandleSnapshotPayload(const FInstancedStruct& payload);
 	void HandleKillAction(const FInstancedStruct& payload);
+	void HandleHitCosmetic(const FInstancedStruct& Payload);
+	void ConfigureCombatCosmetics();
+	void StageHitCosmetic(int32 Archetype, int32 Row, const FVector& Position, const FVector& Delta, double ImpulseSpeed);
+	void CaptureDeathVFX(int32 Archetype, int32 Row, const FVector& Location);
+	void OnCosmeticRowRemoved(int32 Archetype, int32 RemovedRow, int32 TailRow);
+	void ResetSpawnPresentation(int32 Archetype, int32 Row);
+	bool IsCosmeticInView(const FVector& Position) const;
+	bool CanWriteReaction() const;
+	void FlushOutboundCosmetics();
+	bool TakeNextDeathBatch(int32& Offset, FFluxPrimeCrowdsDeathVFXBatchPayload& Batch);
+	void ClearPendingCosmetics();
+	void ResetReactionCustomData(int32 Archetype, int32 Row);
+	void WriteReactionCustomData(int32 Archetype, int32 Row, float StartTime, float Angle);
+	void MarkCustomDataDirty(int32 Archetype);
+	int32 FlushPendingCustomDataDirty();
 
-public:
-	inline const TMap<FUniqueNetIdRepl, int32>& GetPlayerKillsData() const { return PlayerKillsData; }
-	inline const TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>>& GetResolvedCrowdIdentities() const { return ResolvedCrowdIdentities; }
-
-#if !UE_BUILD_SHIPPING
-	/** Read-only inspection view for the debug layer. Valid for the current pass only. */
-	virtual TConstArrayView<FFluxPrimeDebugArchetypeMeta> GetDebugArchetypeMeta() override;
-	TArray<FFluxPrimeDebugArchetypeMeta> DebugArchetypeMeta;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FFluxPrimeKnockbackHitPolicyTest;
+	friend class FFluxPrimeCrowdsCosmeticClientTest;
+	friend class FFluxPrimeCrowdsCosmeticAuthorityTest;
+	friend class FFluxPrimeCrowdsCosmeticNDCTest;
 #endif
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Knockback VFX")
+	TObjectPtr<UNiagaraSystem> KnockbackVFXSystem = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Knockback VFX")
+	TObjectPtr<UNiagaraDataChannelAsset> KnockbackVFXDataChannel = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Knockback VFX", meta = (Units = "cm"))
+	float KnockbackVFXHeightOffset = 80.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Combat Cosmetics", meta = (Units = "cm"))
+	float CosmeticVFXMaxClientDistance = 8000.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Combat Cosmetics", meta = (Units = "cm", ClampMin = "1"))
+	float ReactionMatchMaxDistanceCm = 150.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Combat Cosmetics", meta = (Units = "cm", ClampMin = "0"))
+	float ReactionAmbiguityMarginCm = 25.0f;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> DeathVFXSystem = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraDataChannelAsset> DeathVFXDataChannel = nullptr;
+
+	FName DeathVFXPositionVariable = TEXT("Position");
+	float DeathVFXHeightOffset = 0.f;
+	float CosmeticKnockbackMaxSpeed = MAX_uint16;
+	FInstancedStruct OutboundHitCosmetics;
+	TMap<uint32, int32> OutboundHitRows;
+	TArray<FFluxPrimeCrowdsDeathVFXRecord> OutboundDeathVFX;
+	TArray<TBitArray<>> DeathEmittedRows;
+	TOptional<uint16> LastHitCosmeticSequence;
+	TOptional<uint16> LastDeathVFXSequence;
+	uint16 NextDeathVFXSequence = 0;
+	bool bCosmeticsShuttingDown = false;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> CrowdsComponents;
+	TBitArray<> PendingCustomDataDirtyArchetypes;
+#if WITH_DEV_AUTOMATION_TESTS
+	// NullRHI tests can exercise CPU-side writes without a render scene.
+	TOptional<bool> ReactionRenderingOverride;
+#endif
+
+	TMap<FName, TSoftObjectPtr<UStaticMesh>> CrowdsMeshSoftRef;
+	TMap<FName, TSoftObjectPtr<UFluxPrimeAnimationData>> CrowdsAnimationSoftRef;
+	TSharedPtr<FStreamableHandle> StreamingHandle;
+
+	UPROPERTY(VisibleAnywhere)
+	TMap<FUniqueNetIdRepl, int32> PlayerKillsData;
+	TMap<FName, int8> CrowdsTypes;
+	TArray<FGameplayTag> NotifyID;
+
+	/** Catalog entries resolved once at initialization. Archetype indices are positional. */
+	UPROPERTY()
+	TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>> ResolvedCrowdIdentities;
+
+	/** One validated animation asset per archetype, in the same order as the catalog. */
+	UPROPERTY()
+	TArray<TObjectPtr<UFluxPrimeAnimationData>> ResolvedAnimationData;
+
+	int16 CrowdsSpawnerModuleIndex = INDEX_NONE, CrowdsSystemModuleIndex = INDEX_NONE, CrowdsDataModuleIndex = INDEX_NONE;
+
+	/** True only when every module that was present initialized successfully; gates TickComponent. */
+	bool bModulesInitialized = false;
 };

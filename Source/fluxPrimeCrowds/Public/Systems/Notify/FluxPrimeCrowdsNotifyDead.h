@@ -37,6 +37,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifyDeadContext
 	
 	FGetNotifyID getNotifyID = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* dataStores = nullptr;
+	TFunction<void(int32, int32, const FVector&)> OnDeathVFX;
 };
 
 USTRUCT(BlueprintType)
@@ -45,16 +46,11 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsNotifyDead : public FFluxPrimeNotifyB
 	GENERATED_BODY()
 	
 public:
-	UPROPERTY(EditAnywhere)
-	FNotifyDeadDataTagConfig DataTagConfig;
-
-	TArray<int16> EntityDataRequestNotifyID, EntityDataLocationID, EntityDataRequestBackToPoolID;
-	
-public:
 	void Initialized(FFluxPrimeCrowdsNotifyDeadContext context)
 	{
 		check(context.getNotifyID);
 		check(context.dataStores);
+		OnDeathVFX = MoveTemp(context.OnDeathVFX);
 		
 		IsAllDataValid = true;
 		NotifyID = INDEX_NONE;
@@ -102,8 +98,17 @@ public:
 		
 		if (entityDataRequestNotify[indexMember].ValueInt32 != NotifyID) return;
 		
+		if (OnDeathVFX) OnDeathVFX(indexDataID, indexMember, entityDataLocation[indexMember]);
 		entityDataLocation[indexMember] = FVector::DownVector * 1000.0f;
 		entityDataRequestBackToPool[indexMember].ValueBool = true;
 		entityDataRequestNotify[indexMember].ValueInt32 = INDEX_NONE;
 	}
+
+	UPROPERTY(EditAnywhere)
+	FNotifyDeadDataTagConfig DataTagConfig;
+
+	TArray<int16> EntityDataRequestNotifyID, EntityDataLocationID, EntityDataRequestBackToPoolID;
+
+private:
+	TFunction<void(int32, int32, const FVector&)> OnDeathVFX;
 };

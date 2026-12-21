@@ -421,6 +421,75 @@ bool FFluxPrimeSpawnerValidationTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeKnockbackDeltaTest, "FluxPrime.Crowds.Knockback.Delta",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeKnockbackDeltaTest::RunTest(const FString& Parameters)
+{
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	auto& Store = Stores.AddDefaulted_GetRef();
+	Store.SetTotalEntityCount(1);
+	Store.SetActiveEntityCount(1);
+	AddSpawnBuffer<FFluxPrimeWrapperInt16>(Store, TAG_SpawnTestHealth, 1);
+	AddVectorBuffer(Store, TAG_SpawnTestVelocity, 1);
+
+	FFluxPrimeCrowdsKnockbackSystem Knockback;
+	TestEqual(TEXT("Default initial impulse"), Knockback.BaseSpeed, 1000.0f);
+	TestEqual(TEXT("Default impulse cap"), Knockback.MaxKnockbackSpeed, 1600.0f);
+	Knockback.DataTagConfig.EntityDataHealthConfig.EntityDataTag = TAG_SpawnTestHealth;
+	Knockback.DataTagConfig.EntityDataVelocityConfig.EntityDataTag = TAG_SpawnTestVelocity;
+	Knockback.Initialized(Stores);
+
+	auto& Health = *reinterpret_cast<FFluxPrimeWrapperInt16*>(Store.GetRawBufferData(Store.GetDataID(TAG_SpawnTestHealth)));
+	auto& Velocity = *reinterpret_cast<FVector*>(Store.GetRawBufferData(Store.GetDataID(TAG_SpawnTestVelocity)));
+	Health.ValueInt16 = 100;
+	Velocity = FVector(100.0, 0.0, 25.0);
+
+	const auto Apply = [&](const FVector& Direction, int32 MaxHealth = 100, int32 Row = 0)
+	{
+		return Knockback.ApplyHitKnockback(Stores, 0, Row, Direction, MaxHealth).AppliedVelocityDelta;
+	};
+	TestEqual(TEXT("First hit reports its planar delta"), Apply(FVector(1.0, 0.0, 5.0)), FVector(1000, 0, 0));
+	TestEqual(TEXT("Stacked hit reports the clamped delta"), Apply(FVector::ForwardVector), FVector(500, 0, 0));
+	TestEqual(TEXT("Clamp preserves the existing Z"), Velocity, FVector(1600, 0, 25));
+	TestTrue(TEXT("Aligned hit at cap has zero delta"), Apply(FVector::ForwardVector).IsNearlyZero());
+
+	const FVector BeforeTurn = Velocity;
+	const FVector TurnDelta = Apply(FVector::RightVector);
+	TestFalse(TEXT("Turning at cap changes planar velocity"), TurnDelta.IsNearlyZero());
+	TestTrue(TEXT("Turn delta equals final velocity minus baseline"), TurnDelta.Equals(Velocity - BeforeTurn));
+	TestTrue(TEXT("Planar speed stays capped"), FMath::IsNearlyEqual(Velocity.Size2D(), 1600.0));
+	Velocity = FVector(500, 0, 25);
+	TestEqual(TEXT("Full-HP opposite hit reports the signed full delta"),
+		Apply(FVector::BackwardVector, 100), FVector(-1000, 0, 0));
+	Health.ValueInt16 = 1;
+	Velocity = FVector(1000, 0, 25);
+	TestEqual(TEXT("Low-HP opposite hit reverses direction with the capped impulse"),
+		Apply(FVector::BackwardVector), FVector(-1600, 0, 0));
+	TestEqual(TEXT("Opposite hit changes the direction of stored velocity"), Velocity, FVector(-600, 0, 25));
+
+	FVector NonfiniteDirection = FVector::ForwardVector;
+	NonfiniteDirection.X = NAN;
+	const FVector BeforeRejected = Velocity;
+	TestEqual(TEXT("Invalid row"), Apply(FVector::ForwardVector, 100, 1), FVector::ZeroVector);
+	TestEqual(TEXT("Invalid max health"), Apply(FVector::ForwardVector, 0), FVector::ZeroVector);
+	TestEqual(TEXT("Zero direction"), Apply(FVector::ZeroVector), FVector::ZeroVector);
+	TestEqual(TEXT("Vertical direction"), Apply(FVector::UpVector), FVector::ZeroVector);
+	TestEqual(TEXT("Nonfinite direction"), Apply(NonfiniteDirection), FVector::ZeroVector);
+	Health.ValueInt16 = 0;
+	TestEqual(TEXT("Dead row"), Apply(FVector::ForwardVector), FVector::ZeroVector);
+	TestEqual(TEXT("Rejected hits leave velocity intact"), Velocity, BeforeRejected);
+
+	Health.ValueInt16 = 100;
+	Velocity = NonfiniteDirection;
+	TestEqual(TEXT("Applied delta uses the sanitized zero baseline"), Apply(FVector::ForwardVector), FVector(1000, 0, 0));
+	Velocity = NonfiniteDirection;
+	Knockback.MaxKnockbackSpeed = UE_SMALL_NUMBER;
+	TestEqual(TEXT("Repair alone reports no planar change"), Apply(FVector::ForwardVector), FVector::ZeroVector);
+	TestEqual(TEXT("Nonfinite velocity was repaired"), Velocity, FVector::ZeroVector);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeKnockbackLifecycleTest, "FluxPrime.Crowds.Knockback.Lifecycle",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -470,7 +539,7 @@ bool FFluxPrimeKnockbackLifecycleTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Server-only defaults"), StandaloneConfig.AvailableOnLocalServer && !StandaloneConfig.AvailableOnLocalClient);
 	TArray<FFluxPrimeDataConsumer> Consumers;
 	StandaloneConfig.GetDataConsumers(Consumers);
-	TestEqual(TEXT("Knockback declares exactly 4 existing DataStore consumers"), Consumers.Num(), 4);
+	TestEqual(TEXT("Knockback binds only Health and Velocity"), Consumers.Num(), 2);
 
 	auto* StandaloneSystems = NewObject<UFluxPrimeSystemsConfiguration>();
 	StandaloneSystems->SystemFragments.Add(FInstancedStruct::Make(StandaloneConfig));
@@ -512,7 +581,6 @@ bool FFluxPrimeKnockbackLifecycleTest::RunTest(const FString& Parameters)
 	Velocity[1] = FVector(10.0, 20.0, 0.0);
 	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ZeroVector, 100);
 	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector(0.0, 0.0, 100.0), 100);
-	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector(NAN, 0.0, 0.0), 100);
 	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 0);
 	Knockback->ApplyHitKnockback(Stores, 5, 1, FVector::ForwardVector, 100);
 	Knockback->ApplyHitKnockback(Stores, 0, 9, FVector::ForwardVector, 100);
@@ -524,9 +592,9 @@ bool FFluxPrimeKnockbackLifecycleTest::RunTest(const FString& Parameters)
 	const FVector PreHitWaypoint = Waypoint[1];
 	const FRotator PreHitRotation = Rotation[1];
 	const FVector PreHitAcceleration = Acceleration[1];
-	DamageBuf[1].ValueInt16 = 0; // EffectiveHP = 100 / 100 -> 600 cm/s
+	DamageBuf[1].ValueInt16 = 0;
 	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector(1.0, 0.0, 5.0), 100);
-	TestTrue(TEXT("Full HP hit adds 600 cm/s via += to existing 50 cm/s"), Velocity[1].Equals(FVector(650.0, 0.0, 0.0), 0.01));
+	TestTrue(TEXT("Full HP hit adds 1000 cm/s to existing 50 cm/s"), Velocity[1].Equals(FVector(1050.0, 0.0, 0.0), 0.01));
 	TestTrue(TEXT("ApplyHitKnockback touches no other columns"),
 		Location[1] == PreHitLocation && Waypoint[1] == PreHitWaypoint
 		&& Rotation[1] == PreHitRotation && Acceleration[1] == PreHitAcceleration
@@ -534,68 +602,56 @@ bool FFluxPrimeKnockbackLifecycleTest::RunTest(const FString& Parameters)
 
 	// ExecuteSystem is a pure no-op.
 	Knockback->ExecuteSystem(0.1f, Stores);
-	TestTrue(TEXT("ExecuteSystem is a no-op"), Velocity[1].Equals(FVector(650.0, 0.0, 0.0), 0.01) && Location[1] == PreHitLocation);
+	TestTrue(TEXT("ExecuteSystem is a no-op"), Velocity[1].Equals(FVector(1050.0, 0.0, 0.0), 0.01) && Location[1] == PreHitLocation);
 
-	// Lower EffectiveHP yields strictly stronger impulse (50/100 -> 900 cm/s; 10/100 -> 1140 cm/s).
+	// Only committed Health drives the curve, even while damage is pending.
+	HealthBuf[1].ValueInt16 = 50;
 	Velocity[1] = FVector::ZeroVector;
-	DamageBuf[1].ValueInt16 = 50; // EffectiveHP = 50
+	DamageBuf[1].ValueInt16 = 10;
 	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 100);
 	const double HalfHpSpeed = Velocity[1].X;
-	TestTrue(TEXT("50% EffectiveHP yields 900 cm/s"), FMath::IsNearlyEqual(HalfHpSpeed, 900.0, 0.01));
+	TestTrue(TEXT("50% committed HP yields 1500 cm/s"), FMath::IsNearlyEqual(HalfHpSpeed, 1500.0, 0.01));
 
+	HealthBuf[1].ValueInt16 = 10;
 	Velocity[1] = FVector::ZeroVector;
-	DamageBuf[1].ValueInt16 = 90; // EffectiveHP = 10
+	DamageBuf[1].ValueInt16 = 0;
 	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 100);
 	const double LowHpSpeed = Velocity[1].X;
-	TestTrue(TEXT("Lower EffectiveHP yields strictly stronger impulse up to cap"),
-		LowHpSpeed > HalfHpSpeed && FMath::IsNearlyEqual(LowHpSpeed, 1140.0, 0.01));
+	TestTrue(TEXT("Lower committed HP yields a stronger impulse up to the cap"),
+		LowHpSpeed > HalfHpSpeed && FMath::IsNearlyEqual(LowHpSpeed, 1600.0, 0.01));
 
-	// 4. Repeated hits stack via += and clamp planar speed to MaxKnockbackSpeed (1200 cm/s).
+	// 4. Repeated hits stack and clamp planar speed to MaxKnockbackSpeed.
 	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 100);
-	TestTrue(TEXT("Stacked hits clamp to MaxKnockbackSpeed"), Velocity[1].Equals(FVector(1200.0, 0.0, 0.0), 0.01));
+	TestTrue(TEXT("Stacked hits clamp to MaxKnockbackSpeed"), Velocity[1].Equals(FVector(1600.0, 0.0, 0.0), 0.01));
 
 	// 5. Compaction swap preserves velocity on surviving row; inactive row hit ignored.
 	Store.SwapManualBuffer(0, 1);
 	Store.SetActiveEntityCount(1);
-	TestTrue(TEXT("Compaction retains knockback velocity on row 0"), Velocity[0].Equals(FVector(1200.0, 0.0, 0.0), 0.01));
+	TestTrue(TEXT("Compaction retains knockback velocity on row 0"), Velocity[0].Equals(FVector(1600.0, 0.0, 0.0), 0.01));
 	Velocity[1] = FVector::ZeroVector;
 	Knockback->ApplyHitKnockback(Stores, 0, 1, FVector::ForwardVector, 100);
 	TestTrue(TEXT("Inactive row hit ignored"), Velocity[1].IsZero());
 
-	// 6. int16 overflow safety on EffectiveHP math.
+	// 6. Committed Health can reach the full int16 range.
 	HealthBuf[0].ValueInt16 = 32767;
-	DamageBuf[0].ValueInt16 = 20000; // EffectiveHP = 12767
+	DamageBuf[0].ValueInt16 = 20000;
 	Velocity[0] = FVector::ZeroVector;
 	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 32767);
-	const double ExpectedLargeHpSpeed = 600.0 * (1.0 + (1.0 - (12767.0 / 32767.0)));
-	TestTrue(TEXT("Large int16 Health - DamageTaken computes safely in int32"),
-		FMath::IsNearlyEqual(Velocity[0].X, ExpectedLargeHpSpeed, 0.25));
+	TestTrue(TEXT("Large committed Health ignores pending damage in the speed calculation"),
+		FMath::IsNearlyEqual(Velocity[0].X, 1000.0, 0.01));
 
-	HealthBuf[0].ValueInt16 = 100;
-	DamageBuf[0].ValueInt16 = 30000; // EffectiveHP = -29900 (lethal, no int16 wrap)
-	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100);
-	TestTrue(TEXT("Overkill lethal damage zeroes Velocity without int16 wrap"), Velocity[0].IsZero());
-
-	// 7. Lethal hit zeroes active velocity; dead row rejects subsequent hits.
-	HealthBuf[0].ValueInt16 = 50;
-	DamageBuf[0].ValueInt16 = 0;
-	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100);
-	TestTrue(TEXT("Living row receives impulse"), Velocity[0].X > 600.0);
-
-	DamageBuf[0].ValueInt16 = 50; // Lethal hit (EffectiveHP == 0)
-	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::RightVector, 100);
-	TestTrue(TEXT("Lethal hit zeroes Velocity"), Velocity[0].IsZero());
-
+	// 7. After a death is committed, a rejected hit preserves the existing velocity.
 	AliveBuf[0].ValueBool = false;
 	HealthBuf[0].ValueInt16 = 0;
 	DamageBuf[0].ValueInt16 = 0;
 	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100);
-	TestTrue(TEXT("Dead row hit rejected"), Velocity[0].IsZero());
+	TestEqual(TEXT("Dead row hit preserves velocity"), Velocity[0], FVector(1000, 0, 0));
 
 	// 8. End-to-end integration with MovementSystem on the shared Velocity column + Spawner Row Reset.
 	AliveBuf[0].ValueBool = true;
 	HealthBuf[0].ValueInt16 = 50;
 	DamageBuf[0].ValueInt16 = 0;
+	Velocity[0] = FVector::ZeroVector;
 	Waypoint[0] = Location[0];
 	const double InitialYaw = Rotation[0].Yaw;
 
@@ -610,11 +666,11 @@ bool FFluxPrimeKnockbackLifecycleTest::RunTest(const FString& Parameters)
 	Move.EntityDataVelocityConfig = Spawn.EntityDataVelocityConfig;
 	Movement.Initialized(Stores);
 
-	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100); // 900 cm/s into Velocity[0]
+	Knockback->ApplyHitKnockback(Stores, 0, 0, FVector::ForwardVector, 100);
 	const FVector PreMoveLocation = Location[0];
 	Movement.ExecuteSystem(0.05f, Stores);
 	TestTrue(TEXT("Movement executes knockback from shared EntityVelocity without yaw change"),
-		FMath::IsNearlyEqual(Location[0].X, PreMoveLocation.X + 45.0, 0.1)
+		FMath::IsNearlyEqual(Location[0].X, PreMoveLocation.X + 1500.0 * (1.0 - FMath::Exp(-0.8)) / 16.0, 0.1)
 		&& Waypoint[0].Equals(Location[0], 0.01)
 		&& FMath::IsNearlyEqual(Rotation[0].Yaw, InitialYaw));
 

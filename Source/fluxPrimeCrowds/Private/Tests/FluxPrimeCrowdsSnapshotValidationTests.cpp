@@ -2,9 +2,11 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/DemoNetConnection.h"
+#include "Engine/Engine.h"
 #include "Engine/NetDriver.h"
 #include "FluxPrimeCrowdsController.h"
 #include "Managers/FluxPrimeCrowdsManager.h"
+#include "Misc/ScopeExit.h"
 #include "Systems/FluxPrimeCrowdsSnapshotSystem.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
@@ -525,7 +527,7 @@ struct FSnapshotPlaybackFixture : FSnapshotValidationFixture
 		for (int32 Type = 0; Type < Stores.Num(); ++Type)
 		{
 			auto* Mesh = NewObject<UInstancedStaticMeshComponent>();
-			Mesh->SetNumCustomDataFloats(6);
+			Mesh->SetNumCustomDataFloats(FluxPrimeCustomDataLayout::TotalCustomDataFloatCount);
 			Components.Add(Mesh);
 			for (int32 Row = 0; Row < Stores[Type].GetTotalEntityCount(); ++Row)
 			{
@@ -1060,6 +1062,146 @@ bool FFluxPrimeSnapshotZeroClientSkipTest::RunTest(const FString& Parameters)
 		ServerWorld->DestroyWorld(false);
 	}
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCrowdsCosmeticClientTest, "FluxPrime.Medium.Crowds.CosmeticReaction",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeCrowdsCosmeticClientTest::RunTest(const FString& Parameters)
+{
+#if WITH_EDITOR
+	UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false);
+	if (!TestNotNull(TEXT("Reaction world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	World->SetPlayInEditorInitialNetMode(NM_Client);
+	auto* Manager = World->SpawnActor<AFluxPrimeCrowdsController>()->GetCrowdsManager();
+	Manager->ReactionRenderingOverride = true;
+
+	FSnapshotValidationFixture Fixture(false, false, World);
+	const FVector Point(400, 200, 30);
+	Fixture.Waypoint(0, 0) = Point;
+	Fixture.Waypoint(0, 1) = Point + FVector(500, 0, 0);
+	Fixture.Waypoint(0, 2) = Point + FVector(1000, 0, 0);
+	Fixture.Waypoint(0, 3) = Point + FVector(1500, 0, 0);
+	Manager->DataStores = MoveTemp(Fixture.Stores);
+	auto* Component = NewObject<UInstancedStaticMeshComponent>(Manager->GetOwner());
+	Component->SetNumCustomDataFloats(8);
+	for (int32 Row = 0; Row < 4; ++Row) Component->AddInstance(FTransform::Identity);
+	Manager->CrowdsComponents.Add(Component);
+	Manager->PendingCustomDataDirtyArchetypes.Init(false, 1);
+	for (int32 Row = 0; Row < 4; ++Row) Manager->ResetReactionCustomData(0, Row);
+	Manager->FlushPendingCustomDataDirty();
+
+	auto* Configuration = NewObject<UFluxPrimeSystemsConfiguration>();
+	Fixture.System.AvailableOnLocalClient = true;
+	Configuration->SystemFragments.Add(FInstancedStruct::Make(static_cast<const FFluxPrimeCrowdsSnapshotSystem&>(Fixture.System)));
+	TArray<FInstancedStruct> Modules;
+	Modules.Add(FInstancedStruct::Make(FFluxPrimeCrowdsSystemsModule{}));
+	Manager->ModuleFragments = &Modules;
+	Manager->CrowdsSystemModuleIndex = 0;
+	auto& Systems = Modules[0].GetMutable<FFluxPrimeCrowdsSystemsModule>();
+	FindFieldChecked<FObjectPropertyBase>(Systems.StaticStruct(), TEXT("SystemsConfiguration"))
+		->SetObjectPropertyValue_InContainer(&Systems, Configuration);
+
+	TArray<FFluxPrimeArchetypeEntityCatalog> Catalog;
+	Catalog.SetNum(Manager->DataStores.Num());
+	Manager->ResolvedCrowdIdentities.SetNum(Catalog.Num());
+	Manager->ResolvedAnimationData.SetNum(Catalog.Num());
+	FFluxPrimeCrowdsSystemsModuleContext Context;
+	Context.world = World;
+	Context.entityCatalog = &Catalog;
+	Context.resolvedIdentities = &Manager->ResolvedCrowdIdentities;
+	Context.resolvedAnimationData = &Manager->ResolvedAnimationData;
+	Context.dataStores = &Manager->DataStores;
+	Context.ResetClientReaction = [Manager](int32 Archetype, int32 Row) { Manager->ResetReactionCustomData(Archetype, Row); };
+	Systems.InitializeSystems(Context);
+	auto* Snapshot = Systems.GetSystem<FFluxPrimeCrowdsSnapshotSystem>();
+	if (!TestNotNull(TEXT("Client snapshot registered"), Snapshot)) return false;
+
+	auto& Store = Manager->DataStores[0];
+	auto* Waypoints = reinterpret_cast<FVector*>(Store.GetRawBufferData(Store.GetDataID(TAG_SnapshotValidationWaypoint)));
+	auto* Alive = reinterpret_cast<FFluxPrimeWrapperBool*>(Store.GetRawBufferData(Store.GetDataID(TAG_SnapshotValidationAlive)));
+	const auto& CustomData = Component->PerInstanceSMCustomData;
+	uint16 HitSequence = 0;
+	const auto SendHit = [&](const FVector& Position)
+	{
+		FFluxPrimeCrowdsHitCosmeticBatchPayload Hits;
+		Hits.BatchSequence = ++HitSequence;
+		auto& Hit = Hits.Records.AddDefaulted_GetRef();
+		Hit.Flags = Hit.HitReaction;
+		Hit.DirectionYaw = Hit.EncodeYaw(-0.75);
+		FFluxPrimeCrowdsCosmeticPosition::TryEncode(Position, Hit.Position);
+		Manager->OnNetPayload(FInstancedStruct::Make(Hits));
+		return static_cast<float>(Hit.DecodeYaw());
+	};
+
+	uint32 SnapshotSequence = 0;
+	const auto ApplySnapshot = [&](int32 Count, int32 Generation, float SampleTime, bool bAlive)
+	{
+		FFluxPrimeCrowdsSnapshotDataPayload Payload;
+		Payload.Envelope.Sequence = ++SnapshotSequence;
+		Payload.Envelope.CompactionGeneration = Generation;
+		Payload.Envelope.SampleTime = SampleTime;
+		Payload.SnapshotActiveEntityCountDatas = {Count, 4};
+		auto& Row = Payload.SnapshotDatas.AddDefaulted_GetRef();
+		Row.CrowdIndex = 0;
+		Row.CrowdType = 0;
+		Row.CrowdState = 2;
+		Row.CrowdConditionAlive = bAlive;
+		Row.CrowdNewWaypointLocation = Point;
+		TestTrue(TEXT("Snapshot applied"), Snapshot->ApplyPayload(Manager->DataStores, FInstancedStruct::Make(Payload)));
+	};
+
+	World->Tick(LEVELTICK_All, 0.05f);
+	const float ExpectedYaw = SendHit(Point);
+	TestEqual(TEXT("Reaction uses the receiving world clock"), CustomData[6], static_cast<float>(World->GetTimeSeconds()));
+	TestEqual(TEXT("Reaction uses reconstructed planar yaw"), CustomData[7], ExpectedYaw);
+	SendHit(Waypoints[1]);
+	TestEqual(TEXT("Two writes flush one archetype"), Manager->FlushPendingCustomDataDirty(), 1);
+	TestEqual(TEXT("An empty flush does no work"), Manager->FlushPendingCustomDataDirty(), 0);
+	Manager->ResetReactionCustomData(0, 0);
+	Manager->ResetReactionCustomData(0, 1);
+	SendHit(Point - FVector(250, 0, 0));
+	TestEqual(TEXT("Distant reaction rejected"), CustomData[6], -100.f);
+	Waypoints[1] = Point + FVector(10, 0, 0);
+	SendHit(Point);
+	TestEqual(TEXT("Close second candidate makes the reaction ambiguous"), CustomData[6], -100.f);
+	Alive[0].ValueBool = false;
+	Waypoints[1] = Point + FVector(500, 0, 0);
+	SendHit(Point);
+	TestEqual(TEXT("Dead row does not receive a reaction"), CustomData[6], -100.f);
+
+	ApplySnapshot(4, 0, 10.f, true);
+	SendHit(Point);
+	const float ReactionStart = CustomData[6];
+	ApplySnapshot(4, 0, 10.05f, true);
+	TestEqual(TEXT("Continuous interpolation preserves the reaction"), CustomData[6], ReactionStart);
+	ApplySnapshot(4, 0, 20.f, true);
+	TestEqual(TEXT("Discontinuity clears both slots"), FVector2D(CustomData[6], CustomData[7]), FVector2D(-100, 0));
+	SendHit(Point);
+	ApplySnapshot(4, 0, 20.05f, false);
+	TestEqual(TEXT("Death clears both slots"), FVector2D(CustomData[6], CustomData[7]), FVector2D(-100, 0));
+	SendHit(Waypoints[3]);
+	ApplySnapshot(3, 0, 20.1f, true);
+	TestEqual(TEXT("Count shrink clears the inactive tail"), CustomData[3 * 8 + 6], -100.f);
+	SendHit(Waypoints[3]);
+	TestEqual(TEXT("Inactive tail cannot receive fresh reactions"), CustomData[3 * 8 + 6], -100.f);
+	SendHit(Waypoints[1]);
+	ApplySnapshot(3, 1, 20.15f, true);
+	TestEqual(TEXT("Generation bump clears a reaction on a potentially moved row"), CustomData[8 + 6], -100.f);
+	SendHit(Waypoints[1]);
+	TestEqual(TEXT("Unrefreshed rows after a generation change are stale"), CustomData[8 + 6], -100.f);
+	SendHit(Point);
+	TestEqual(TEXT("A refreshed row can react after compaction"), CustomData[6], static_cast<float>(World->GetTimeSeconds()));
+	TestEqual(TEXT("Snapshot invalidation and reactions are batched"), Manager->FlushPendingCustomDataDirty(), 1);
+	Manager->ModuleFragments = nullptr;
+#endif
 	return true;
 }
 #endif

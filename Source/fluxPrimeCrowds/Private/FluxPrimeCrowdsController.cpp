@@ -35,3 +35,11 @@ void AFluxPrimeCrowdsController::CollectManagers(TArray<UFluxPrimeBaseManager*>&
 {
 	if (CrowdsManager) Out.Add(CrowdsManager);
 }
+
+void AFluxPrimeCrowdsController::MulticastDeathVFX_Implementation(const FFluxPrimeCrowdsDeathVFXBatchPayload& Payload)
+{
+	if (GetNetMode() == NM_Client && CrowdsManager)
+	{
+		CrowdsManager->HandleDeathVFX(Payload);
+	}
+}

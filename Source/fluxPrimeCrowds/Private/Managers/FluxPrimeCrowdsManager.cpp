@@ -3,6 +3,7 @@
 
 #include "Managers/FluxPrimeCrowdsManager.h"
 #include "fluxPrime.h"
+#include "FluxPrimeCrowdsVFXSubsystem.h"
 
 #include "Engine/AssetManager.h"
 #include "GameFramework/GameStateBase.h"
@@ -15,6 +16,7 @@
 #include "Modules/FluxPrimeCrowdsDataModule.h"
 #include "Data/FluxPrimeCrowdsPayloadData.h"
 #include "Modules/FluxPrimeCrowdsSpawnerModule.h"
+#include "Misc/App.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
 UFluxPrimeCrowdsManager::UFluxPrimeCrowdsManager()
@@ -35,6 +37,9 @@ void UFluxPrimeCrowdsManager::RegisterNetworkHandlers()
 
 	RegisterPayloadHandler(FFluxPrimeCrowdsKillDataPayload::StaticStruct(),
 		[this](const FInstancedStruct& Payload) { HandleKillAction(Payload); });
+
+	RegisterPayloadHandler(FFluxPrimeCrowdsHitCosmeticBatchPayload::StaticStruct(),
+		[this](const FInstancedStruct& Payload) { HandleHitCosmetic(Payload); });
 }
 
 bool UFluxPrimeCrowdsManager::ValidateAndResolveConfiguration()
@@ -127,6 +132,7 @@ void UFluxPrimeCrowdsManager::PreLoading()
 	}
 	
 	ModuleFragments = &ManagerConfiguration->ModuleFragments;
+	ConfigureCombatCosmetics();
 	
 	TArray<FSoftObjectPath> pathsToLoad;
 
@@ -219,6 +225,14 @@ void UFluxPrimeCrowdsManager::Initialize()
 	NotifyID = MoveTemp(globalTags.NotifyTags);
 	
 	InitializedModules();
+	if (UWorld* World = GetWorld(); bModulesInitialized && World && World->GetNetMode() != NM_DedicatedServer
+		&& KnockbackVFXSystem && KnockbackVFXDataChannel)
+	{
+		if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
+		{
+			VFX->PreWarmKnockbackListener(KnockbackVFXSystem, KnockbackVFXDataChannel);
+		}
+	}
 }
 
 void UFluxPrimeCrowdsManager::InitializedModules()
@@ -290,6 +304,19 @@ void UFluxPrimeCrowdsManager::InitializedModules()
 			context.crowdsComponents = &CrowdsComponents;
 			context.entityCatalog = &EntityCatalogIdentity->ArchetypeEntityCatalog;
 			context.resolvedIdentities = &ResolvedCrowdIdentities;
+			context.markCustomDataDirty = [WeakManager = TWeakObjectPtr<UFluxPrimeCrowdsManager>(this)](int32 Archetype)
+			{
+				if (auto* Manager = WeakManager.Get()) Manager->MarkCustomDataDirty(Archetype);
+			};
+			context.ResetClientReaction = [this](int32 Archetype, int32 Row) { ResetReactionCustomData(Archetype, Row); };
+			context.OnDeathVFX = [this](int32 Archetype, int32 Row, const FVector& Position)
+			{
+				CaptureDeathVFX(Archetype, Row, Position);
+			};
+			context.OnRowRemoved = [this](int32 Archetype, int32 RemovedRow, int32 TailRow)
+			{
+				OnCosmeticRowRemoved(Archetype, RemovedRow, TailRow);
+			};
 			context.resolvedAnimationData = &ResolvedAnimationData;
 			context.hasAuthority = hasAuthority;
 			context.globalStateCount = GetStateCount();
@@ -355,6 +382,15 @@ void UFluxPrimeCrowdsManager::InitializedModules()
 	}
 
 	bModulesInitialized = CrowdsDataModuleIndex != INDEX_NONE && CrowdsSystemModuleIndex != INDEX_NONE;
+	DeathEmittedRows.Reset();
+	if (bModulesInitialized && hasAuthority && GetWorld()->GetNetMode() != NM_Client)
+	{
+		DeathEmittedRows.SetNum(DataStores.Num());
+		for (int32 Archetype = 0; Archetype < DataStores.Num(); ++Archetype)
+		{
+			DeathEmittedRows[Archetype].Init(false, DataStores[Archetype].GetTotalEntityCount());
+		}
+	}
 }
 
 void UFluxPrimeCrowdsManager::InitializeComponentCrowds()
@@ -412,7 +448,6 @@ void UFluxPrimeCrowdsManager::InitializeComponentCrowds()
 		tempISMC->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		tempISMC->ClearInstances();
 		tempISMC->UpdateBounds();
-		tempISMC->NumCustomDataFloats = 6;
 		tempISMC->bReceivesDecals = false;
 		tempISMC->CastShadow = false;
 		tempISMC->RegisterComponent();
@@ -422,6 +457,7 @@ void UFluxPrimeCrowdsManager::InitializeComponentCrowds()
 		CrowdsTypes.Add(identity->Identity, i);
 		UE_LOG(LogFluxPrime, Verbose, TEXT("Registered archetype %s at index %d"), *identity->Identity.ToString(), i);
 	}
+	PendingCustomDataDirtyArchetypes.Init(false, CrowdsComponents.Num());
 }
 
 void UFluxPrimeCrowdsManager::InitializedPlayer()
@@ -490,11 +526,74 @@ void UFluxPrimeCrowdsManager::TickComponent(float DeltaTime, ELevelTick TickType
 	if (!bModulesInitialized || CrowdsComponents.IsEmpty()) return;
 	
 	ExecuteModules(DeltaTime, DataStores);
+	FlushPendingCustomDataDirty();
+	FlushOutboundCosmetics();
+}
+
+void UFluxPrimeCrowdsManager::MarkCustomDataDirty(int32 Archetype)
+{
+	if (PendingCustomDataDirtyArchetypes.IsValidIndex(Archetype))
+	{
+		PendingCustomDataDirtyArchetypes[Archetype] = true;
+	}
+}
+
+int32 UFluxPrimeCrowdsManager::FlushPendingCustomDataDirty()
+{
+	int32 NumFlushed = 0;
+	for (TConstSetBitIterator<> It(PendingCustomDataDirtyArchetypes); It; ++It)
+	{
+		const int32 Archetype = It.GetIndex();
+		PendingCustomDataDirtyArchetypes[Archetype] = false;
+		if (CrowdsComponents.IsValidIndex(Archetype) && IsValid(CrowdsComponents[Archetype]))
+		{
+			CrowdsComponents[Archetype]->MarkRenderStateDirty();
+			++NumFlushed;
+		}
+	}
+	return NumFlushed;
+}
+
+void UFluxPrimeCrowdsManager::ResetReactionCustomData(int32 Archetype, int32 Row)
+{
+	WriteReactionCustomData(Archetype, Row, FluxPrimeCustomDataLayout::DefaultReactionStartTime,
+		FluxPrimeCustomDataLayout::DefaultReactionAngle);
+}
+
+void UFluxPrimeCrowdsManager::WriteReactionCustomData(int32 Archetype, int32 Row, float StartTime, float Angle)
+{
+	if (!CanWriteReaction() || !CrowdsComponents.IsValidIndex(Archetype)) return;
+
+	auto* Component = CrowdsComponents[Archetype].Get();
+	if (!IsValid(Component) || Row < 0 || Row >= Component->GetInstanceCount()
+		|| Component->NumCustomDataFloats < FluxPrimeCustomDataLayout::TotalCustomDataFloatCount) return;
+
+	const int64 StartIndex = int64(Row) * Component->NumCustomDataFloats + FluxPrimeCustomDataLayout::ReactionStartTimeIndex;
+	if (StartIndex + 1 >= Component->PerInstanceSMCustomData.Num()) return;
+	if (Component->PerInstanceSMCustomData[StartIndex] == StartTime
+		&& Component->PerInstanceSMCustomData[StartIndex + 1] == Angle) return;
+
+	if (FluxPrimeCustomDataLayout::SetReaction(*Component, Row, StartTime, Angle)) MarkCustomDataDirty(Archetype);
+}
+
+bool UFluxPrimeCrowdsManager::CanWriteReaction() const
+{
+	const UWorld* World = GetWorld();
+	bool bCanRender = FApp::CanEverRender();
+#if WITH_DEV_AUTOMATION_TESTS
+	bCanRender = ReactionRenderingOverride.Get(bCanRender);
+#endif
+	return bCanRender && World && !World->bIsTearingDown && !IsRunningDedicatedServer()
+		&& World->GetNetMode() != NM_DedicatedServer;
 }
 
 void UFluxPrimeCrowdsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bCosmeticsShuttingDown = true;
+	ClearPendingCosmetics();
+
 	bModulesInitialized = false;
+	PendingCustomDataDirtyArchetypes.Reset();
 
 	if (StreamingHandle.IsValid() && StreamingHandle->IsActive())
 	{
@@ -516,7 +615,8 @@ void UFluxPrimeCrowdsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 {
 	if (!GetOwner() || !GetOwner()->HasAuthority()) return;
-	if (GetWorld() && GetWorld()->IsPaused()) return;
+	UWorld* World = GetWorld();
+	if (World && (World->GetNetMode() == NM_Client || World->IsPaused())) return;
 	if (payload.GetScriptStruct() == FFluxPrimeCrowdsSpawnPayload::StaticStruct())
 	{
 		const FFluxPrimeCrowdsSpawnPayload* pair = payload.GetPtr<FFluxPrimeCrowdsSpawnPayload>();
@@ -535,6 +635,7 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		{
 			return GetStateID(Identity);
 		};
+		context.resetPresentation = [this](int32 Archetype, int32 Row) { ResetSpawnPresentation(Archetype, Row); };
 
 		// Only locations the spawner actually activated may reach the clients.
 		TArray<FVector_NetQuantize10> listSpawnLocation;
@@ -575,16 +676,46 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		
 		int32 entityType = INDEX_NONE;
 		int32 entityIndex = INDEX_NONE;
-		
-		raycastSystem->ShootRay(DataStores, pair->StartRayLocation, pair->EndRayLocation, entityType, entityIndex);
+		FVector selectedEntityLocation = FVector::ZeroVector;
+		const FVector hitDirection = pair->EndRayLocation - pair->StartRayLocation;
+		if (pair->StartRayLocation.ContainsNaN() || pair->EndRayLocation.ContainsNaN() || hitDirection.ContainsNaN()) return;
+
+		raycastSystem->ShootRay(DataStores, pair->StartRayLocation, pair->EndRayLocation, entityType, entityIndex, selectedEntityLocation);
 		if (!DataStores.IsValidIndex(entityType) || entityIndex < 0
 			|| entityIndex >= DataStores[entityType].GetActiveEntityCount() || !healthSystem->IsAllDataValid
 			|| !healthSystem->EntityDataDamageTakenID.IsValidIndex(entityType)
-			|| entityIndex >= DataStores[entityType].GetElementCount(healthSystem->EntityDataDamageTakenID[entityType])) return;
+			|| !healthSystem->EntityDataHealthID.IsValidIndex(entityType)) return;
 
-		healthSystem->TakeDamage(DataStores[entityType], entityType, entityIndex, pair->CrowdDamageTaken);
+		FFluxPrimeArchetypeDataStore& store = DataStores[entityType];
+		const int16 damageID = healthSystem->EntityDataDamageTakenID[entityType];
+		const int16 healthID = healthSystem->EntityDataHealthID[entityType];
+		if (!store.IsValidBufferIndex(damageID) || !store.IsValidBufferIndex(healthID)
+			|| entityIndex >= store.GetElementCount(damageID) || entityIndex >= store.GetElementCount(healthID)) return;
 
-		if (pair->CrowdDamageTaken > 0)
+		const auto* damageTaken = reinterpret_cast<const FFluxPrimeWrapperInt16*>(store.GetRawBufferData(damageID));
+		const auto* health = reinterpret_cast<const FFluxPrimeWrapperInt16*>(store.GetRawBufferData(healthID));
+		if (!damageTaken || !health) return;
+
+		const int32 committedHealth = health[entityIndex].ValueInt16;
+		const int32 priorDamage = damageTaken[entityIndex].ValueInt16;
+		const int64 projectedDamage = static_cast<int64>(priorDamage) + pair->CrowdDamageTaken;
+		const int64 postHitHealth = committedHealth - projectedDamage;
+
+		// Keep both the accumulated damage and the next Health tick's subtraction representable.
+		const int32 minDamage = FMath::Max<int32>(MIN_int16, committedHealth - MAX_int16);
+		const int32 maxDamage = FMath::Min<int32>(MAX_int16, committedHealth - MIN_int16);
+		const int32 acceptedDamage = static_cast<int32>(FMath::Clamp<int64>(projectedDamage, minDamage, maxDamage)) - priorDamage;
+		int32 remainingDamage = acceptedDamage;
+		do
+		{
+			// Each step moves the int16 accumulator toward its representable target.
+			const int16 step = static_cast<int16>(FMath::Clamp<int32>(remainingDamage, MIN_int16, MAX_int16));
+			healthSystem->TakeDamage(store, entityType, entityIndex, step);
+			remainingDamage -= step;
+		}
+		while (remainingDamage != 0);
+
+		if (pair->CrowdDamageTaken > 0 && postHitHealth > 0)
 		{
 			if (auto* knockbackSystem = systemsModule->GetSystem<FFluxPrimeCrowdsKnockbackSystem>();
 				knockbackSystem && knockbackSystem->IsAllDataValid)
@@ -592,19 +723,37 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 				const int32 maxHealth = ResolvedCrowdIdentities.IsValidIndex(entityType) && ResolvedCrowdIdentities[entityType]
 					? ResolvedCrowdIdentities[entityType]->Health
 					: 0;
-				knockbackSystem->ApplyHitKnockback(
-					DataStores,
-					entityType,
-					entityIndex,
-					pair->EndRayLocation - pair->StartRayLocation,
-					maxHealth);
+				const FVector delta = knockbackSystem->ApplyHitKnockback(
+					DataStores, entityType, entityIndex, hitDirection, maxHealth).AppliedVelocityDelta;
+				const double impulseSpeed = delta.Size2D();
+				if (World && !delta.ContainsNaN() && FMath::IsFinite(impulseSpeed)
+					&& impulseSpeed > UE_KINDA_SMALL_NUMBER)
+				{
+					const double BoundedSpeed = FMath::Min(impulseSpeed, double(knockbackSystem->MaxKnockbackSpeed));
+					if (World->GetNetMode() != NM_Standalone && OutboundPayload.IsBound())
+					{
+						StageHitCosmetic(entityType, entityIndex, selectedEntityLocation, delta, BoundedSpeed);
+					}
+					WriteReactionCustomData(entityType, entityIndex, static_cast<float>(World->GetTimeSeconds()),
+						static_cast<float>(FMath::Atan2(delta.Y, delta.X)));
+					if (KnockbackVFXDataChannel)
+					{
+						if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
+						{
+							VFX->QueueKnockback(KnockbackVFXDataChannel,
+								{ selectedEntityLocation + FVector::UpVector * KnockbackVFXHeightOffset,
+									delta.GetSafeNormal2D(), BoundedSpeed });
+						}
+					}
+				}
 			}
 		}
 
 		auto* killEventSystem = systemsModule->GetSystem<FFluxPrimeCrowdsKillEventSystem>();
 		if (!killEventSystem) return;
 		
-		if (killEventSystem->CheckKillEvent(DataStores[entityType], entityType, entityIndex, pair->CrowdDamageTaken))
+		const int16 killEventDamage = static_cast<int16>(FMath::Clamp<int32>(acceptedDamage, MIN_int16, MAX_int16));
+		if (killEventSystem->CheckKillEvent(store, entityType, entityIndex, killEventDamage))
 		{
 			int32& valueKill = PlayerKillsData.FindOrAdd(pair->UniqueId);
 			valueKill++;
@@ -648,6 +797,7 @@ void UFluxPrimeCrowdsManager::HandleSpawnAction(const FInstancedStruct& payload)
 	{
 		return GetStateID(Identity);
 	};
+	context.resetPresentation = [this](int32 Archetype, int32 Row) { ResetReactionCustomData(Archetype, Row); };
 	
 	for (auto& pairLocation : data.Locations)
 	{
