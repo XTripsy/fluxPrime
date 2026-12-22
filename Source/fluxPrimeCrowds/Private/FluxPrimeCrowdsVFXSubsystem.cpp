@@ -1,4 +1,5 @@
 #include "FluxPrimeCrowdsVFXSubsystem.h"
+#include "fluxPrime.h"
 
 #include "Engine/World.h"
 #include "Framework/Core/FluxPrimePauseWorldSubsystem.h"

@@ -3,29 +3,24 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/FluxPrimeCrowdsDeathEventChannel.h"
 #include "Framework/Core/FluxPrimeBaseWorldSubsystem.h"
 #include "StructUtils/InstancedStruct.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "FluxPrimeCrowdsWorldSubsystem.generated.h"
 
 class AFluxPrimeCrowdsController;
+class UFluxPrimeCrowdsManager;
 
 UCLASS()
 class FLUXPRIMECROWDS_API UFluxPrimeCrowdsWorldSubsystem : public UFluxPrimeBaseWorldSubsystem
 {
 	GENERATED_BODY()
 	
-private:
-	UPROPERTY()
-	TWeakObjectPtr<AFluxPrimeCrowdsController> CrowdsController;
-	
-private:
-	AFluxPrimeCrowdsController* GetCrowdsController() const;
-	
-protected:
-	virtual void HandleWorldInitializedActors(const UWorld::FActorsInitializedParams& Params) override;
-	
 public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+
 	UFUNCTION(BlueprintCallable)
 	void RequestAction(const FInstancedStruct& payload);
 	
@@ -35,4 +30,22 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable)
 	TMap<FUniqueNetIdRepl, int32> GetPlayerKillsData() const;
+
+	UFluxPrimeCrowdsDeathEventChannel* GetDeathEventChannel() const;
+
+	/** Authority-only batch from this world. Copy any records needed after the callback. */
+	FOnFluxPrimeCrowdDeathBatchNative OnCrowdDeathsBatch;
+
+protected:
+	virtual void HandleWorldInitializedActors(const UWorld::FActorsInitializedParams& Params) override;
+
+private:
+	AFluxPrimeCrowdsController* GetCrowdsController() const;
+	UFluxPrimeCrowdsManager* GetCrowdsManager() const;
+	void HandleWorldPostActorTick(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+
+	UPROPERTY()
+	TWeakObjectPtr<AFluxPrimeCrowdsController> CrowdsController;
+
+	FDelegateHandle PostActorTickHandle;
 };

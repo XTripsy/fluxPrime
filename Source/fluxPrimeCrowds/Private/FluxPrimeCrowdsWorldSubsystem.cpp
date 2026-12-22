@@ -5,11 +5,53 @@
 #include "fluxPrime.h"
 
 #include "FluxPrimeCrowdsController.h"
+#include "Framework/Core/FluxPrimePauseWorldSubsystem.h"
 #include "Managers/FluxPrimeCrowdsManager.h"
+
+void UFluxPrimeCrowdsWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	PostActorTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &ThisClass::HandleWorldPostActorTick);
+}
+
+void UFluxPrimeCrowdsWorldSubsystem::Deinitialize()
+{
+	FWorldDelegates::OnWorldPostActorTick.Remove(PostActorTickHandle);
+	PostActorTickHandle.Reset();
+	if (UFluxPrimeCrowdsManager* Manager = GetCrowdsManager(); IsValid(Manager))
+	{
+		Manager->ClearPendingDeathEvents();
+	}
+	OnCrowdDeathsBatch.Clear();
+	Super::Deinitialize();
+}
+
+UFluxPrimeCrowdsDeathEventChannel* UFluxPrimeCrowdsWorldSubsystem::GetDeathEventChannel() const
+{
+	const UFluxPrimeCrowdsManager* Manager = GetCrowdsManager();
+	return IsValid(Manager) ? Manager->GetDeathEventChannel() : nullptr;
+}
 
 AFluxPrimeCrowdsController* UFluxPrimeCrowdsWorldSubsystem::GetCrowdsController() const
 {
 	return Cast<AFluxPrimeCrowdsController>(GetBaseController());
+}
+
+UFluxPrimeCrowdsManager* UFluxPrimeCrowdsWorldSubsystem::GetCrowdsManager() const
+{
+	const AFluxPrimeCrowdsController* ResolvedController = CrowdsController.IsValid() ? CrowdsController.Get() : GetCrowdsController();
+	return IsValid(ResolvedController) ? ResolvedController->GetCrowdsManager() : nullptr;
+}
+
+void UFluxPrimeCrowdsWorldSubsystem::HandleWorldPostActorTick(UWorld* World, ELevelTick, float)
+{
+	if (!IsValid(World) || World != GetWorld() || World->bIsTearingDown || World->GetNetMode() == NM_Client
+		|| World->IsPaused() || UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return;
+
+	if (UFluxPrimeCrowdsManager* Manager = GetCrowdsManager(); IsValid(Manager))
+	{
+		Manager->FlushPendingDeathEvents(World);
+	}
 }
 
 void UFluxPrimeCrowdsWorldSubsystem::HandleWorldInitializedActors(const UWorld::FActorsInitializedParams& Params)

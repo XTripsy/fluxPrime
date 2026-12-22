@@ -4,6 +4,7 @@
 #include "Data/FluxPrimeCrowdsIdentity.h"
 #include "Engine/Engine.h"
 #include "FluxPrimeCrowdsController.h"
+#include "FluxPrimeCrowdsWorldSubsystem.h"
 #include "FluxPrimeCrowdsVFXSubsystem.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Managers/FluxPrimeCrowdsManager.h"
@@ -20,7 +21,10 @@
 #include "GameFramework/WorldSettings.h"
 #include "NiagaraDataChannel_Global.h"
 #include "NiagaraSystem.h"
+#include "Tests/FluxPrimeCrowdsDeathEventTestReceiver.h"
 #include "UObject/UnrealType.h"
+
+#include <limits>
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestSteering, "FluxPrime.Tests.Spawn.Steering");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestVelocity, "FluxPrime.Tests.Spawn.Velocity");
@@ -53,6 +57,21 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestPending, "FluxPrime.Tests.Spawn.Pendi
 
 namespace
 {
+class FDeathTestPlayerId final : public FUniqueNetId
+{
+public:
+	explicit FDeathTestPlayerId(uint8 InId) : Id(InId) {}
+
+	const uint8* GetBytes() const override { return &Id; }
+	int32 GetSize() const override { return sizeof(Id); }
+	bool IsValid() const override { return Id != 0; }
+	FString ToString() const override { return FString::FromInt(Id); }
+	FString ToDebugString() const override { return ToString(); }
+
+private:
+	uint8 Id;
+};
+
 struct FSpawnTestTags
 {
 	FGameplayTag Location, Rotation, Waypoint, Health, State, MaxSpeed, Condition;
@@ -584,6 +603,279 @@ bool FFluxPrimeCrowdsSpawnVFXActivationTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Manager EndPlay leaves zero writes to flush"), VFX->SpawnWriteAttempts, uint64(0));
 		Manager->ModuleFragments = nullptr;
 	}
+#endif
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCrowdsDeathEventsTest, "FluxPrime.Crowds.DeathEvents",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeCrowdsDeathEventsTest::RunTest(const FString& Parameters)
+{
+#if WITH_EDITOR
+	UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false);
+	UWorld* OtherWorld = UWorld::CreateWorld(EWorldType::PIE, false);
+	if (!TestNotNull(TEXT("World"), World) || !TestNotNull(TEXT("Other PIE world"), OtherWorld)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+	GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(OtherWorld);
+	ON_SCOPE_EXIT
+	{
+		if (OtherWorld)
+		{
+			OtherWorld->DestroyWorld(false);
+			GEngine->DestroyWorldContext(OtherWorld);
+		}
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	World->SetPlayInEditorInitialNetMode(NM_Standalone);
+	OtherWorld->SetPlayInEditorInitialNetMode(NM_ListenServer);
+	auto* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsWorldSubsystem>();
+	auto* Controller = World->SpawnActor<AFluxPrimeCrowdsController>();
+	if (!TestNotNull(TEXT("Subsystem"), Subsystem) || !TestNotNull(TEXT("Controller"), Controller)) return false;
+	auto* Manager = Controller->GetCrowdsManager();
+	Manager->RegisterAllComponentTickFunctions(true);
+	Manager->BeginPlay();
+
+	const FSpawnTestTags Tags = MakeTagSet();
+	const FFluxPrimeDataConfig CellConfig{TAG_SpawnTestVelocity, FFluxPrimeWrapperInt32::StaticStruct()};
+	const FFluxPrimeDataConfig DamageConfig{TAG_SpawnTestDamage, FFluxPrimeWrapperInt16::StaticStruct()};
+	FFluxPrimeCrowdsSpawnerModule Spawner;
+	SetSpawnConfig(Spawner, Tags);
+	Spawner.DataTagConfig.EntityDataDamageTakenConfig = DamageConfig;
+	auto& Stores = Manager->DataStores;
+	Stores.SetNum(2);
+	for (int32 Index = 0; Index < Stores.Num(); ++Index)
+	{
+		auto* Identity = NewObject<UFluxPrimeCrowdsIdentity>(Manager);
+		Identity->Identity = Index == 0 ? TEXT("Swarmer") : TEXT("Ranged");
+		Identity->Health = 100;
+		Identity->Speed = 100;
+		Manager->CrowdsTypes.Add(Identity->Identity, static_cast<int8>(Index));
+		Manager->ResolvedCrowdIdentities.Add(Identity);
+		FillSpawnStore(Stores[Index], Tags, 2);
+		AddSpawnBuffer<FFluxPrimeWrapperInt32>(Stores[Index], CellConfig.EntityDataTag, 2);
+		AddSpawnBuffer<FFluxPrimeWrapperInt16>(Stores[Index], DamageConfig.EntityDataTag, 2);
+	}
+	Spawner.Initialized(Stores, true);
+	const auto Spawn = [&](int32 Archetype, const FVector& Point)
+	{
+		auto Context = MakeContext(Manager->ResolvedCrowdIdentities[Archetype], Manager->CrowdsTypes, Stores);
+		Context.location = Point;
+		return TestTrue(TEXT("Spawner activates row"), Spawner.SpawnCrowd(Context));
+	};
+	const FVector First(100, 125, 30);
+	const FVector Survivor(100, 350, 45);
+	const FVector Reused(100, 550, 55);
+	const FVector Origin = FVector::ZeroVector;
+	if (!Spawn(0, First) || !Spawn(0, Survivor) || !Spawn(1, Origin)) return false;
+
+	FFluxPrimeRaycastSystem Raycast;
+	Raycast.DataTagConfig.EntityDataLocationConfig = Spawner.DataTagConfig.EntityDataLocationConfig;
+	Raycast.DataTagConfig.EntityDataConditionAliveConfig = Spawner.DataTagConfig.EntityDataConditionConfig;
+	auto* GridConfig = FindFProperty<FStructProperty>(FFluxPrimeSpatialGridSystem::StaticStruct(), TEXT("DataTagConfig"))
+		->ContainerPtrToValuePtr<FSpatialGridSystemDataTagConfig>(&Raycast.SpatialGridSystems);
+	GridConfig->EntityDataLocationConfig.EntityDataTag = Tags.Location;
+	GridConfig->EntityDataLocationConfig.ExpectedStructType = TBaseStructure<FVector>::Get();
+	GridConfig->EntityDataCellIdConfig.EntityDataTag = CellConfig.EntityDataTag;
+	GridConfig->EntityDataCellIdConfig.ExpectedStructType = CellConfig.ExpectedStructType;
+
+	FFluxPrimeHealthSystem Health;
+	Health.DataTagConfig.EntityDataHealthConfig = Spawner.DataTagConfig.EntityDataHealthConfig;
+	Health.DataTagConfig.EntityDataConditionAliveConfig = Spawner.DataTagConfig.EntityDataConditionConfig;
+	Health.DataTagConfig.EntityDataDamageTakenConfig = DamageConfig;
+	FFluxPrimeCrowdsKillEventSystem KillEvent;
+	auto* KillConfig = FindFProperty<FStructProperty>(KillEvent.StaticStruct(), TEXT("DataTagConfig"))
+		->ContainerPtrToValuePtr<FFluxPrimeCrowdsKillEventSystemDataTagConfig>(&KillEvent);
+	KillConfig->EntityDataHealthConfig = Health.DataTagConfig.EntityDataHealthConfig;
+	KillConfig->EntityDataConditionAliveConfig = Health.DataTagConfig.EntityDataConditionAliveConfig;
+	KillConfig->EntityDataDamageTakenConfig = DamageConfig;
+
+	auto* Systems = NewObject<UFluxPrimeSystemsConfiguration>(Manager);
+	Systems->SystemFragments = {FInstancedStruct::Make(Raycast), FInstancedStruct::Make(Health), FInstancedStruct::Make(KillEvent)};
+	TArray<FInstancedStruct> Modules{FInstancedStruct::Make(FFluxPrimeCrowdsSystemsModule{})};
+	auto& Module = Modules[0].GetMutable<FFluxPrimeCrowdsSystemsModule>();
+	FindFProperty<FObjectPropertyBase>(Module.StaticStruct(), TEXT("SystemsConfiguration"))
+		->SetObjectPropertyValue_InContainer(&Module, Systems);
+	Manager->ResolvedAnimationData.SetNum(Stores.Num());
+	TArray<FFluxPrimeArchetypeEntityCatalog> Catalog;
+	Catalog.SetNum(Stores.Num());
+	FFluxPrimeCrowdsSystemsModuleContext SystemsContext;
+	SystemsContext.world = World;
+	SystemsContext.resolvedIdentities = &Manager->ResolvedCrowdIdentities;
+	SystemsContext.resolvedAnimationData = &Manager->ResolvedAnimationData;
+	SystemsContext.entityCatalog = &Catalog;
+	SystemsContext.dataStores = &Stores;
+	SystemsContext.hasAuthority = true;
+	Module.InitializeSystems(SystemsContext);
+	Manager->ModuleFragments = &Modules;
+	Manager->CrowdsSystemModuleIndex = 0;
+	int32 KillPayloads = 0;
+	Manager->OutboundPayload.BindLambda([&KillPayloads](const FInstancedStruct& Payload)
+	{
+		if (Payload.GetPtr<FFluxPrimeCrowdsKillDataPayload>()) ++KillPayloads;
+	});
+	const auto MakePlayerId = [](uint8 Id)
+	{
+		const FUniqueNetIdRef UniqueId = MakeShared<FDeathTestPlayerId>(Id);
+		return FUniqueNetIdRepl(UniqueId);
+	};
+	const FUniqueNetIdRepl PlayerOne = MakePlayerId(1);
+	const FUniqueNetIdRepl PlayerTwo = MakePlayerId(2);
+	const auto Hit = [&](const FVector& Point, int32 Amount, const FUniqueNetIdRepl& Player,
+		const FVector& Direction = FVector(1.0, 0.0, 0.0))
+	{
+		FFluxPrimeCrowdsShootRayPayload Payload;
+		Payload.StartRayLocation = Point - Direction * 70;
+		Payload.EndRayLocation = Point + Direction * 70;
+		Payload.CrowdDamageTaken = Amount;
+		Payload.UniqueId = Player;
+		Manager->RequestAction(FInstancedStruct::Make(Payload));
+	};
+	const auto Flush = [&] { FWorldDelegates::OnWorldPostActorTick.Broadcast(World, LEVELTICK_All, 0.016f); };
+	const auto SlotBuffer = [&](int32 Index, FGameplayTag Tag) { return Stores[Index].GetRawBufferData(Stores[Index].GetDataID(Tag)); };
+	auto* OriginDamage = reinterpret_cast<FFluxPrimeWrapperInt16*>(SlotBuffer(1, DamageConfig.EntityDataTag));
+	auto* OriginLocation = reinterpret_cast<FVector*>(SlotBuffer(1, Tags.Location));
+	auto* Channel = NewObject<UFluxPrimeCrowdsDeathEventChannel>();
+
+	TestNull(TEXT("Channel defaults to null"), Manager->GetDeathEventChannel());
+	Hit(Origin, 100, PlayerOne);
+	TestTrue(TEXT("Missing channel and no subsystem listeners enqueue nothing"), Manager->PendingDeathEvents.IsEmpty());
+	OriginDamage[0].ValueInt16 = 0;
+	Manager->DeathEventChannel = Channel;
+	Hit(Origin, 100, PlayerOne);
+	TestTrue(TEXT("Unbound channel enqueues nothing"), Manager->PendingDeathEvents.IsEmpty());
+	OriginDamage[0].ValueInt16 = 0;
+	Manager->PlayerKillsData.Reset();
+	KillPayloads = 0;
+
+	auto* BlueprintReceiver = NewObject<UFluxPrimeCrowdsDeathEventTestReceiver>(World);
+	auto* OtherReceiver = NewObject<UFluxPrimeCrowdsDeathEventTestReceiver>(OtherWorld);
+	auto* NativeReceiver = NewObject<UFluxPrimeCrowdsDeathEventTestReceiver>(World);
+	auto* BatchReceiver = NewObject<UFluxPrimeCrowdsDeathEventTestReceiver>(World);
+	Channel->OnEnemyDied.AddDynamic(BlueprintReceiver, &UFluxPrimeCrowdsDeathEventTestReceiver::ReceiveDeath);
+	Channel->OnEnemyDied.AddDynamic(OtherReceiver, &UFluxPrimeCrowdsDeathEventTestReceiver::ReceiveDeath);
+	Channel->OnEnemyDiedNative.AddUObject(NativeReceiver, &UFluxPrimeCrowdsDeathEventTestReceiver::ReceiveDeath);
+	Channel->OnEnemyDeathsBatchNative.AddUObject(BatchReceiver, &UFluxPrimeCrowdsDeathEventTestReceiver::ReceiveBatch);
+	TArray<FFluxPrimeCrowdsDeathEvent> WorldEvents;
+	int32 BatchCalls = 0;
+	Subsystem->OnCrowdDeathsBatch.AddLambda([&](TConstArrayView<FFluxPrimeCrowdsDeathEvent> Events)
+	{
+		WorldEvents.Append(Events.GetData(), Events.Num());
+		if (++BatchCalls == 1)
+		{
+			Hit(Origin, MAX_int32, PlayerTwo);
+			Hit(Origin, MAX_int32, PlayerOne, FVector::RightVector);
+			Flush();
+		}
+	});
+	TestEqual(TEXT("Subsystem exposes the assigned channel"), Subsystem->GetDeathEventChannel(), Channel);
+	for (const double InvalidZ : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+	{
+		OriginLocation[0].Z = InvalidZ;
+		Hit(Origin, 100, PlayerOne);
+		Manager->EnqueueDeathEvent(OriginLocation[0], TEXT("Ranged"));
+		TestEqual(TEXT("Non-finite position does not apply damage"), OriginDamage[0].ValueInt16, int16(0));
+		TestTrue(TEXT("Non-finite position is never queued"), Manager->PendingDeathEvents.IsEmpty());
+	}
+	OriginLocation[0] = Origin;
+
+	Hit(First, 40, PlayerTwo);
+	TestEqual(TEXT("Nonlethal damage emits no credit"), KillPayloads, 0);
+	Hit(First, 60, PlayerOne);
+	Hit(First, 100, PlayerTwo, FVector::RightVector);
+	TestEqual(TEXT("Only the threshold-crossing player receives credit"), Manager->GetPlayerKillsData().FindRef(PlayerOne), 1);
+	TestEqual(TEXT("Other player gets no duplicate credit"), Manager->GetPlayerKillsData().FindRef(PlayerTwo), 0);
+	TestEqual(TEXT("Only one kill RPC payload is dispatched"), KillPayloads, 1);
+	Module.GetSystem<FFluxPrimeHealthSystem>()->ExecuteSystem(0.016f, Stores);
+	Hit(First, 100, PlayerTwo);
+	TestEqual(TEXT("Health commits without a second death"), Manager->PendingDeathEvents.Num(), 1);
+
+	FFluxPrimeCrowdsNotifyDead Notify;
+	Notify.DataTagConfig.EntityDataLocationConfig = Spawner.DataTagConfig.EntityDataLocationConfig;
+	Notify.DataTagConfig.EntityDataRequestNotifyConfig = Spawner.DataTagConfig.EntityDataRequestAnimationNotifyConfig;
+	Notify.DataTagConfig.EntityDataRequestBackToPoolConfig = Spawner.DataTagConfig.EntityDataRequestBackToPoolConfig;
+	FFluxPrimeCrowdsNotifyDeadContext NotifyContext;
+	NotifyContext.dataStores = &Stores;
+	NotifyContext.getNotifyID = [](FGameplayTag) { return 1; };
+	Notify.Initialized(NotifyContext);
+	reinterpret_cast<FFluxPrimeWrapperInt32*>(SlotBuffer(0, Tags.RequestNotify))[0].ValueInt32 = 1;
+	Notify.ExecuteNotify(0, 0, Stores[0]);
+	const auto* Locations = reinterpret_cast<const FVector*>(SlotBuffer(0, Tags.Location));
+	TestEqual(TEXT("Notify parks the dead row before flush"), Locations[0], FVector(0, 0, -1000));
+	FFluxPrimeCrowdsCompactSystem Compact;
+	auto* CompactConfig = FindFProperty<FStructProperty>(Compact.StaticStruct(), TEXT("DataTagConfig"))
+		->ContainerPtrToValuePtr<FCompactSystemDataTagConfig>(&Compact);
+	CompactConfig->EntityDataIdConfig = Spawner.DataTagConfig.EntityDataIdConfig;
+	CompactConfig->EntityDataConditionAliveConfig = Spawner.DataTagConfig.EntityDataConditionConfig;
+	CompactConfig->EntityDataRequestBackToPoolConfig = Spawner.DataTagConfig.EntityDataRequestBackToPoolConfig;
+	Compact.Initialized(Stores);
+	Compact.ExecuteSystem(0.016f, Stores);
+	TestEqual(TEXT("Non-tail compaction moves the survivor"), Locations[0], Survivor);
+	if (!Spawn(0, Reused)) return false;
+	TestEqual(TEXT("Spawner reuses the old tail"), Locations[1], Reused);
+
+	FWorldDelegates::OnWorldPostActorTick.Broadcast(OtherWorld, LEVELTICK_All, 0.016f);
+	TestEqual(TEXT("Another world cannot flush this batch"), BatchCalls, 0);
+	World->GetWorldSettings()->SetPauserPlayerState(World->SpawnActor<APlayerState>());
+	Flush();
+	TestEqual(TEXT("Pause holds the pending death"), Manager->PendingDeathEvents.Num(), 1);
+	World->GetWorldSettings()->SetPauserPlayerState(nullptr);
+	Flush();
+	if (!TestEqual(TEXT("Reentrant flush delivers only the detached batch"), WorldEvents.Num(), 1)) return false;
+	TestEqual(TEXT("Compaction preserves the original location"), WorldEvents[0].Location, First);
+	TestEqual(TEXT("Original archetype identity"), WorldEvents[0].Identity, FName(TEXT("Swarmer")));
+	TestEqual(TEXT("Blueprint delegate delivered once"), BlueprintReceiver->Events.Num(), 1);
+	TestEqual(TEXT("Native per-death delegate delivered once"), NativeReceiver->Events.Num(), 1);
+	TestEqual(TEXT("Native batch delegate delivered once"), BatchReceiver->Events.Num(), 1);
+	TestTrue(TEXT("Other PIE Blueprint listener did not receive the event"), OtherReceiver->Events.IsEmpty());
+	Channel->OnEnemyDiedNative.AddUObject(OtherReceiver, &UFluxPrimeCrowdsDeathEventTestReceiver::ReceiveDeath);
+	Channel->OnEnemyDeathsBatchNative.AddUObject(OtherReceiver, &UFluxPrimeCrowdsDeathEventTestReceiver::ReceiveBatch);
+	OtherWorld->DestroyWorld(false);
+	GEngine->DestroyWorldContext(OtherWorld);
+	OtherWorld = nullptr;
+	TestFalse(TEXT("Cleanup removes foreign Blueprint binding"), Channel->OnEnemyDied.GetAllObjects().Contains(OtherReceiver));
+	TestFalse(TEXT("Cleanup removes foreign native binding"), Channel->OnEnemyDiedNative.IsBoundToObject(OtherReceiver));
+	TestFalse(TEXT("Cleanup removes foreign native batch binding"), Channel->OnEnemyDeathsBatchNative.IsBoundToObject(OtherReceiver));
+
+	Flush();
+	if (!TestEqual(TEXT("Reentrant hit arrives in the next batch"), WorldEvents.Num(), 2)) return false;
+	TestEqual(TEXT("Valid origin is preserved"), WorldEvents[1].Location, Origin);
+	TestEqual(TEXT("Second archetype identity"), WorldEvents[1].Identity, FName(TEXT("Ranged")));
+	TestEqual(TEXT("Saturated pair awards one additional kill"), KillPayloads, 2);
+	TestEqual(TEXT("Saturated lethal belongs to its first player"), Manager->GetPlayerKillsData().FindRef(PlayerTwo), 1);
+	TestEqual(TEXT("Saturated follow-up gives no credit"), Manager->GetPlayerKillsData().FindRef(PlayerOne), 1);
+
+	Manager->DeathEventChannel = nullptr;
+	World->SetPlayInEditorInitialNetMode(NM_DedicatedServer);
+	Hit(Reused, 100, PlayerOne);
+	Flush();
+	if (!TestEqual(TEXT("Dedicated server delivers reused occupant through the subsystem alone"), WorldEvents.Num(), 3)) return false;
+	TestEqual(TEXT("Reuse has its own location"), WorldEvents[2].Location, Reused);
+	World->SetPlayInEditorInitialNetMode(NM_Client);
+	Hit(Survivor, 100, PlayerOne);
+	Manager->EnqueueDeathEvent(Survivor, NAME_None);
+	TestTrue(TEXT("Client cannot enqueue or credit a death"), Manager->PendingDeathEvents.IsEmpty() && KillPayloads == 3);
+	World->SetPlayInEditorInitialNetMode(NM_ListenServer);
+	Hit(Survivor, 100, PlayerOne);
+	World->SetPlayInEditorInitialNetMode(NM_Client);
+	Flush();
+	TestEqual(TEXT("Client cannot flush pending data"), WorldEvents.Num(), 3);
+	World->SetPlayInEditorInitialNetMode(NM_ListenServer);
+	Flush();
+	TestEqual(TEXT("Listen server delivers locally once"), WorldEvents.Num(), 4);
+
+	Manager->EnqueueDeathEvent(First, NAME_None);
+	TestEqual(TEXT("One event pending before deinitialize"), Manager->PendingDeathEvents.Num(), 1);
+	Subsystem->Deinitialize();
+	TestTrue(TEXT("Subsystem teardown discards pending events"), Manager->PendingDeathEvents.IsEmpty());
+	Manager->DeathEventChannel = Channel;
+	Manager->EnqueueDeathEvent(First, NAME_None);
+	TestEqual(TEXT("One event pending before EndPlay"), Manager->PendingDeathEvents.Num(), 1);
+	Manager->EndPlay(EEndPlayReason::Destroyed);
+	TestTrue(TEXT("Manager EndPlay clears pending events"), Manager->PendingDeathEvents.IsEmpty());
+	Flush();
+	TestEqual(TEXT("Teardown delivers nothing"), WorldEvents.Num(), 4);
 #endif
 	return true;
 }

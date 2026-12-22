@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/FluxPrimeCrowdsDeathEventChannel.h"
 #include "Event/FluxPrimeCrowdsEvent.h"
 #include "Engine/StreamableManager.h"
 #include "Components/ActorComponent.h"
@@ -14,6 +15,7 @@
 class UNiagaraDataChannelAsset;
 class UNiagaraSystem;
 class UFluxPrimeCrowdsVFXSubsystem;
+class UFluxPrimeCrowdsWorldSubsystem;
 enum class EFluxPrimeSpawnVFXReason : uint8;
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent), HideCategories=(Tags, Activation, Cooking, AssetUserData, Navigation))
@@ -26,6 +28,9 @@ public:
 	void PreLoading();
 	void RequestAction(const FInstancedStruct& payload);
 	void HandleDeathVFX(const FFluxPrimeCrowdsDeathVFXBatchPayload& Payload);
+
+	UFUNCTION(BlueprintPure, Category = "Crowds|Death Event")
+	UFluxPrimeCrowdsDeathEventChannel* GetDeathEventChannel() const;
 
 	inline const TMap<FUniqueNetIdRepl, int32>& GetPlayerKillsData() const { return PlayerKillsData; }
 	inline const TArray<TObjectPtr<UFluxPrimeCrowdsIdentity>>& GetResolvedCrowdIdentities() const { return ResolvedCrowdIdentities; }
@@ -42,6 +47,9 @@ public:
 		if (!ModuleFragments || !ModuleFragments->IsValidIndex(cachedIndex)) return nullptr;
 		return (*ModuleFragments)[cachedIndex].GetMutablePtr<T>();
 	}
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crowds|Death Event")
+	TObjectPtr<UFluxPrimeCrowdsDeathEventChannel> DeathEventChannel = nullptr;
 
 	UPROPERTY(VisibleAnywhere, Category = "Crowds | Crowds Manager | Targets", meta = (AllowPrivateAccess = true))
 	TArray<FFluxPrimeTargetCatalog> CrowdsTarget;
@@ -94,6 +102,9 @@ private:
 	void LogSpawnVFXSkip(FName Context, EFluxPrimeSpawnVFXReason Reason);
 	void HandleSnapshotPayload(const FInstancedStruct& payload);
 	void HandleKillAction(const FInstancedStruct& payload);
+	void EnqueueDeathEvent(const FVector& Location, FName Identity);
+	void FlushPendingDeathEvents(const UWorld* World);
+	void ClearPendingDeathEvents();
 	void HandleHitCosmetic(const FInstancedStruct& Payload);
 	void ConfigureCombatCosmetics();
 	void StageHitCosmetic(int32 Archetype, int32 Row, const FVector& Position, const FVector& Delta, double ImpulseSpeed);
@@ -110,7 +121,10 @@ private:
 	void MarkCustomDataDirty(int32 Archetype);
 	int32 FlushPendingCustomDataDirty();
 
+	friend class UFluxPrimeCrowdsWorldSubsystem;
+
 #if WITH_DEV_AUTOMATION_TESTS
+	friend class FFluxPrimeCrowdsDeathEventsTest;
 	friend class FFluxPrimeHitVFXTriggerPolicyTest;
 	friend class FFluxPrimeHitVFXAssetRedirectTest;
 	friend class FFluxPrimeCrowdsCosmeticClientTest;
@@ -198,4 +212,7 @@ private:
 
 	/** True only when every module that was present initialized successfully; gates TickComponent. */
 	bool bModulesInitialized = false;
+	TArray<FFluxPrimeCrowdsDeathEvent> PendingDeathEvents;
+	bool bFlushingDeathEvents = false;
+	bool bDeathEventsShuttingDown = false;
 };

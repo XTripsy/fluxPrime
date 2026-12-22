@@ -4,6 +4,7 @@
 #include "Managers/FluxPrimeCrowdsManager.h"
 #include "fluxPrime.h"
 #include "FluxPrimeCrowdsVFXSubsystem.h"
+#include "FluxPrimeCrowdsWorldSubsystem.h"
 
 #include "Engine/AssetManager.h"
 #include "GameFramework/GameStateBase.h"
@@ -690,6 +691,8 @@ void UFluxPrimeCrowdsManager::LogSpawnVFXSkip(FName Context, ESpawnReason Reason
 
 void UFluxPrimeCrowdsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bDeathEventsShuttingDown = true;
+	ClearPendingDeathEvents();
 	bCosmeticsShuttingDown = true;
 	ClearPendingCosmetics();
 
@@ -711,6 +714,52 @@ void UFluxPrimeCrowdsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 	
 	Super::EndPlay(EndPlayReason);
+}
+
+UFluxPrimeCrowdsDeathEventChannel* UFluxPrimeCrowdsManager::GetDeathEventChannel() const
+{
+	return DeathEventChannel;
+}
+
+void UFluxPrimeCrowdsManager::EnqueueDeathEvent(const FVector& Location, FName Identity)
+{
+	const UWorld* World = GetWorld();
+	if (bDeathEventsShuttingDown || !IsValid(World) || World->bIsTearingDown || World->GetNetMode() == NM_Client
+		|| !GetOwner() || !GetOwner()->HasAuthority() || Location.ContainsNaN()) return;
+
+	const auto* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsWorldSubsystem>();
+	if (!(IsValid(DeathEventChannel) && DeathEventChannel->HasAnyListeners())
+		&& !(Subsystem && Subsystem->OnCrowdDeathsBatch.IsBound())) return;
+
+	PendingDeathEvents.Add({Location, Identity});
+	UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Queued crowd death for %s at %s."), *Identity.ToString(), *Location.ToString());
+}
+
+void UFluxPrimeCrowdsManager::FlushPendingDeathEvents(const UWorld* World)
+{
+	if (PendingDeathEvents.IsEmpty() || bFlushingDeathEvents || bDeathEventsShuttingDown
+		|| !IsValid(World) || World != GetWorld() || World->bIsTearingDown || World->GetNetMode() == NM_Client
+		|| World->IsPaused() || !GetOwner() || !GetOwner()->HasAuthority()) return;
+
+	TGuardValue<bool> Flushing(bFlushingDeathEvents, true);
+	TArray<FFluxPrimeCrowdsDeathEvent> Batch = MoveTemp(PendingDeathEvents);
+	PendingDeathEvents.Reset();
+	UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Flushing %d crowd death events for %s."), Batch.Num(), *World->GetName());
+
+	if (const auto* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsWorldSubsystem>();
+		Subsystem && Subsystem->OnCrowdDeathsBatch.IsBound())
+	{
+		Subsystem->OnCrowdDeathsBatch.Broadcast(Batch);
+	}
+	if (!bDeathEventsShuttingDown && IsValid(DeathEventChannel))
+	{
+		DeathEventChannel->BroadcastDeaths(World, Batch);
+	}
+}
+
+void UFluxPrimeCrowdsManager::ClearPendingDeathEvents()
+{
+	PendingDeathEvents.Reset();
 }
 
 void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
@@ -788,7 +837,7 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		if (pair->StartRayLocation.ContainsNaN() || pair->EndRayLocation.ContainsNaN() || hitDirection.ContainsNaN()) return;
 
 		raycastSystem->ShootRay(DataStores, pair->StartRayLocation, pair->EndRayLocation, entityType, entityIndex, selectedEntityLocation);
-		if (!DataStores.IsValidIndex(entityType) || entityIndex < 0
+		if (selectedEntityLocation.ContainsNaN() || !DataStores.IsValidIndex(entityType) || entityIndex < 0
 			|| entityIndex >= DataStores[entityType].GetActiveEntityCount() || !healthSystem->IsAllDataValid
 			|| !healthSystem->EntityDataDamageTakenID.IsValidIndex(entityType)
 			|| !healthSystem->EntityDataHealthID.IsValidIndex(entityType)) return;
@@ -861,7 +910,7 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		if (!killEventSystem) return;
 		
 		const int16 killEventDamage = static_cast<int16>(FMath::Clamp<int32>(acceptedDamage, MIN_int16, MAX_int16));
-		if (killEventSystem->CheckKillEvent(store, entityType, entityIndex, killEventDamage))
+		if (committedHealth - priorDamage > 0 && killEventSystem->CheckKillEvent(store, entityType, entityIndex, killEventDamage))
 		{
 			int32& valueKill = PlayerKillsData.FindOrAdd(pair->UniqueId);
 			valueKill++;
@@ -869,7 +918,11 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 			FFluxPrimeCrowdsKillDataPayload data;
 			data.PlayerId = pair->UniqueId;
 			data.PlayerKillCount = valueKill;
-            
+
+			const UFluxPrimeCrowdsIdentity* Identity = ResolvedCrowdIdentities.IsValidIndex(entityType)
+				? ResolvedCrowdIdentities[entityType].Get() : nullptr;
+			EnqueueDeathEvent(selectedEntityLocation, IsValid(Identity) ? Identity->Identity : NAME_None);
+
 			DispatchPayload(FInstancedStruct::Make(data));
 		}
 	}
