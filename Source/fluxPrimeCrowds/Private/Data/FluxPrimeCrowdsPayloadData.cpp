@@ -99,7 +99,7 @@ double FFluxPrimeCrowdsHitCosmeticRecord::DecodeYaw() const
 
 bool FFluxPrimeCrowdsHitCosmeticRecord::IsValid() const
 {
-	return Flags != 0 && (Flags & ~(KnockbackVFX | HitReaction)) == 0
+	return Flags != 0 && (Flags & ~(HitVFX | HitReaction)) == 0
 		&& ArchetypeIndex <= MAX_int8 && Position.IsValid();
 }
 

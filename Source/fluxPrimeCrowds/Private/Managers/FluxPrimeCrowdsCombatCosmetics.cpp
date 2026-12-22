@@ -34,7 +34,7 @@ void UFluxPrimeCrowdsManager::ConfigureCombatCosmetics()
 	DeathVFXDataChannel = nullptr;
 	DeathVFXPositionVariable = TEXT("Position");
 	DeathVFXHeightOffset = 0.f;
-	CosmeticKnockbackMaxSpeed = MAX_uint16;
+	HitVFXMaxImpulseSpeed = MAX_uint16;
 
 	const bool bClient = GetWorld() && GetWorld()->GetNetMode() == NM_Client;
 	const auto* Module = ModuleFragments->FindByPredicate([](const FInstancedStruct& Fragment)
@@ -54,7 +54,7 @@ void UFluxPrimeCrowdsManager::ConfigureCombatCosmetics()
 			bFoundKnockback = true;
 			if (FMath::IsFinite(Knockback->MaxKnockbackSpeed))
 			{
-				CosmeticKnockbackMaxSpeed = FMath::Clamp(Knockback->MaxKnockbackSpeed, 0.f, float(MAX_uint16));
+				HitVFXMaxImpulseSpeed = FMath::Clamp(Knockback->MaxKnockbackSpeed, 0.f, float(MAX_uint16));
 			}
 		}
 		const auto* Notify = Fragment.GetPtr<FFluxPrimeCrowdsAnimationNotifySystem>();
@@ -86,7 +86,7 @@ void UFluxPrimeCrowdsManager::StageHitCosmetic(int32 Archetype, int32 Row, const
 		UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Crowd hit cosmetics dropped an out-of-range position %s."), *Position.ToString());
 		return;
 	}
-	Record.Flags = Record.KnockbackVFX | Record.HitReaction;
+	Record.Flags = Record.HitVFX | Record.HitReaction;
 	Record.ArchetypeIndex = static_cast<uint8>(Archetype);
 	Record.DirectionYaw = Record.EncodeYaw(FMath::Atan2(Delta.Y, Delta.X));
 	Record.ImpulseCmPerSec = static_cast<uint16>(FMath::RoundToInt32(FMath::Min(ImpulseSpeed, double(MAX_uint16))));
@@ -217,7 +217,7 @@ void UFluxPrimeCrowdsManager::HandleHitCosmetic(const FInstancedStruct& Payload)
 	UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Crowd hit cosmetics received batch %u (%d records)."),
 		Batch->BatchSequence, Batch->Records.Num());
 	auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
-	bool bTryKnockbackPreWarm = true;
+	bool bTryHitVFXPreWarm = true;
 	auto* Systems = CanWriteReaction() ? FindModule<FFluxPrimeCrowdsSystemsModule>(CrowdsSystemModuleIndex) : nullptr;
 	const auto* Snapshot = Systems ? Systems->GetSystem<FFluxPrimeCrowdsSnapshotSystem>() : nullptr;
 	const float ReceiptTime = static_cast<float>(World->GetTimeSeconds());
@@ -232,17 +232,18 @@ void UFluxPrimeCrowdsManager::HandleHitCosmetic(const FInstancedStruct& Payload)
 		}
 
 		const double Yaw = Record.DecodeYaw();
-		if (VFX && KnockbackVFXDataChannel && (Record.Flags & Record.KnockbackVFX) != 0)
+		if (VFX && HitVFXDataChannel && (Record.Flags & Record.HitVFX) != 0)
 		{
-			if (bTryKnockbackPreWarm && KnockbackVFXSystem && !VFX->FindListener(KnockbackVFXDataChannel))
+			if (bTryHitVFXPreWarm && HitVFXSystem && !VFX->FindListener(HitVFXDataChannel))
 			{
-				VFX->PreWarmKnockbackListener(KnockbackVFXSystem, KnockbackVFXDataChannel);
+				VFX->PreWarmHitVFXListener(HitVFXSystem, HitVFXDataChannel);
 			}
-			bTryKnockbackPreWarm = false;
-			const float Speed = FMath::Min(float(Record.ImpulseCmPerSec), CosmeticKnockbackMaxSpeed);
+			bTryHitVFXPreWarm = false;
+			// The sender encodes the planar direction and speed of AppliedVelocityDelta from ApplyHitKnockback.
+			const float Speed = FMath::Min(float(Record.ImpulseCmPerSec), HitVFXMaxImpulseSpeed);
 			const FVector Direction(FMath::Cos(Yaw), FMath::Sin(Yaw), 0.0);
-			VFX->QueueKnockback(KnockbackVFXDataChannel,
-				{Position + FVector::UpVector * KnockbackVFXHeightOffset, Direction, Speed});
+			VFX->QueueHitVFX(HitVFXDataChannel,
+				{Position + FVector::UpVector * HitVFXHeightOffset, Direction, Speed});
 		}
 
 		const int32 Archetype = Record.ArchetypeIndex;
@@ -335,8 +336,9 @@ void UFluxPrimeCrowdsManager::ClearPendingCosmetics()
 	{
 		if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
 		{
-			VFX->DiscardPendingKnockback(KnockbackVFXDataChannel);
+			VFX->DiscardPendingHitVFX(HitVFXDataChannel);
 			VFX->DiscardPendingDeathVFX(DeathVFXDataChannel);
+			VFX->DiscardPendingSpawnVFX(SpawnVFXDataChannel);
 		}
 	}
 	OutboundHitCosmetics.Reset();

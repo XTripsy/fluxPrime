@@ -17,7 +17,49 @@
 #include "Data/FluxPrimeCrowdsPayloadData.h"
 #include "Modules/FluxPrimeCrowdsSpawnerModule.h"
 #include "Misc/App.h"
+#include "NiagaraDataChannel.h"
+#include "NiagaraSystem.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+
+namespace
+{
+	using ESpawnReason = EFluxPrimeSpawnVFXReason;
+
+	struct FSpawnVFXActionLog
+	{
+		void RecordActivation(UFluxPrimeCrowdsVFXSubsystem* VFX, UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel,
+			const FVector& Raw, float HeightOffset, int32 MaxPerTick)
+		{
+			if (Activated++ == 0)
+			{
+				FirstRaw = Raw;
+				FirstOffset = Raw;
+				FirstOffset.Z += HeightOffset;
+			}
+			if (!VFX) return;
+			ESpawnReason Reason = ESpawnReason::None;
+			if (VFX->QueueSpawnVFX(System, Channel, Raw + FVector::UpVector * HeightOffset, MaxPerTick, &Reason)) ++Queued;
+			else Rejections.AddUnique(Reason);
+		}
+
+		void Log(const TCHAR* Caller, const UWorld* World, UFluxPrimeCrowdsVFXSubsystem* VFX,
+			UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel, ESpawnReason LookupReason) const
+		{
+			if (Activated == 0) return;
+			for (ESpawnReason Reason : Rejections) VFX->LogSpawnVFXRejection(TEXT("QueueSpawnVFX"), Reason, Channel, System);
+			const ESpawnReason FirstReason = Rejections.IsEmpty() ? LookupReason : Rejections[0];
+			UE_LOG(LogFluxPrime, Verbose, TEXT("[SpawnVFX] %s NetMode=%s Channel=%s Activated=%d Queued=%d Rejected=%d FirstRejectReason=%s RawLocation=%s -> OffsetLocation=%s"),
+				Caller, World ? *ToString(World->GetNetMode()) : TEXT("None"), *GetPathNameSafe(Channel), Activated, Queued,
+				Activated - Queued, LexToString(FirstReason), *FirstRaw.ToString(), *FirstOffset.ToString());
+		}
+
+		int32 Activated = 0;
+		int32 Queued = 0;
+		FVector FirstRaw = FVector::ZeroVector;
+		FVector FirstOffset = FVector::ZeroVector;
+		TArray<ESpawnReason, TInlineAllocator<4>> Rejections;
+	};
+}
 
 UFluxPrimeCrowdsManager::UFluxPrimeCrowdsManager()
 {
@@ -225,12 +267,37 @@ void UFluxPrimeCrowdsManager::Initialize()
 	NotifyID = MoveTemp(globalTags.NotifyTags);
 	
 	InitializedModules();
+	SpawnVFXLoggedSkips.Reset();
+	const UWorld* SpawnWorld = GetWorld();
+	const bool bSpawnCanRender = FApp::CanEverRender();
+	UE_LOG(LogFluxPrime, Verbose, TEXT("[SpawnVFX] Initialize System=%s Channel=%s HeightOffset=%g MaxSpawnVFXPerTick=%d NetMode=%s CanEverRender=%d WorldPaused=%d"),
+		*GetPathNameSafe(SpawnVFXSystem.Get()), *GetPathNameSafe(SpawnVFXDataChannel.Get()), SpawnVFXHeightOffset, MaxSpawnVFXPerTick,
+		SpawnWorld ? *ToString(SpawnWorld->GetNetMode()) : TEXT("None"), bSpawnCanRender, SpawnWorld && SpawnWorld->IsPaused());
+	ESpawnReason PreWarmReason = ESpawnReason::ModulesNotInitialized;
+	if (auto* VFX = bModulesInitialized ? GetSpawnVFXSubsystem(PreWarmReason) : nullptr)
+	{
+		const bool bPreWarmed = VFX->PreWarmSpawnListener(SpawnVFXSystem, SpawnVFXDataChannel, &PreWarmReason);
+		if (!bPreWarmed && bSpawnCanRender && PreWarmReason != ESpawnReason::DedicatedServer && PreWarmReason != ESpawnReason::CannotRender)
+		{
+			UE_LOG(LogFluxPrime, Warning, TEXT("[SpawnVFX] Initialize PreWarmSpawnListener=false Reason=%s Channel=%s"),
+				LexToString(PreWarmReason), *GetPathNameSafe(SpawnVFXDataChannel.Get()));
+		}
+		else
+		{
+			UE_LOG(LogFluxPrime, Verbose, TEXT("[SpawnVFX] Initialize PreWarmSpawnListener=%s Reason=%s Channel=%s"),
+				bPreWarmed ? TEXT("true") : TEXT("false"), LexToString(PreWarmReason), *GetPathNameSafe(SpawnVFXDataChannel.Get()));
+		}
+	}
+	else
+	{
+		LogSpawnVFXSkip(TEXT("Initialize"), PreWarmReason);
+	}
 	if (UWorld* World = GetWorld(); bModulesInitialized && World && World->GetNetMode() != NM_DedicatedServer
-		&& KnockbackVFXSystem && KnockbackVFXDataChannel)
+		&& HitVFXSystem && HitVFXDataChannel)
 	{
 		if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
 		{
-			VFX->PreWarmKnockbackListener(KnockbackVFXSystem, KnockbackVFXDataChannel);
+			VFX->PreWarmHitVFXListener(HitVFXSystem, HitVFXDataChannel);
 		}
 	}
 }
@@ -587,6 +654,40 @@ bool UFluxPrimeCrowdsManager::CanWriteReaction() const
 		&& World->GetNetMode() != NM_DedicatedServer;
 }
 
+UFluxPrimeCrowdsVFXSubsystem* UFluxPrimeCrowdsManager::GetSpawnVFXSubsystem(ESpawnReason& OutReason) const
+{
+	UWorld* World = GetWorld();
+	if (bCosmeticsShuttingDown) OutReason = ESpawnReason::CosmeticShutdown;
+	else if (!World) OutReason = ESpawnReason::NoWorld;
+	else if (!SpawnVFXSystem) OutReason = ESpawnReason::SystemNull;
+	else if (!SpawnVFXDataChannel) OutReason = ESpawnReason::ChannelNull;
+	else
+	{
+		auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
+		OutReason = VFX ? ESpawnReason::None : ESpawnReason::SubsystemMissing;
+		return VFX;
+	}
+	return nullptr;
+}
+
+void UFluxPrimeCrowdsManager::LogSpawnVFXSkip(FName Context, ESpawnReason Reason)
+{
+	const uint64 Bit = uint64(1) << static_cast<uint8>(Reason);
+	uint64& LoggedReasons = SpawnVFXLoggedSkips.FindOrAdd(Context);
+	if (LoggedReasons & Bit) return;
+	LoggedReasons |= Bit;
+	if (Reason == ESpawnReason::SubsystemMissing || Reason == ESpawnReason::NoWorld)
+	{
+		UE_LOG(LogFluxPrime, Warning, TEXT("[SpawnVFX] %s Skipped Reason=%s System=%s Channel=%s"), *Context.ToString(),
+			LexToString(Reason), *GetPathNameSafe(SpawnVFXSystem.Get()), *GetPathNameSafe(SpawnVFXDataChannel.Get()));
+	}
+	else
+	{
+		UE_LOG(LogFluxPrime, Verbose, TEXT("[SpawnVFX] %s Skipped Reason=%s System=%s Channel=%s"), *Context.ToString(),
+			LexToString(Reason), *GetPathNameSafe(SpawnVFXSystem.Get()), *GetPathNameSafe(SpawnVFXDataChannel.Get()));
+	}
+}
+
 void UFluxPrimeCrowdsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bCosmeticsShuttingDown = true;
@@ -640,6 +741,10 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		// Only locations the spawner actually activated may reach the clients.
 		TArray<FVector_NetQuantize10> listSpawnLocation;
 		listSpawnLocation.Reserve(FMath::Min(pair->TotalEntityToSpawn, 4096));
+		ESpawnReason LookupReason;
+		auto* VFX = GetSpawnVFXSubsystem(LookupReason);
+		if (!VFX && (SpawnVFXSystem || SpawnVFXDataChannel)) LogSpawnVFXSkip(TEXT("RequestAction"), LookupReason);
+		FSpawnVFXActionLog SpawnLog;
 	
 		for (int i = 0; i < pair->TotalEntityToSpawn; ++i)
 		{
@@ -648,8 +753,10 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 			context.location = resultLocation;
 			if (!spawnerModule->SpawnCrowd(context)) continue;
 
+			SpawnLog.RecordActivation(VFX, SpawnVFXSystem, SpawnVFXDataChannel, context.location, SpawnVFXHeightOffset, MaxSpawnVFXPerTick);
 			listSpawnLocation.Add(resultLocation);
 		}
+		SpawnLog.Log(TEXT("RequestAction"), World, VFX, SpawnVFXSystem, SpawnVFXDataChannel, LookupReason);
 
 		if (listSpawnLocation.IsEmpty()) return;
 	
@@ -723,6 +830,7 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 				const int32 maxHealth = ResolvedCrowdIdentities.IsValidIndex(entityType) && ResolvedCrowdIdentities[entityType]
 					? ResolvedCrowdIdentities[entityType]->Health
 					: 0;
+				// Hit VFX takes its planar Direction and ImpulseSpeed from ApplyHitKnockback's AppliedVelocityDelta.
 				const FVector delta = knockbackSystem->ApplyHitKnockback(
 					DataStores, entityType, entityIndex, hitDirection, maxHealth).AppliedVelocityDelta;
 				const double impulseSpeed = delta.Size2D();
@@ -736,12 +844,12 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 					}
 					WriteReactionCustomData(entityType, entityIndex, static_cast<float>(World->GetTimeSeconds()),
 						static_cast<float>(FMath::Atan2(delta.Y, delta.X)));
-					if (KnockbackVFXDataChannel)
+					if (HitVFXDataChannel)
 					{
 						if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
 						{
-							VFX->QueueKnockback(KnockbackVFXDataChannel,
-								{ selectedEntityLocation + FVector::UpVector * KnockbackVFXHeightOffset,
+							VFX->QueueHitVFX(HitVFXDataChannel,
+								{ selectedEntityLocation + FVector::UpVector * HitVFXHeightOffset,
 									delta.GetSafeNormal2D(), BoundedSpeed });
 						}
 					}
@@ -782,6 +890,17 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 
 void UFluxPrimeCrowdsManager::HandleSpawnAction(const FInstancedStruct& payload)
 {
+	const UWorld* World = GetWorld();
+	if (!World || World->GetNetMode() != NM_Client)
+	{
+		if (World && World->GetNetMode() == NM_ListenServer)
+		{
+			LogSpawnVFXSkip(TEXT("HandleSpawnAction receive-side emission (already handled by authority)"), ESpawnReason::ListenServerReceive);
+		}
+		else if (!World && (SpawnVFXSystem || SpawnVFXDataChannel)) LogSpawnVFXSkip(TEXT("HandleSpawnAction"), ESpawnReason::NoWorld);
+		return;
+	}
+
 	FFluxPrimeCrowdsSpawnerModule* spawnerModule = FindModule<FFluxPrimeCrowdsSpawnerModule>(CrowdsSpawnerModuleIndex);
 	if (!spawnerModule) return;
 
@@ -798,12 +917,18 @@ void UFluxPrimeCrowdsManager::HandleSpawnAction(const FInstancedStruct& payload)
 		return GetStateID(Identity);
 	};
 	context.resetPresentation = [this](int32 Archetype, int32 Row) { ResetReactionCustomData(Archetype, Row); };
+	ESpawnReason LookupReason;
+	auto* VFX = GetSpawnVFXSubsystem(LookupReason);
+	if (!VFX && (SpawnVFXSystem || SpawnVFXDataChannel)) LogSpawnVFXSkip(TEXT("HandleSpawnAction"), LookupReason);
+	FSpawnVFXActionLog SpawnLog;
 	
 	for (auto& pairLocation : data.Locations)
 	{
 		context.location = pairLocation;
-		spawnerModule->SpawnNetCrowd(context);
+		if (!spawnerModule->SpawnNetCrowd(context)) continue;
+		SpawnLog.RecordActivation(VFX, SpawnVFXSystem, SpawnVFXDataChannel, context.location, SpawnVFXHeightOffset, MaxSpawnVFXPerTick);
 	}
+	SpawnLog.Log(TEXT("HandleSpawnAction"), World, VFX, SpawnVFXSystem, SpawnVFXDataChannel, LookupReason);
 }
 
 void UFluxPrimeCrowdsManager::HandleSnapshotPayload(const FInstancedStruct& payload)

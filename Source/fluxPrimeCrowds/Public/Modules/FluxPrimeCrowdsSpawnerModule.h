@@ -416,15 +416,16 @@ private:
 public:
 	virtual FName GetDomainName() const override { return FName(TEXT("Crowds")); }
 
-	void SpawnNetCrowd(FFluxPrimeCrowdsSpawnerComponentContext context)
+	bool SpawnNetCrowd(FFluxPrimeCrowdsSpawnerComponentContext context)
 	{
 		int32 indexDataID = INDEX_NONE;
 		auto* dataStore = ResolveSpawnTarget(context, indexDataID);
-		if (!dataStore) return;
+		if (!dataStore) return false;
 		const int32 indexSelected = dataStore->GetActiveEntityCount();
-		if (indexSelected < 0 || indexSelected >= dataStore->GetElementCount(EntityDataLocationID[indexDataID])) return;
-		if (!WriteSpawnFields(context, *dataStore, indexDataID, indexSelected)) return;
+		if (indexSelected < 0 || indexSelected >= dataStore->GetElementCount(EntityDataLocationID[indexDataID])) return false;
+		if (!WriteSpawnFields(context, *dataStore, indexDataID, indexSelected)) return false;
 		dataStore->SetActiveEntityCount(indexSelected + 1);
+		return true;
 	}
 
 	bool SpawnCrowd(FFluxPrimeCrowdsSpawnerComponentContext context)

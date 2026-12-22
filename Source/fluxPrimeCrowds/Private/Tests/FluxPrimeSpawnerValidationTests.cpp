@@ -2,6 +2,13 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Data/FluxPrimeCrowdsIdentity.h"
+#include "Engine/Engine.h"
+#include "FluxPrimeCrowdsController.h"
+#include "FluxPrimeCrowdsVFXSubsystem.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Managers/FluxPrimeCrowdsManager.h"
+#include "Misc/ScopeExit.h"
+#include "Modules/FluxPrimeCrowdsDataModule.h"
 #include "Modules/FluxPrimeCrowdsSpawnerModule.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
@@ -11,6 +18,9 @@
 #include "Modules/FluxPrimeCrowdsSystemsModule.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/WorldSettings.h"
+#include "NiagaraDataChannel_Global.h"
+#include "NiagaraSystem.h"
+#include "UObject/UnrealType.h"
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestSteering, "FluxPrime.Tests.Spawn.Steering");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SpawnTestVelocity, "FluxPrime.Tests.Spawn.Velocity");
@@ -331,7 +341,7 @@ bool FFluxPrimeSpawnerValidationTest::RunTest(const FString& Parameters)
 
 	FFluxPrimeCrowdsSpawnerComponentContext context = MakeContext(identity, types, stores);
 
-	module.SpawnCrowd(context);
+	TestTrue(TEXT("World-free authoritative spawn reports success"), module.SpawnCrowd(context));
 	TestEqual(TEXT("Authoritative spawn activates one row"), stores[0].GetActiveEntityCount(), 1);
 	auto* location = reinterpret_cast<FVector*>(stores[0].GetRawBufferData(stores[0].GetDataID(tags.Location)));
 	auto* health = reinterpret_cast<FFluxPrimeWrapperInt16*>(stores[0].GetRawBufferData(stores[0].GetDataID(tags.Health)));
@@ -345,15 +355,18 @@ bool FFluxPrimeSpawnerValidationTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Spawn marks the entity condition alive"), condition[0].ValueBool);
 	TestTrue(TEXT("Spawn requests a navigation replan"), needReplan[0].ValueBool);
 
-	module.SpawnNetCrowd(context);
+	TestTrue(TEXT("World-free replicated spawn reports success"), module.SpawnNetCrowd(context));
 	TestEqual(TEXT("Replicated spawn activates the next row"), stores[0].GetActiveEntityCount(), 2);
 
-	module.SpawnCrowd(context);
+	AddExpectedError(TEXT("pool is full"), EAutomationExpectedErrorFlags::Contains, 2);
+	TestFalse(TEXT("World-free authoritative spawn reports a full pool"), module.SpawnCrowd(context));
+	TestFalse(TEXT("World-free replicated spawn reports a full pool"), module.SpawnNetCrowd(context));
 	TestEqual(TEXT("Spawn beyond the pool is rejected"), stores[0].GetActiveEntityCount(), 2);
 
 	FFluxPrimeCrowdsSpawnerComponentContext nullIdentity = MakeContext(nullptr, types, stores);
-	AddExpectedError(TEXT("the spawn request has no identity"), EAutomationExpectedErrorFlags::Contains, 1);
-	module.SpawnCrowd(nullIdentity);
+	AddExpectedError(TEXT("the spawn request has no identity"), EAutomationExpectedErrorFlags::Contains, 2);
+	TestFalse(TEXT("Authoritative spawn reports a missing identity"), module.SpawnCrowd(nullIdentity));
+	TestFalse(TEXT("Replicated spawn reports a missing identity"), module.SpawnNetCrowd(nullIdentity));
 	TestEqual(TEXT("Null identity does not activate a row"), stores[0].GetActiveEntityCount(), 2);
 
 	FFluxPrimeCrowdsSpawnerModule missingTagModule;
@@ -416,8 +429,162 @@ bool FFluxPrimeSpawnerValidationTest::RunTest(const FString& Parameters)
 	auto clientContext = MakeContext(identity, types, clientStores);
 	module.SpawnCrowd(clientContext);
 	TestEqual(TEXT("Client initialization disallows authoritative spawn"), client.GetActiveEntityCount(), 0);
-	module.SpawnNetCrowd(clientContext);
+	TestTrue(TEXT("Replicated spawn reports success with client-only buffers"), module.SpawnNetCrowd(clientContext));
 	TestEqual(TEXT("Client replicated spawn succeeds"), client.GetActiveEntityCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCrowdsSpawnVFXActivationTest, "FluxPrime.Crowds.SpawnVFX.Activation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeCrowdsSpawnVFXActivationTest::RunTest(const FString& Parameters)
+{
+#if WITH_EDITOR
+	const auto Tags = MakeTagSet();
+	const FVector Point(10.25, 20.5, 30.75);
+	const FVector SecondPoint(40, 50, 60);
+	const FVector Offset(0, 0, 12.5);
+	for (const ENetMode Mode : { NM_Standalone, NM_ListenServer, NM_DedicatedServer, NM_Client })
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false);
+		if (!TestNotNull(TEXT("Spawn VFX test world"), World)) return false;
+		GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+		TArray<FInstancedStruct> Modules;
+		ON_SCOPE_EXIT
+		{
+			World->DestroyWorld(false);
+			GEngine->DestroyWorldContext(World);
+		};
+		World->SetPlayInEditorInitialNetMode(Mode);
+		TestEqual(TEXT("World reports the requested net mode"), World->GetNetMode(), Mode);
+		auto* Controller = World->SpawnActor<AFluxPrimeCrowdsController>();
+		if (!TestNotNull(TEXT("Crowd controller"), Controller)) return false;
+		if (Mode == NM_Client) Controller->SetRole(ROLE_SimulatedProxy);
+		TestEqual(TEXT("Only the server and standalone own authority"), Controller->HasAuthority(), Mode != NM_Client);
+
+		auto* Manager = Controller->GetCrowdsManager();
+		Manager->RegisterAllComponentTickFunctions(true);
+		Manager->BeginPlay();
+		auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
+		if (!TestNotNull(TEXT("World VFX subsystem"), VFX)) return false;
+		VFX->SpawnRenderingOverride = true;
+		auto* Asset = NewObject<UNiagaraDataChannelAsset>();
+		auto* Channel = NewObject<UNiagaraDataChannel_Global>(Asset);
+		FindFieldChecked<FObjectPropertyBase>(Asset->GetClass(), TEXT("DataChannel"))
+			->SetObjectPropertyValue_InContainer(Asset, Channel);
+		auto& Variables = *FindFieldChecked<FArrayProperty>(UNiagaraDataChannel::StaticClass(), TEXT("ChannelVariables"))
+			->ContainerPtrToValuePtr<TArray<FNiagaraDataChannelVariable>>(Channel);
+		auto& Variable = Variables.AddDefaulted_GetRef();
+		Variable.SetName(TEXT("Position"));
+		Variable.SetType(FNiagaraTypeDefinition::GetPositionDef());
+		Channel->GetLayoutInfo();
+
+		TestNull(TEXT("Spawn system defaults to null"), Manager->SpawnVFXSystem.Get());
+		TestNull(TEXT("Spawn channel defaults to null"), Manager->SpawnVFXDataChannel.Get());
+		TestEqual(TEXT("Default height offset"), Manager->SpawnVFXHeightOffset, 0.f);
+		TestEqual(TEXT("Default world tick cap"), Manager->MaxSpawnVFXPerTick, 256);
+		Manager->SpawnVFXSystem = NewObject<UNiagaraSystem>();
+		Manager->SpawnVFXDataChannel = Asset;
+		Manager->SpawnVFXHeightOffset = static_cast<float>(Offset.Z);
+
+		Manager->ModuleFragments = &Modules;
+		Manager->EntityCatalogIdentity = NewObject<UFluxPrimeEntityCatalogConfiguration>();
+		Modules.Add(FInstancedStruct::Make(FFluxPrimeCrowdsDataModule{}));
+		Modules.Add(FInstancedStruct::Make(FFluxPrimeCrowdsSystemsModule{}));
+		Modules.Add(FInstancedStruct::Make(FFluxPrimeCrowdsSpawnerModule{}));
+		auto& Systems = Modules[1].GetMutable<FFluxPrimeCrowdsSystemsModule>();
+		FindFieldChecked<FObjectPropertyBase>(Systems.StaticStruct(), TEXT("SystemsConfiguration"))
+			->SetObjectPropertyValue_InContainer(&Systems, NewObject<UFluxPrimeSystemsConfiguration>());
+		auto& Spawner = Modules[2].GetMutable<FFluxPrimeCrowdsSpawnerModule>();
+		SetSpawnConfig(Spawner, Tags);
+		Manager->Initialize();
+		if (!TestTrue(TEXT("Manager initialized the modules before pre-warming"), Manager->bModulesInitialized)) return false;
+		const auto* Entry = VFX->FindListenerEntry(Asset);
+		if (!TestEqual(TEXT("Manager pre-warms in each render-capable net mode"), Entry != nullptr,
+			Mode != NM_DedicatedServer)) return false;
+		TestEqual(TEXT("Manager pre-warm attempts zero NDC writes"), VFX->SpawnWriteAttempts, uint64(0));
+
+		auto* Identity = NewObject<UFluxPrimeCrowdsIdentity>();
+		Identity->Identity = TEXT("SpawnVFXTest");
+		Manager->CrowdsTypes.Add(Identity->Identity, 0);
+		Manager->RegisterStateID(TAG_SpawnTestState);
+		auto& Store = Manager->DataStores.AddDefaulted_GetRef();
+		FillSpawnStore(Store, Tags, 2);
+		Spawner.Initialized(Manager->DataStores, Mode != NM_Client);
+
+		FFluxPrimeCrowdsSpawnActionPayload Inbound;
+		Inbound.Identity = Identity;
+		Inbound.NewState = TAG_SpawnTestState;
+		Inbound.Locations = { FVector_NetQuantize10(Point), FVector_NetQuantize10(SecondPoint), FVector_NetQuantize10(FVector::ZeroVector) };
+		if (Mode == NM_Client)
+		{
+			AddExpectedError(TEXT("pool is full"), EAutomationExpectedErrorFlags::Contains, 1);
+			Manager->OnNetPayload(FInstancedStruct::Make(Inbound));
+		}
+		else
+		{
+			int32 BroadcastCount = 0;
+			Manager->OutboundPayload.BindLambda([this, &BroadcastCount](const FInstancedStruct& Payload)
+			{
+				const auto* Spawn = Payload.GetPtr<FFluxPrimeCrowdsSpawnActionPayload>();
+				if (TestNotNull(TEXT("Authority dispatches a spawn action"), Spawn)) BroadcastCount += Spawn->Locations.Num();
+			});
+			FFluxPrimeCrowdsSpawnPayload Request;
+			Request.Identity = Identity;
+			Request.NewState = TAG_SpawnTestState;
+			Request.Location = Point;
+			Request.TotalEntityToSpawn = 1;
+			Manager->RequestAction(FInstancedStruct::Make(Request));
+			if (Mode == NM_ListenServer)
+			{
+				Manager->OnNetPayload(FInstancedStruct::Make(Inbound));
+				TestEqual(TEXT("A listen host ignores inbound spawn actions"), Store.GetActiveEntityCount(), 1);
+				TestEqual(TEXT("The listen host queued only its own activation"), Entry->PendingSpawnPositions.Num(), 1);
+			}
+			Request.Location = SecondPoint;
+			Manager->RequestAction(FInstancedStruct::Make(Request));
+			Manager->OutboundPayload.Unbind();
+			TestEqual(TEXT("Authority dispatches both actual activations"), BroadcastCount, 2);
+		}
+		TestEqual(TEXT("The pool contains both actual activations"), Store.GetActiveEntityCount(), 2);
+		if (Entry)
+		{
+			if (!TestEqual(TEXT("Two activations queued by value"), Entry->PendingSpawnPositions.Num(), 2)) return false;
+			TestEqual(TEXT("First activation is captured at its Z plus the authored offset"), Entry->PendingSpawnPositions[0], Point + Offset);
+			TestEqual(TEXT("Second activation is captured at its Z plus the authored offset"), Entry->PendingSpawnPositions[1], SecondPoint + Offset);
+			Store.SwapManualBuffer(0, 1);
+			Store.SetActiveEntityCount(1);
+			if (Mode == NM_Standalone)
+			{
+				Manager->SpawnVFXDataChannel = nullptr;
+				FFluxPrimeCrowdsSpawnPayload Reuse;
+				Reuse.Identity = Identity;
+				Reuse.NewState = TAG_SpawnTestState;
+				Reuse.TotalEntityToSpawn = 1;
+				Manager->RequestAction(FInstancedStruct::Make(Reuse));
+				Manager->SpawnVFXDataChannel = Asset;
+				TestEqual(TEXT("Missing VFX asset still allows gameplay activation"), Store.GetActiveEntityCount(), 2);
+			}
+			else
+			{
+				const auto Reuse = MakeContext(Identity, Manager->CrowdsTypes, Manager->DataStores);
+				TestTrue(TEXT("Spawner can reuse a compacted row"), Spawner.SpawnNetCrowd(Reuse));
+			}
+			TestEqual(TEXT("The swap and row reuse add no cosmetic records"), Entry->PendingSpawnPositions.Num(), 2);
+			TestEqual(TEXT("The swap and row reuse preserve the first pending position"), Entry->PendingSpawnPositions[0], Point + Offset);
+			TestEqual(TEXT("The swap and row reuse preserve the second pending position"), Entry->PendingSpawnPositions[1], SecondPoint + Offset);
+		}
+		else
+		{
+			TestEqual(TEXT("Dedicated server keeps zero spawn listeners"), VFX->GetListenerCount(), 0);
+		}
+		Manager->EndPlay(EEndPlayReason::Destroyed);
+		if (Entry) TestTrue(TEXT("Manager EndPlay clears pending spawn effects"), Entry->PendingSpawnPositions.IsEmpty());
+		VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.016f);
+		TestEqual(TEXT("Manager EndPlay leaves zero writes to flush"), VFX->SpawnWriteAttempts, uint64(0));
+		Manager->ModuleFragments = nullptr;
+	}
+#endif
 	return true;
 }
 

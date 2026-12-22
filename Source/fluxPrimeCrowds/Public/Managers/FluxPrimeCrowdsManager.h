@@ -13,6 +13,8 @@
 
 class UNiagaraDataChannelAsset;
 class UNiagaraSystem;
+class UFluxPrimeCrowdsVFXSubsystem;
+enum class EFluxPrimeSpawnVFXReason : uint8;
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent), HideCategories=(Tags, Activation, Cooking, AssetUserData, Navigation))
 class FLUXPRIMECROWDS_API UFluxPrimeCrowdsManager : public UFluxPrimeBaseManager
@@ -88,6 +90,8 @@ private:
 	void RegisterNetworkHandlers();
 
 	void HandleSpawnAction(const FInstancedStruct& payload);
+	UFluxPrimeCrowdsVFXSubsystem* GetSpawnVFXSubsystem(EFluxPrimeSpawnVFXReason& OutReason) const;
+	void LogSpawnVFXSkip(FName Context, EFluxPrimeSpawnVFXReason Reason);
 	void HandleSnapshotPayload(const FInstancedStruct& payload);
 	void HandleKillAction(const FInstancedStruct& payload);
 	void HandleHitCosmetic(const FInstancedStruct& Payload);
@@ -107,20 +111,36 @@ private:
 	int32 FlushPendingCustomDataDirty();
 
 #if WITH_DEV_AUTOMATION_TESTS
-	friend class FFluxPrimeKnockbackHitPolicyTest;
+	friend class FFluxPrimeHitVFXTriggerPolicyTest;
+	friend class FFluxPrimeHitVFXAssetRedirectTest;
 	friend class FFluxPrimeCrowdsCosmeticClientTest;
 	friend class FFluxPrimeCrowdsCosmeticAuthorityTest;
 	friend class FFluxPrimeCrowdsCosmeticNDCTest;
+	friend class FFluxPrimeCrowdsSpawnVFXActivationTest;
 #endif
 
-	UPROPERTY(EditAnywhere, Category = "Crowds | Knockback VFX")
-	TObjectPtr<UNiagaraSystem> KnockbackVFXSystem = nullptr;
+	UPROPERTY(EditAnywhere, Category = "Crowds | Spawn VFX")
+	TObjectPtr<UNiagaraSystem> SpawnVFXSystem = nullptr;
 
-	UPROPERTY(EditAnywhere, Category = "Crowds | Knockback VFX")
-	TObjectPtr<UNiagaraDataChannelAsset> KnockbackVFXDataChannel = nullptr;
+	UPROPERTY(EditAnywhere, Category = "Crowds | Spawn VFX")
+	TObjectPtr<UNiagaraDataChannelAsset> SpawnVFXDataChannel = nullptr;
 
-	UPROPERTY(EditAnywhere, Category = "Crowds | Knockback VFX", meta = (Units = "cm"))
-	float KnockbackVFXHeightOffset = 80.0f;
+	UPROPERTY(EditAnywhere, Category = "Crowds | Spawn VFX", meta = (Units = "cm"))
+	float SpawnVFXHeightOffset = 0.0f;
+
+	/** Maximum spawn effects per world tick. Zero allows any number of records. */
+	UPROPERTY(EditAnywhere, Category = "Crowds | Spawn VFX", meta = (ClampMin = "0"))
+	int32 MaxSpawnVFXPerTick = 256;
+	TMap<FName, uint64> SpawnVFXLoggedSkips;
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Hit VFX")
+	TObjectPtr<UNiagaraSystem> HitVFXSystem = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Hit VFX")
+	TObjectPtr<UNiagaraDataChannelAsset> HitVFXDataChannel = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "Crowds | Hit VFX", meta = (Units = "cm"))
+	float HitVFXHeightOffset = 80.0f;
 
 	UPROPERTY(EditAnywhere, Category = "Crowds | Combat Cosmetics", meta = (Units = "cm"))
 	float CosmeticVFXMaxClientDistance = 8000.0f;
@@ -139,7 +159,7 @@ private:
 
 	FName DeathVFXPositionVariable = TEXT("Position");
 	float DeathVFXHeightOffset = 0.f;
-	float CosmeticKnockbackMaxSpeed = MAX_uint16;
+	float HitVFXMaxImpulseSpeed = MAX_uint16;
 	FInstancedStruct OutboundHitCosmetics;
 	TMap<uint32, int32> OutboundHitRows;
 	TArray<FFluxPrimeCrowdsDeathVFXRecord> OutboundDeathVFX;

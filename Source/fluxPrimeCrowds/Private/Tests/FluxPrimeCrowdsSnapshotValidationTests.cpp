@@ -5,6 +5,7 @@
 #include "Engine/Engine.h"
 #include "Engine/NetDriver.h"
 #include "FluxPrimeCrowdsController.h"
+#include "FluxPrimeCrowdsVFXSubsystem.h"
 #include "Managers/FluxPrimeCrowdsManager.h"
 #include "Misc/ScopeExit.h"
 #include "Systems/FluxPrimeCrowdsSnapshotSystem.h"
@@ -12,6 +13,8 @@
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "NativeGameplayTags.h"
+#include "NiagaraDataChannel_Global.h"
+#include "NiagaraSystem.h"
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotValidationId, "FluxPrime.Tests.SnapshotValidation.Id");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_SnapshotValidationCell, "FluxPrime.Tests.SnapshotValidation.Cell");
@@ -1200,6 +1203,38 @@ bool FFluxPrimeCrowdsCosmeticClientTest::RunTest(const FString& Parameters)
 	SendHit(Point);
 	TestEqual(TEXT("A refreshed row can react after compaction"), CustomData[6], static_cast<float>(World->GetTimeSeconds()));
 	TestEqual(TEXT("Snapshot invalidation and reactions are batched"), Manager->FlushPendingCustomDataDirty(), 1);
+
+	auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
+	if (!TestNotNull(TEXT("Client VFX subsystem"), VFX)) return false;
+	VFX->SpawnRenderingOverride = true;
+	Manager->SpawnVFXSystem = NewObject<UNiagaraSystem>();
+	Manager->SpawnVFXDataChannel = NewObject<UNiagaraDataChannelAsset>();
+	auto* Channel = NewObject<UNiagaraDataChannel_Global>(Manager->SpawnVFXDataChannel.Get());
+	FindFieldChecked<FObjectPropertyBase>(UNiagaraDataChannelAsset::StaticClass(), TEXT("DataChannel"))
+		->SetObjectPropertyValue_InContainer(Manager->SpawnVFXDataChannel.Get(), Channel);
+	auto& Variable = FindFieldChecked<FArrayProperty>(UNiagaraDataChannel::StaticClass(), TEXT("ChannelVariables"))
+		->ContainerPtrToValuePtr<TArray<FNiagaraDataChannelVariable>>(Channel)->AddDefaulted_GetRef();
+	Variable.SetName(TEXT("Position"));
+	Variable.SetType(FNiagaraTypeDefinition::GetPositionDef());
+	if (!TestTrue(TEXT("Client has a spawn listener before snapshot arrival"),
+		VFX->PreWarmSpawnListener(Manager->SpawnVFXSystem, Manager->SpawnVFXDataChannel))) return false;
+	FFluxPrimeCrowdsSnapshotDataPayload Activation;
+	Activation.Envelope.Sequence = ++SnapshotSequence;
+	Activation.Envelope.CompactionGeneration = 1;
+	Activation.Envelope.SampleTime = 20.20f;
+	Activation.SnapshotActiveEntityCountDatas = { 4, 4 };
+	auto& ActivatedRow = Activation.SnapshotDatas.AddDefaulted_GetRef();
+	ActivatedRow.CrowdType = 0;
+	ActivatedRow.CrowdIndex = 3;
+	ActivatedRow.CrowdState = 2;
+	ActivatedRow.CrowdConditionAlive = true;
+	ActivatedRow.CrowdNewWaypointLocation = Point;
+	Manager->OnNetPayload(FInstancedStruct::Make(Activation));
+	TestEqual(TEXT("Snapshot alone activates a client row"), Store.GetActiveEntityCount(), 4);
+	TestTrue(TEXT("Snapshot activation queues no spawn effect"),
+		VFX->FindListenerEntry(Manager->SpawnVFXDataChannel)->PendingSpawnPositions.IsEmpty());
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.016f);
+	TestEqual(TEXT("Snapshot activation writes no spawn effect"), VFX->SpawnWriteAttempts, uint64(0));
 	Manager->ModuleFragments = nullptr;
 #endif
 	return true;

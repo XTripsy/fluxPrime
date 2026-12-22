@@ -25,7 +25,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsCosmeticPosition
 
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsHitCosmeticRecord
 {
-	static constexpr uint8 KnockbackVFX = 1 << 0;
+	static constexpr uint8 HitVFX = 1 << 0;
 	static constexpr uint8 HitReaction = 1 << 1;
 	static constexpr int32 WireBytes = 15;
 

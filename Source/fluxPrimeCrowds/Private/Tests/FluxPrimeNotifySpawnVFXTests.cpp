@@ -4,6 +4,7 @@
 #include "Systems/Notify/FluxPrimeCrowdsNotifySpawnVFX.h"
 #include "Data/FluxPrimeCrowdsPayloadData.h"
 #include "Engine/Engine.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "FluxPrimeCrowdsController.h"
 #include "GameFramework/PlayerState.h"
@@ -44,7 +45,7 @@ namespace
 		return Asset;
 	}
 
-	UNiagaraDataChannelAsset* MakeKnockbackVFXTestChannel(bool bWrongDirection = false, bool bIslands = false,
+	UNiagaraDataChannelAsset* MakeHitVFXTestChannel(bool bWrongDirection = false, bool bIslands = false,
 		FName SpeedName = TEXT("ImpulseSpeed"))
 	{
 		auto* Asset = NewObject<UNiagaraDataChannelAsset>();
@@ -70,8 +71,8 @@ namespace
 		return Asset;
 	}
 
-	void CheckKnockbackCPUBuffer(FAutomationTestBase& Test, UWorld* World, UNiagaraDataChannelAsset* Channel,
-		TConstArrayView<FFluxPrimeCrowdsKnockbackVFXRecord> Expected, bool bPreviousFrame = false)
+	void CheckHitVFXCPUBuffer(FAutomationTestBase& Test, UWorld* World, UNiagaraDataChannelAsset* Channel,
+		TConstArrayView<FFluxPrimeCrowdsHitVFXRecord> Expected, bool bPreviousFrame = false)
 	{
 		auto* Handler = UNiagaraDataChannelLibrary::GetNiagaraDataChannel(World, Channel);
 		if (!Test.TestNotNull(TEXT("Global channel handler exists"), Handler)) return;
@@ -381,10 +382,198 @@ bool FFluxPrimeNotifyVFXPreWarmTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeKnockbackVFXTest, "FluxPrime.Crowds.Knockback.VFX",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCrowdsSpawnVFXBatchTest, "FluxPrime.Crowds.SpawnVFX.Batch",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FFluxPrimeKnockbackVFXTest::RunTest(const FString& Parameters)
+bool FFluxPrimeCrowdsSpawnVFXBatchTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Spawn VFX batch world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
+	if (!TestNotNull(TEXT("Spawn VFX subsystem"), VFX)) return false;
+	auto* System = NewObject<UNiagaraSystem>();
+	auto* OtherSystem = NewObject<UNiagaraSystem>();
+	auto* Channel = MakeNotifyVFXTestChannel(true, false, false);
+	const FVector FirstPosition(10.25, 20.5, 30.75);
+	if (!FApp::CanEverRender())
+	{
+		TestFalse(TEXT("Real headless render policy suppresses pre-warm"), VFX->PreWarmSpawnListener(System, Channel));
+		TestFalse(TEXT("Real headless render policy suppresses enqueue"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+		TestEqual(TEXT("Real headless world has no spawn listener"), VFX->GetListenerCount(), 0);
+		TestEqual(TEXT("Real headless world has no spawn writes"), VFX->SpawnWriteAttempts, uint64(0));
+	}
+	VFX->SpawnRenderingOverride = true;
+	TestFalse(TEXT("Null system is rejected"), VFX->PreWarmSpawnListener(nullptr, Channel));
+	TestFalse(TEXT("Null channel is rejected"), VFX->PreWarmSpawnListener(System, nullptr));
+	TestFalse(TEXT("Missing channel definition is rejected"), VFX->PreWarmSpawnListener(System, NewObject<UNiagaraDataChannelAsset>()));
+	TestFalse(TEXT("Position must have Niagara Position type"), VFX->PreWarmSpawnListener(System, MakeNotifyVFXTestChannel(false, false, false)));
+	TestFalse(TEXT("Islands are rejected"), VFX->PreWarmSpawnListener(System, MakeNotifyVFXTestChannel(true, true, false)));
+	TestFalse(TEXT("Extra fields are rejected"), VFX->PreWarmSpawnListener(System, MakeHitVFXTestChannel()));
+	TestFalse(TEXT("Duplicate fields are rejected"), VFX->PreWarmSpawnListener(System, MakeNotifyVFXTestChannel(true, false, true)));
+	TestFalse(TEXT("Position field name is required"), VFX->PreWarmSpawnListener(System, MakeNotifyVFXTestChannel(true, false, false, TEXT("Location"))));
+	TestFalse(TEXT("Queue requires a pre-warmed listener"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+
+	auto* NotifyChannel = MakeNotifyVFXTestChannel(true, false, false);
+	TestTrue(TEXT("A notify can pre-warm its own channel"), VFX->PreWarmListener(System, NotifyChannel, TEXT("Position")));
+	TestFalse(TEXT("Spawn cannot take over a notify listener"), VFX->PreWarmSpawnListener(System, NotifyChannel));
+	if (!TestTrue(TEXT("Spawn listener pre-warms"), VFX->PreWarmSpawnListener(System, Channel))) return false;
+	auto* Listener = VFX->FindListener(Channel);
+	TestTrue(TEXT("Repeated pre-warm reuses the listener"), VFX->PreWarmSpawnListener(System, Channel) && Listener == VFX->FindListener(Channel));
+	TestFalse(TEXT("A second system cannot take over the spawn listener"), VFX->PreWarmSpawnListener(OtherSystem, Channel));
+	TestFalse(TEXT("Notify cannot reuse the spawn listener"), VFX->Publish(System, Channel, TEXT("Position"), FirstPosition));
+	TestFalse(TEXT("Death cannot reuse the spawn listener"), VFX->QueueDeathVFX(System, Channel, TEXT("Position"), FirstPosition));
+	TestFalse(TEXT("Enqueue requires the configured listener system"), VFX->QueueSpawnVFX(OtherSystem, Channel, FirstPosition, 256));
+	TestEqual(TEXT("Pre-warm writes zero rows"), VFX->GetPublishCount(), uint64(0));
+	TestEqual(TEXT("Pre-warm makes zero writer calls"), VFX->SpawnWriteAttempts, uint64(0));
+
+	for (double BadZ : {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
+	{
+		FVector Position = FirstPosition;
+		Position.Z = BadZ;
+		TestFalse(TEXT("Non-finite coordinates are rejected"), VFX->QueueSpawnVFX(System, Channel, Position, 256));
+	}
+	for (int32 Index = 0; Index < 260; ++Index)
+	{
+		const FVector Position = FirstPosition + FVector(Index, 0, 0);
+		TestEqual(TEXT("Default budget accepts the first 256 records"), VFX->QueueSpawnVFX(System, Channel, Position, 256), Index < 256);
+	}
+	const auto* Entry = VFX->FindListenerEntry(Channel);
+	if (!TestEqual(TEXT("256 records buffered"), Entry->PendingSpawnPositions.Num(), 256)) return false;
+	TestEqual(TEXT("Overflow counts discarded cosmetic records"), Entry->DroppedSpawnPositions, uint64(4));
+	const int32 QueueCapacity = Entry->PendingSpawnPositions.Max();
+	TestEqual(TEXT("Enqueue performs no writes"), VFX->SpawnWriteAttempts, uint64(0));
+	World->Tick(LEVELTICK_All, 0.016f);
+	TestEqual(TEXT("One writer call publishes the whole capped batch"), VFX->SpawnWriteAttempts, uint64(1));
+	TestEqual(TEXT("The capped batch publishes 256 rows"), VFX->GetPublishCount(), uint64(256));
+	TestEqual(TEXT("Flush retains queue capacity"), Entry->PendingSpawnPositions.Max(), QueueCapacity);
+	TestEqual(TEXT("Flush resets overflow count"), Entry->DroppedSpawnPositions, uint64(0));
+
+	auto* Handler = UNiagaraDataChannelLibrary::GetNiagaraDataChannel(World, Channel);
+	if (!TestNotNull(TEXT("Spawn channel handler is initialized"), Handler)) return false;
+	const auto Data = Handler->FindData(FNiagaraDataChannelSearchParameters(), ENiagaraResourceAccess::ReadOnly);
+	if (!TestTrue(TEXT("Spawn channel data is available"), Data.IsValid())) return false;
+	const auto Buffer = Data->GetCPUData(false);
+	if (!TestTrue(TEXT("Spawn batch is CPU-visible in the current frame"), Buffer != nullptr)) return false;
+	if (!TestEqual(TEXT("CPU buffer contains the capped number of records"), Buffer->GetNumInstances(), uint32(256))) return false;
+	const auto& Layout = Channel->Get()->GetLayoutInfo()->GetDataSetCompiledData();
+	const auto* PositionLayout = Layout.FindVariableLayoutInfo({ FNiagaraTypeDefinition::GetPositionDef(), TEXT("Position") });
+	if (!TestNotNull(TEXT("CPU buffer contains a Position variable"), PositionLayout)) return false;
+	for (int32 Row : { 0, 255 })
+	{
+		const int32 Component = PositionLayout->GetFloatComponentStart();
+		const FVector Position(*Buffer->GetInstancePtrFloat(Component, Row), *Buffer->GetInstancePtrFloat(Component + 1, Row),
+			*Buffer->GetInstancePtrFloat(Component + 2, Row));
+		TestEqual(TEXT("WritePosition round-trips the queued coordinates"), Position, FirstPosition + FVector(Row, 0, 0));
+	}
+
+	for (int32 Index = 0; Index < 260; ++Index)
+	{
+		TestTrue(TEXT("Zero cap allows every activation"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 0));
+	}
+	World->Tick(LEVELTICK_All, 0.016f);
+	TestEqual(TEXT("The uncapped batch still uses one writer call"), VFX->SpawnWriteAttempts, uint64(2));
+	TestEqual(TEXT("The uncapped batch publishes all 260 rows"), VFX->GetPublishCount(), uint64(516));
+
+	TestTrue(TEXT("Queue before writer failure"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+	VFX->bFailNextSpawnWrite = true;
+	World->Tick(LEVELTICK_All, 0.016f);
+	World->Tick(LEVELTICK_All, 0.016f);
+	TestEqual(TEXT("Failed write is attempted once"), VFX->SpawnWriteAttempts, uint64(3));
+	TestEqual(TEXT("Failed write publishes zero rows"), VFX->GetPublishCount(), uint64(516));
+
+	TestTrue(TEXT("Queue before pause"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 1));
+	TestFalse(TEXT("Configurable small cap rejects overflow"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 1));
+	auto* Pauser = World->SpawnActor<APlayerState>();
+	World->GetWorldSettings()->SetPauserPlayerState(Pauser);
+	TestFalse(TEXT("Paused world rejects enqueue"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+	VFX->OnWorldTickStart(World, LEVELTICK_All, 0.016f);
+	TestTrue(TEXT("Paused tick discards the pending batch"), Entry->PendingSpawnPositions.IsEmpty());
+	TestEqual(TEXT("Paused tick discards the overflow count"), Entry->DroppedSpawnPositions, uint64(0));
+	World->GetWorldSettings()->SetPauserPlayerState(nullptr);
+	World->Tick(LEVELTICK_All, 0.016f);
+	TestEqual(TEXT("Resume leaves zero stale writes"), VFX->SpawnWriteAttempts, uint64(3));
+
+	TestTrue(TEXT("Queue before rendering is suppressed"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+	VFX->SpawnRenderingOverride = false;
+	World->Tick(LEVELTICK_All, 0.016f);
+	TestTrue(TEXT("Render suppression discards a pending spawn batch"), Entry->PendingSpawnPositions.IsEmpty());
+	TestEqual(TEXT("Render suppression performs zero additional writes"), VFX->SpawnWriteAttempts, uint64(3));
+	VFX->SpawnRenderingOverride = true;
+
+	TestTrue(TEXT("Queue before world teardown"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+	World->bIsTearingDown = true;
+	VFX->OnWorldTickStart(World, LEVELTICK_All, 0.016f);
+	TestFalse(TEXT("Tearing-down world rejects enqueue"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+	TestTrue(TEXT("Tearing-down world discards the pending batch"), Entry->PendingSpawnPositions.IsEmpty());
+	World->bIsTearingDown = false;
+
+	TestTrue(TEXT("Queue before subsystem deinitialization"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+	VFX->Deinitialize();
+	TestEqual(TEXT("Deinitialize removes the listeners and pending queues"), VFX->GetListenerCount(), 0);
+	TestFalse(TEXT("Deinitialized subsystem rejects enqueue"), VFX->QueueSpawnVFX(System, Channel, FirstPosition, 256));
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.016f);
+	TestEqual(TEXT("No pending writes survive deinitialization"), VFX->SpawnWriteAttempts, uint64(3));
+	return true;
+}
+
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeHitVFXAssetRedirectTest, "FluxPrime.Crowds.HitVFX.AssetRedirects",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeHitVFXAssetRedirectTest::RunTest(const FString& Parameters)
+{
+	const UClass* ManagerClass = UFluxPrimeCrowdsManager::StaticClass();
+	TestEqual(TEXT("System property redirect"),
+		FProperty::FindRedirectedPropertyName(ManagerClass, TEXT("KnockbackVFXSystem")), FName(TEXT("HitVFXSystem")));
+	TestEqual(TEXT("Data channel property redirect"),
+		FProperty::FindRedirectedPropertyName(ManagerClass, TEXT("KnockbackVFXDataChannel")), FName(TEXT("HitVFXDataChannel")));
+	TestEqual(TEXT("Height offset property redirect"),
+		FProperty::FindRedirectedPropertyName(ManagerClass, TEXT("KnockbackVFXHeightOffset")), FName(TEXT("HitVFXHeightOffset")));
+
+	const auto CheckAssets = [this](const TCHAR* Context, const UFluxPrimeCrowdsManager* Manager)
+	{
+		if (!TestNotNull(FString::Printf(TEXT("%s crowds manager"), Context), Manager)) return;
+		TestNotNull(FString::Printf(TEXT("%s HitVFXSystem"), Context), Manager->HitVFXSystem.Get());
+		TestNotNull(FString::Printf(TEXT("%s HitVFXDataChannel"), Context), Manager->HitVFXDataChannel.Get());
+		AddInfo(FString::Printf(TEXT("%s Hit VFX assets: %s, %s"), Context,
+			*GetPathNameSafe(Manager->HitVFXSystem.Get()), *GetPathNameSafe(Manager->HitVFXDataChannel.Get())));
+	};
+
+	const UClass* BlueprintClass = LoadClass<AFluxPrimeCrowdsController>(nullptr,
+		TEXT("/Game/Systems/fluxPrime/BP_FluxPrimeController.BP_FluxPrimeController_C"));
+	if (TestNotNull(TEXT("BP_FluxPrimeController generated class"), BlueprintClass))
+	{
+		CheckAssets(TEXT("BP_FluxPrimeController defaults"),
+			BlueprintClass->GetDefaultObject<AFluxPrimeCrowdsController>()->GetCrowdsManager());
+	}
+
+	const UWorld* LevelWorld = LoadObject<UWorld>(nullptr, TEXT("/Game/Level/L_Level1.L_Level1"));
+	if (!TestNotNull(TEXT("L_Level1 world"), LevelWorld)
+		|| !TestNotNull(TEXT("L_Level1 persistent level"), LevelWorld->PersistentLevel.Get())) return false;
+
+	int32 ControllerCount = 0;
+	for (const AActor* Actor : LevelWorld->PersistentLevel->Actors)
+	{
+		if (const auto* Controller = Cast<AFluxPrimeCrowdsController>(Actor))
+		{
+			++ControllerCount;
+			CheckAssets(*Controller->GetPathName(), Controller->GetCrowdsManager());
+		}
+	}
+	return TestTrue(TEXT("L_Level1 contains a placed crowds controller"), ControllerCount > 0);
+}
+#endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeHitVFXTest, "FluxPrime.Crowds.HitVFX.NDC",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeHitVFXTest::RunTest(const FString& Parameters)
 {
 	auto* System = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/N_DummyDead.N_DummyDead"));
 	if (!TestNotNull(TEXT("Niagara listener lifecycle fixture"), System)) return false;
@@ -398,59 +587,59 @@ bool FFluxPrimeKnockbackVFXTest::RunTest(const FString& Parameters)
 	};
 	auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
 	if (!TestNotNull(TEXT("VFX subsystem"), VFX)) return false;
-	auto* Channel = MakeKnockbackVFXTestChannel();
-	const FFluxPrimeCrowdsKnockbackVFXRecord Record{ FVector(10, 20, 80), FVector::ForwardVector, 1000.0 };
-	TestFalse(TEXT("Missing asset rejected"), VFX->PreWarmKnockbackListener(System, nullptr));
-	TestFalse(TEXT("Missing listener system rejected"), VFX->PreWarmKnockbackListener(nullptr, Channel));
-	TestFalse(TEXT("Position-typed direction rejected"), VFX->PreWarmKnockbackListener(System, MakeKnockbackVFXTestChannel(true)));
-	TestFalse(TEXT("Islands rejected"), VFX->PreWarmKnockbackListener(System, MakeKnockbackVFXTestChannel(false, true)));
+	auto* Channel = MakeHitVFXTestChannel();
+	const FFluxPrimeCrowdsHitVFXRecord Record{ FVector(10, 20, 80), FVector::ForwardVector, 1000.0 };
+	TestFalse(TEXT("Missing asset rejected"), VFX->PreWarmHitVFXListener(System, nullptr));
+	TestFalse(TEXT("Missing listener system rejected"), VFX->PreWarmHitVFXListener(nullptr, Channel));
+	TestFalse(TEXT("Position-typed direction rejected"), VFX->PreWarmHitVFXListener(System, MakeHitVFXTestChannel(true)));
+	TestFalse(TEXT("Islands rejected"), VFX->PreWarmHitVFXListener(System, MakeHitVFXTestChannel(false, true)));
 	TestFalse(TEXT("Duplicate field name rejected"),
-		VFX->PreWarmKnockbackListener(System, MakeKnockbackVFXTestChannel(false, false, TEXT("Direction"))));
-	TestFalse(TEXT("Position-only channel rejected"), VFX->PreWarmKnockbackListener(System, MakeNotifyVFXTestChannel(true, false, false)));
-	TestFalse(TEXT("Queue rejects an unregistered channel"), VFX->QueueKnockback(Channel, Record));
+		VFX->PreWarmHitVFXListener(System, MakeHitVFXTestChannel(false, false, TEXT("Direction"))));
+	TestFalse(TEXT("Position-only channel rejected"), VFX->PreWarmHitVFXListener(System, MakeNotifyVFXTestChannel(true, false, false)));
+	TestFalse(TEXT("Queue rejects an unregistered channel"), VFX->QueueHitVFX(Channel, Record));
 
-	if (!TestTrue(TEXT("Pre-warm registers valid listener"), VFX->PreWarmKnockbackListener(System, Channel))) return false;
+	if (!TestTrue(TEXT("Pre-warm registers valid listener"), VFX->PreWarmHitVFXListener(System, Channel))) return false;
 	auto* Listener = VFX->FindListener(Channel);
-	TestTrue(TEXT("Repeated pre-warm succeeds"), VFX->PreWarmKnockbackListener(System, Channel));
+	TestTrue(TEXT("Repeated pre-warm succeeds"), VFX->PreWarmHitVFXListener(System, Channel));
 	TestTrue(TEXT("Pre-warm reuses the same listener"), Listener && Listener == VFX->FindListener(Channel));
 	TestEqual(TEXT("Pre-warm writes zero rows"), VFX->GetPublishCount(), uint64(0));
-	TestEqual(TEXT("Pre-warm starts zero writes"), VFX->KnockbackWriteAttempts, uint64(0));
+	TestEqual(TEXT("Pre-warm starts zero writes"), VFX->HitVFXWriteAttempts, uint64(0));
 	TestTrue(TEXT("Channel enforces read/write groups"), Channel->Get()->ShouldEnforceTickGroupReadWriteOrder());
 	TestEqual(TEXT("End Physics is the final write group"), Channel->Get()->GetFinalWriteTickGroup(), TG_EndPhysics);
 	for (const double RejectedSpeed : { 0.0, 0.00001, -1.0, std::numeric_limits<double>::quiet_NaN(),
 		std::numeric_limits<double>::infinity(), 2.0 * MAX_flt })
 	{
-		TestFalse(TEXT("Non-publishable speed rejected"), VFX->QueueKnockback(Channel, { Record.Position, Record.Direction, RejectedSpeed }));
+		TestFalse(TEXT("Non-publishable speed rejected"), VFX->QueueHitVFX(Channel, { Record.Position, Record.Direction, RejectedSpeed }));
 	}
-	TestFalse(TEXT("Vertical direction rejected"), VFX->QueueKnockback(Channel, { Record.Position, FVector::UpVector, 1000.0 }));
-	TestFalse(TEXT("Zero direction rejected"), VFX->QueueKnockback(Channel, { Record.Position, FVector::ZeroVector, 1000.0 }));
-	TestTrue(TEXT("First row queued"), VFX->QueueKnockback(Channel, Record));
-	TestTrue(TEXT("Second row queued"), VFX->QueueKnockback(Channel, { Record.Position, FVector(0, 20, 50), 120.0 }));
-	TestEqual(TEXT("Queue does not write early"), VFX->KnockbackWriteAttempts, uint64(0));
+	TestFalse(TEXT("Vertical direction rejected"), VFX->QueueHitVFX(Channel, { Record.Position, FVector::UpVector, 1000.0 }));
+	TestFalse(TEXT("Zero direction rejected"), VFX->QueueHitVFX(Channel, { Record.Position, FVector::ZeroVector, 1000.0 }));
+	TestTrue(TEXT("First row queued"), VFX->QueueHitVFX(Channel, Record));
+	TestTrue(TEXT("Second row queued"), VFX->QueueHitVFX(Channel, { Record.Position, FVector(0, 20, 50), 120.0 }));
+	TestEqual(TEXT("Queue does not write early"), VFX->HitVFXWriteAttempts, uint64(0));
 	World->Tick(LEVELTICK_All, 0.016f);
-	TestEqual(TEXT("One write for two rows"), VFX->KnockbackWriteAttempts, uint64(1));
+	TestEqual(TEXT("One write for two rows"), VFX->HitVFXWriteAttempts, uint64(1));
 	TestEqual(TEXT("Two rows published"), VFX->GetPublishCount(), uint64(2));
-	const FFluxPrimeCrowdsKnockbackVFXRecord Expected[] = { Record, { Record.Position, FVector::RightVector, 120.0 } };
-	CheckKnockbackCPUBuffer(*this, World, Channel, Expected);
+	const FFluxPrimeCrowdsHitVFXRecord Expected[] = { Record, { Record.Position, FVector::RightVector, 120.0 } };
+	CheckHitVFXCPUBuffer(*this, World, Channel, Expected);
 	World->Tick(LEVELTICK_All, 0.016f);
-	CheckKnockbackCPUBuffer(*this, World, Channel, Expected, true);
+	CheckHitVFXCPUBuffer(*this, World, Channel, Expected, true);
 
-	TestTrue(TEXT("Queue record before pause"), VFX->QueueKnockback(Channel, Record));
+	TestTrue(TEXT("Queue record before pause"), VFX->QueueHitVFX(Channel, Record));
 	auto* Pauser = World->SpawnActor<APlayerState>();
 	World->GetWorldSettings()->SetPauserPlayerState(Pauser);
-	TestFalse(TEXT("World pause rejects records"), VFX->QueueKnockback(Channel, Record));
+	TestFalse(TEXT("World pause rejects records"), VFX->QueueHitVFX(Channel, Record));
 	FWorldDelegates::OnWorldTickStart.Broadcast(World, LEVELTICK_All, 0.016f);
-	TestTrue(TEXT("Paused tick discards pending records"), VFX->FindListenerEntry(Channel)->PendingKnockback.IsEmpty());
+	TestTrue(TEXT("Paused tick discards pending records"), VFX->FindListenerEntry(Channel)->PendingHitVFX.IsEmpty());
 	World->GetWorldSettings()->SetPauserPlayerState(nullptr);
 	FWorldDelegates::OnWorldTickStart.Broadcast(World, LEVELTICK_All, 0.016f);
 	FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.016f);
-	TestEqual(TEXT("Resume has no stale batch"), VFX->KnockbackWriteAttempts, uint64(1));
+	TestEqual(TEXT("Resume has no stale batch"), VFX->HitVFXWriteAttempts, uint64(1));
 
-	TestTrue(TEXT("Queue record before writer failure"), VFX->QueueKnockback(Channel, Record));
-	VFX->bFailNextKnockbackWrite = true;
+	TestTrue(TEXT("Queue record before writer failure"), VFX->QueueHitVFX(Channel, Record));
+	VFX->bFailNextHitVFXWrite = true;
 	FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.016f);
 	FWorldDelegates::OnWorldPreActorTick.Broadcast(World, LEVELTICK_All, 0.016f);
-	TestEqual(TEXT("Failed write is attempted once"), VFX->KnockbackWriteAttempts, uint64(2));
+	TestEqual(TEXT("Failed write is attempted once"), VFX->HitVFXWriteAttempts, uint64(2));
 	TestEqual(TEXT("Failed record was never published"), VFX->GetPublishCount(), uint64(2));
 
 	UWorld* DedicatedWorld = UWorld::CreateWorld(EWorldType::PIE, false);
@@ -462,16 +651,16 @@ bool FFluxPrimeKnockbackVFXTest::RunTest(const FString& Parameters)
 	auto* DedicatedVFX = DedicatedWorld->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
 	if (!TestNotNull(TEXT("Dedicated VFX subsystem"), DedicatedVFX)) return false;
 	TestEqual(TEXT("Dedicated net mode"), DedicatedWorld->GetNetMode(), NM_DedicatedServer);
-	TestFalse(TEXT("Dedicated pre-warm suppressed"), DedicatedVFX->PreWarmKnockbackListener(System, Channel));
-	TestFalse(TEXT("Dedicated enqueue suppressed"), DedicatedVFX->QueueKnockback(Channel, Record));
+	TestFalse(TEXT("Dedicated pre-warm suppressed"), DedicatedVFX->PreWarmHitVFXListener(System, Channel));
+	TestFalse(TEXT("Dedicated enqueue suppressed"), DedicatedVFX->QueueHitVFX(Channel, Record));
 	TestEqual(TEXT("Dedicated listener count"), DedicatedVFX->GetListenerCount(), 0);
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeKnockbackHitPolicyTest, "FluxPrime.Crowds.Knockback.HitPolicy",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeHitVFXTriggerPolicyTest, "FluxPrime.Crowds.HitVFX.TriggerPolicy",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FFluxPrimeKnockbackHitPolicyTest::RunTest(const FString& Parameters)
+bool FFluxPrimeHitVFXTriggerPolicyTest::RunTest(const FString& Parameters)
 {
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
 	if (!TestNotNull(TEXT("Game world"), World)) return false;
@@ -483,13 +672,13 @@ bool FFluxPrimeKnockbackHitPolicyTest::RunTest(const FString& Parameters)
 	};
 	auto* Manager = NewObject<UFluxPrimeCrowdsManager>(World->SpawnActor<AActor>());
 	auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
-	auto* Channel = MakeKnockbackVFXTestChannel();
+	auto* Channel = MakeHitVFXTestChannel();
 	auto* System = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/N_DummyDead.N_DummyDead"));
 	if (!TestNotNull(TEXT("VFX subsystem"), VFX)
-		|| !TestTrue(TEXT("Knockback listener pre-warms"), VFX->PreWarmKnockbackListener(System, Channel))) return false;
-	Manager->KnockbackVFXSystem = System;
-	Manager->KnockbackVFXDataChannel = Channel;
-	TestEqual(TEXT("Default body offset"), Manager->KnockbackVFXHeightOffset, 80.0f);
+		|| !TestTrue(TEXT("Hit VFX listener pre-warms"), VFX->PreWarmHitVFXListener(System, Channel))) return false;
+	Manager->HitVFXSystem = System;
+	Manager->HitVFXDataChannel = Channel;
+	TestEqual(TEXT("Default body offset"), Manager->HitVFXHeightOffset, 80.0f);
 	auto* Component = NewObject<UInstancedStaticMeshComponent>(Manager->GetOwner());
 	Component->SetNumCustomDataFloats(FluxPrimeCustomDataLayout::TotalCustomDataFloatCount);
 	Component->AddInstance(FTransform::Identity);
@@ -624,7 +813,7 @@ bool FFluxPrimeKnockbackHitPolicyTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Zero-delta hit preserves reaction time"), CustomData[6], BeforeZeroDelta);
 	TestEqual(TEXT("Three nonlethal hits accumulate damage"), Damage[0].ValueInt16, int16(75));
 	TestEqual(TEXT("Committed-health impulses reach cap"), Velocity[0], FVector(1600, 0, 0));
-	auto& Pending = VFX->FindListenerEntry(Channel)->PendingKnockback;
+	auto& Pending = VFX->FindListenerEntry(Channel)->PendingHitVFX;
 	TestEqual(TEXT("Two hits queued and saturated aligned hit suppressed"), Pending.Num(), 2);
 	const FVector BeforeTurn = Velocity[0];
 	Hit(1, FVector(100, -70, 13), FVector(100, 60, 13));
@@ -660,9 +849,9 @@ bool FFluxPrimeKnockbackHitPolicyTest::RunTest(const FString& Parameters)
 	}
 	const auto FirstBatch = Pending;
 	World->Tick(LEVELTICK_All, 0.016f);
-	TestEqual(TEXT("Multiple hits on one row use one writer call"), VFX->KnockbackWriteAttempts, uint64(1));
+	TestEqual(TEXT("Multiple hits on one row use one writer call"), VFX->HitVFXWriteAttempts, uint64(1));
 	TestEqual(TEXT("All three qualifying hits published"), VFX->GetPublishCount(), uint64(3));
-	CheckKnockbackCPUBuffer(*this, World, Channel, FirstBatch);
+	CheckHitVFXCPUBuffer(*this, World, Channel, FirstBatch);
 
 	Hit(MAX_int32, FVector(10, 300, 13), FVector(140, 300, 13));
 	TestEqual(TEXT("Huge damage saturates the int16 accumulator"), Damage[0].ValueInt16, int16(MAX_int16));
@@ -691,7 +880,7 @@ bool FFluxPrimeKnockbackHitPolicyTest::RunTest(const FString& Parameters)
 	CheckImpulse(100, FVector(5000, 0, 0), RayStart, RayEnd, 1600.0);
 	const auto SecondBatch = Pending;
 	World->Tick(LEVELTICK_All, 0.016f);
-	CheckKnockbackCPUBuffer(*this, World, Channel, SecondBatch);
+	CheckHitVFXCPUBuffer(*this, World, Channel, SecondBatch);
 
 #if WITH_EDITOR
 	UWorld* DedicatedWorld = UWorld::CreateWorld(EWorldType::PIE, false);
@@ -721,7 +910,7 @@ bool FFluxPrimeCrowdsCosmeticWireTest::RunTest(const FString& Parameters)
 	FFluxPrimeCrowdsHitCosmeticBatchPayload Hits;
 	Hits.BatchSequence = MAX_uint16;
 	auto& Hit = Hits.Records.AddDefaulted_GetRef();
-	Hit.Flags = Hit.KnockbackVFX | Hit.HitReaction;
+	Hit.Flags = Hit.HitVFX | Hit.HitReaction;
 	Hit.ArchetypeIndex = 127;
 	Hit.DirectionYaw = Hit.EncodeYaw(3.0 * UE_DOUBLE_PI);
 	Hit.ImpulseCmPerSec = 10000;
@@ -860,20 +1049,20 @@ bool FFluxPrimeCrowdsCosmeticNDCTest::RunTest(const FString& Parameters)
 	auto* Manager = Controller->GetCrowdsManager();
 	auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
 	if (!TestNotNull(TEXT("Client subsystem"), VFX)) return false;
-	Manager->KnockbackVFXSystem = NewObject<UNiagaraSystem>();
-	Manager->KnockbackVFXDataChannel = MakeKnockbackVFXTestChannel();
-	Manager->KnockbackVFXHeightOffset = 95.0f;
-	Manager->CosmeticKnockbackMaxSpeed = 1200.f;
+	Manager->HitVFXSystem = NewObject<UNiagaraSystem>();
+	Manager->HitVFXDataChannel = MakeHitVFXTestChannel();
+	Manager->HitVFXHeightOffset = 95.0f;
+	Manager->HitVFXMaxImpulseSpeed = 1200.f;
 	Manager->DeathVFXSystem = NewObject<UNiagaraSystem>();
 	Manager->DeathVFXDataChannel = MakeNotifyVFXTestChannel(true, false, false);
-	auto* Channel = Manager->KnockbackVFXDataChannel.Get();
-	if (!TestTrue(TEXT("Client knockback pre-warms"), VFX->PreWarmKnockbackListener(Manager->KnockbackVFXSystem, Channel))) return false;
+	auto* Channel = Manager->HitVFXDataChannel.Get();
+	if (!TestTrue(TEXT("Client Hit VFX listener pre-warms"), VFX->PreWarmHitVFXListener(Manager->HitVFXSystem, Channel))) return false;
 	TestEqual(TEXT("Pre-warm performs no writes"), VFX->GetPublishCount(), uint64(0));
 
 	FFluxPrimeCrowdsHitCosmeticBatchPayload Hits;
 	Hits.BatchSequence = MAX_uint16;
 	auto& Hit = Hits.Records.AddDefaulted_GetRef();
-	Hit.Flags = Hit.KnockbackVFX | Hit.HitReaction;
+	Hit.Flags = Hit.HitVFX | Hit.HitReaction;
 	Hit.ImpulseCmPerSec = 10000;
 	Hit.DirectionYaw = Hit.EncodeYaw(0.5);
 	const FVector Point(123, 456, 789);
@@ -886,10 +1075,10 @@ bool FFluxPrimeCrowdsCosmeticNDCTest::RunTest(const FString& Parameters)
 	Manager->OnNetPayload(FInstancedStruct::Make(Hits));
 
 	const auto* Entry = VFX->FindListenerEntry(Channel);
-	if (!TestEqual(TEXT("Sequence wraps and rejects repeats and older batches"), Entry->PendingKnockback.Num(), 2)) return false;
-	TestEqual(TEXT("Client applies authored offset"), Entry->PendingKnockback[0].Position, Point + FVector(0, 0, 95));
-	TestEqual(TEXT("Client applies authored impulse cap"), Entry->PendingKnockback[0].ImpulseSpeed, 1200.0);
-	const auto Expected = Entry->PendingKnockback;
+	if (!TestEqual(TEXT("Sequence wraps and rejects repeats and older batches"), Entry->PendingHitVFX.Num(), 2)) return false;
+	TestEqual(TEXT("Client applies authored offset"), Entry->PendingHitVFX[0].Position, Point + FVector(0, 0, 95));
+	TestEqual(TEXT("Client applies authored impulse cap"), Entry->PendingHitVFX[0].ImpulseSpeed, 1200.0);
+	const auto Expected = Entry->PendingHitVFX;
 
 	FFluxPrimeCrowdsDeathVFXBatchPayload Deaths;
 	Deaths.BatchSequence = 2;
@@ -898,9 +1087,9 @@ bool FFluxPrimeCrowdsCosmeticNDCTest::RunTest(const FString& Parameters)
 	Controller->MulticastDeathVFX_Implementation(Deaths);
 	TestEqual(TEXT("Both channels remain queued until the pre-actor flush"), VFX->GetPublishCount(), uint64(0));
 	World->Tick(LEVELTICK_All, 0.016f);
-	TestEqual(TEXT("Client batches knockback and writes death once"), VFX->GetPublishCount(), uint64(3));
-	TestEqual(TEXT("Client issued one knockback writer call"), VFX->KnockbackWriteAttempts, uint64(1));
-	CheckKnockbackCPUBuffer(*this, World, Channel, Expected);
+	TestEqual(TEXT("Client batches Hit VFX and writes death once"), VFX->GetPublishCount(), uint64(3));
+	TestEqual(TEXT("Client issued one Hit VFX writer call"), VFX->HitVFXWriteAttempts, uint64(1));
+	CheckHitVFXCPUBuffer(*this, World, Channel, Expected);
 
 	World->SetPlayInEditorInitialNetMode(NM_ListenServer);
 	++Deaths.BatchSequence;
