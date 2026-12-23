@@ -100,6 +100,31 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Projectile|Trajectory")
 	FFluxPrimeProjectileTrajectoryConfig Trajectory;
 
+	/** Show a landing marker for accepted analytic ballistic shots. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning")
+	bool bSpawnLandingWarning = false;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (EditCondition = "bSpawnLandingWarning"))
+	TObjectPtr<UNiagaraSystem> WarningVFXSystem = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (EditCondition = "bSpawnLandingWarning"))
+	TObjectPtr<UNiagaraDataChannelAsset> WarningVFXDataChannel = nullptr;
+
+	/** Radius in cm. Zero uses the analytic sweep radius. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (EditCondition = "bSpawnLandingWarning", ClampMin = "0.0", Units = "cm"))
+	float WarningRadius = 0.0f;
+
+	/** Lift above the warning surface along its normal. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (EditCondition = "bSpawnLandingWarning", ClampMin = "0.0", Units = "cm"))
+	float WarningHeightOffset = 2.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (EditCondition = "bSpawnLandingWarning"))
+	bool bSnapWarningToGround = false;
+
+	/** Defaults to Carnifall's GroundHeight trace channel. Use a channel that ignores props. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (EditCondition = "bSpawnLandingWarning && bSnapWarningToGround"))
+	TEnumAsByte<ECollisionChannel> WarningGroundTraceChannel = ECC_GameTraceChannel1;
+
 private:
 	FFluxPrimeProjectileBatchConfig BuildBatchConfig() const
 	{
@@ -111,6 +136,13 @@ private:
 		Config.ReservationLifetimeSeconds = ReservationLifetimeSeconds;
 		Config.bUseAnalyticSimulation = bUseAnalyticSimulation;
 		Config.bVisibleToGPU = bVisibleToGPU;
+		Config.bSpawnLandingWarning = bSpawnLandingWarning && Trajectory.Mode == EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+		Config.WarningVFXSystem = WarningVFXSystem;
+		Config.WarningVFXDataChannel = WarningVFXDataChannel;
+		Config.WarningRadius = WarningRadius;
+		Config.WarningHeightOffset = WarningHeightOffset;
+		Config.bSnapWarningToGround = bSnapWarningToGround;
+		Config.WarningGroundTraceChannel = WarningGroundTraceChannel;
 		return Config;
 	}
 

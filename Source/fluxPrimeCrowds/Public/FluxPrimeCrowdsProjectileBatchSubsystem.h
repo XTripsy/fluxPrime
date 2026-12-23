@@ -11,6 +11,7 @@
 class UFluxPrimeCrowdsProjectileDamageHandler;
 class UNiagaraComponent;
 struct FFluxPrimeProjectileNDCWriter;
+struct FFluxPrimeProjectileWarningNDCWriter;
 
 /**
  * Owns one persistent Niagara component for every projectile in the world.
@@ -78,18 +79,42 @@ public:
 	virtual TStatId GetStatId() const override;
 	virtual bool IsTickable() const override;
 	virtual bool IsTickableWhenPaused() const override { return false; }
-	virtual void Tick(float DeltaTime) override { StepInFlightProjectiles(DeltaTime); }
+	virtual void Tick(float DeltaTime) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FFluxPrimeProjectileWarningTest;
+	friend class FFluxPrimeProjectileWarningHeadlessTest;
+	friend class FFluxPrimeProjectileWarningGroundSnapTest;
+#endif
+
 	bool EnsureBatchComponent(const FFluxPrimeProjectileBatchConfig& Config, EFluxPrimeProjectileRejection& OutRejection);
 	bool PublishSpawnRecords(const UNiagaraDataChannelAsset* Channel, TConstArrayView<FFluxPrimeProjectileSpawnRecord> Records);
 	void CancelPendingShots(EFluxPrimeProjectileRejection Reason);
+	bool CanQueueLandingWarnings() const;
+	bool EnsureWarningListener(const FFluxPrimeProjectileBatchConfig& Config);
+	void QueueLandingWarning(const FFluxPrimeProjectileBatchConfig& Config, const FFluxPrimeProjectileShot& Shot,
+		const FFluxPrimeProjectileLaunchSolution& Solution, TArray<FFluxPrimeProjectileWarningRecord>& Records);
+	bool MakeLandingWarning(const FFluxPrimeProjectileBatchConfig& Config, const FFluxPrimeProjectileShot& Shot,
+		const FFluxPrimeProjectileLaunchSolution& Solution, FFluxPrimeProjectileWarningRecord& OutRecord) const;
+	/** Drains only warnings belonging to accepted shots, once at the world tick cutoff. */
+	void FlushPendingShots(uint64 WarningFrame);
+	bool PublishWarningRecords();
 
 	UPROPERTY()
 	TObjectPtr<UNiagaraComponent> BatchComponent = nullptr;
 
 	UPROPERTY()
 	TObjectPtr<UNiagaraComponent> MuzzleComponent = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraComponent> WarningComponent = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> WarningListenerSystem = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraDataChannelAsset> WarningChannel = nullptr;
 
 	UPROPERTY()
 	TObjectPtr<UFluxPrimeCrowdsProjectileDamageHandler> DamageHandler = nullptr;
@@ -98,9 +123,13 @@ private:
 	TObjectPtr<UNiagaraDataChannelAsset> ActiveChannel = nullptr;
 
 	TSharedPtr<FFluxPrimeProjectileNDCWriter> BatchWriter;
+	TSharedPtr<FFluxPrimeProjectileWarningNDCWriter> WarningWriter;
 	TArray<FFluxPrimeProjectileSpawnRecord> PendingRecords;
 	TArray<FFluxPrimeInFlightProjectile> InFlightProjectiles;
 	TArray<FFluxPrimeInFlightProjectile> PendingInFlightProjectiles;
+	TArray<FFluxPrimeProjectileWarningRecord> PendingWarnings;
+	TArray<FFluxPrimeProjectileWarningRecord> CommittedWarnings;
+	TOptional<uint64> LastWarningFlushFrame;
 	EFluxPrimeProjectileRejection LastRejection = EFluxPrimeProjectileRejection::None;
 	int32 NextShotId = 0;
 	int32 FrameBatchDepth = 0;
@@ -110,5 +139,7 @@ private:
 	bool bShuttingDown = false;
 #if WITH_DEV_AUTOMATION_TESTS
 	bool bForceNextWriteFailureForTests = false;
+	bool bEnableWarningWriterForTests = false;
+	bool bForceNextWarningWriteFailureForTests = false;
 #endif
 };

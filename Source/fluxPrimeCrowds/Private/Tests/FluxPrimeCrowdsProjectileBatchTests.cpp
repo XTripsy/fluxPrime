@@ -10,11 +10,14 @@
 #include "Systems/FluxPrimeCrowdsAbilitySystem.h"
 #include "Tests/FluxPrimeCrowdsProjectileTestTarget.h"
 
+#include "Components/BoxComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/WorldSettings.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
+#include "Misc/App.h"
+#include "Misc/ScopeExit.h"
 #include "NativeGameplayTags.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
@@ -91,6 +94,50 @@ UNiagaraDataChannelAsset* MakeProjectileTestChannel(bool bWrongSchema = false, b
 UNiagaraSystem* LoadProjectileBatchTestSystem()
 {
 	return LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/N_DummyDead.N_DummyDead"));
+}
+
+UNiagaraDataChannelAsset* MakeWarningTestChannel(bool bIncludeNormal = true, bool bWrongPosition = false)
+{
+	UNiagaraDataChannelAsset* Asset = NewObject<UNiagaraDataChannelAsset>();
+	UNiagaraDataChannel* Channel = NewObject<UNiagaraDataChannel_Global>(Asset);
+	FindFieldChecked<FObjectPropertyBase>(Asset->GetClass(), TEXT("DataChannel"))->SetObjectPropertyValue_InContainer(Asset, Channel);
+	FArrayProperty* Property = FindFieldChecked<FArrayProperty>(UNiagaraDataChannel::StaticClass(), TEXT("ChannelVariables"));
+	auto& Variables = *Property->ContainerPtrToValuePtr<TArray<FNiagaraDataChannelVariable>>(Channel);
+	const auto Add = [&Variables](FName Name, const FNiagaraTypeDefinition& Type)
+	{
+		FNiagaraDataChannelVariable& Variable = Variables.AddDefaulted_GetRef();
+		Variable.SetName(Name);
+		Variable.SetType(FNiagaraDataChannelVariable::ToDataChannelType(Type));
+	};
+	Add(TEXT("Position"), bWrongPosition ? FNiagaraTypeDefinition::GetVec3Def() : FNiagaraTypeDefinition::GetPositionDef());
+	Add(TEXT("Radius"), FNiagaraTypeDefinition::GetFloatDef());
+	Add(TEXT("FlightTime"), FNiagaraTypeDefinition::GetFloatDef());
+	if (bIncludeNormal) Add(TEXT("Normal"), FNiagaraTypeDefinition::GetVec3Def());
+	return Asset;
+}
+
+FFluxPrimeProjectileBatchConfig MakeWarningTestConfig(UNiagaraSystem* ProjectileSystem)
+{
+	FFluxPrimeProjectileBatchConfig Config;
+	Config.System = ProjectileSystem;
+	Config.SpawnChannel = MakeProjectileTestChannel();
+	Config.bSpawnLandingWarning = true;
+	Config.WarningVFXSystem = NewObject<UNiagaraSystem>();
+	Config.WarningVFXDataChannel = MakeWarningTestChannel();
+	return Config;
+}
+
+FFluxPrimeProjectileShot MakeWarningTestShot()
+{
+	FFluxPrimeProjectileShot Shot;
+	Shot.Location = FVector(12000.0, 12000.0, 100.0);
+	Shot.HeightOffset = 75.0f;
+	Shot.TargetLocation = Shot.Location + FVector(1200.0, 0.0, 50.0);
+	Shot.bHasTargetLocation = true;
+	Shot.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+	Shot.Trajectory.MaxFlightTime = 0.85f;
+	Shot.Trajectory.HitRadius = 37.0f;
+	return Shot;
 }
 
 FFluxPrimeProjectileParticleData MakeProjectileTestParticle(const FVector& Position, float Damage, int32 ShotId)
@@ -1610,4 +1657,265 @@ bool FFluxPrimeProjectileAbilitySystemOptionalTargetTest::RunTest(const FString&
 	Subsystem->ShutdownBatch();
 	return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileWarningTest, "FluxPrime.Medium.ProjectileBatch.LandingWarning.BatchingAndRollback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileWarningTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Isolated warning world"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Batch = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	UNiagaraSystem* System = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch subsystem"), Batch) || !TestNotNull(TEXT("Projectile system"), System)) return false;
+
+	Batch->bEnableWarningWriterForTests = true;
+	const FFluxPrimeProjectileBatchConfig Config = MakeWarningTestConfig(System);
+	const FFluxPrimeProjectileShot Arc = MakeWarningTestShot();
+	FFluxPrimeProjectileShot Straight = Arc;
+	Straight.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::Straight;
+	FFluxPrimeProjectileShot Fallback = Arc;
+	Fallback.bHasTargetLocation = false;
+	Fallback.Trajectory.bFallbackToForwardWhenNoTarget = true;
+	FFluxPrimeProjectileBatchConfig Override = Config;
+	Override.WarningRadius = 80.0f;
+	const auto Before = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	const uint64 Frame = GFrameCounter;
+
+	Batch->BeginFrameBatch();
+	Batch->BeginFrameBatch();
+	TestTrue(TEXT("Arc staged"), Batch->SubmitShot(Config, Arc));
+	TestTrue(TEXT("Straight shot staged"), Batch->SubmitShot(Config, Straight));
+	TestTrue(TEXT("Inner scope flush succeeds"), Batch->FlushPendingShots());
+	TestEqual(TEXT("Only the arc stages a warning"), Batch->PendingWarnings.Num(), 1);
+	TestEqual(TEXT("Inner scope commits no warning"), Batch->CommittedWarnings.Num(), 0);
+	TestTrue(TEXT("Outer scope commits"), Batch->FlushPendingShots());
+	TestTrue(TEXT("Direct fallback arc commits"), Batch->SubmitShot(Override, Fallback));
+	TestEqual(TEXT("Scoped and direct arcs share a warning batch"), Batch->CommittedWarnings.Num(), 2);
+	TestEqual(TEXT("Zero writes before world tick"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningWriteAttempts, Before.WarningWriteAttempts);
+	Batch->Tick(0.0f);
+	TestEqual(TEXT("One warning write for both arcs"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningWriteAttempts - Before.WarningWriteAttempts, uint64(1));
+	TestEqual(TEXT("Two published warning rows"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningPublished - Before.WarningPublished, uint64(2));
+
+	auto* Handler = UNiagaraDataChannelLibrary::GetNiagaraDataChannel(World, Config.WarningVFXDataChannel);
+	if (!TestNotNull(TEXT("Warning channel handler"), Handler)) return false;
+	const auto Data = Handler->FindData(FNiagaraDataChannelSearchParameters(), ENiagaraResourceAccess::ReadOnly);
+	if (!TestTrue(TEXT("Warning channel data"), Data.IsValid())) return false;
+	Data->ConsumePublishRequests(Handler, TG_PostUpdateWork);
+	const auto Buffer = Data->GetCPUData(false);
+	if (!TestTrue(TEXT("Two warning rows in CPU data"), Buffer && Buffer->GetNumInstances() == 2)) return false;
+	const auto& Layout = Config.WarningVFXDataChannel->Get()->GetLayoutInfo()->GetDataSetCompiledData();
+	const auto* Position = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetPositionDef(), TEXT("Position")});
+	const auto* Radius = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("Radius")});
+	const auto* FlightTime = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetFloatDef(), TEXT("FlightTime")});
+	const auto* Normal = Layout.FindVariableLayoutInfo({FNiagaraTypeDefinition::GetVec3Def(), TEXT("Normal")});
+	if (!TestTrue(TEXT("Four typed warning fields"), Position && Radius && FlightTime && Normal)) return false;
+	const FVector Expected[] = {
+		Arc.TargetLocation + FVector::UpVector * Config.WarningHeightOffset,
+		Fallback.Location + FVector(Fallback.Trajectory.MaxRange, 0.0, Fallback.HeightOffset + Override.WarningHeightOffset)
+	};
+	for (uint32 Index = 0; Index < UE_ARRAY_COUNT(Expected); ++Index)
+	{
+		const uint32 X = Position->GetFloatComponentStart();
+		const FVector Actual(*Buffer->GetInstancePtrFloat(X, Index), *Buffer->GetInstancePtrFloat(X + 1, Index),
+			*Buffer->GetInstancePtrFloat(X + 2, Index));
+		TestTrue(TEXT("Warning position matches solved arc endpoint plus visual offset"), Actual.Equals(Expected[Index], 0.1));
+		TestEqual(TEXT("Warning radius uses fallback or positive override"),
+			*Buffer->GetInstancePtrFloat(Radius->GetFloatComponentStart(), Index), Index == 0 ? Arc.Trajectory.HitRadius : Override.WarningRadius);
+		TestEqual(TEXT("Warning lifetime uses exact clamped flight time"),
+			*Buffer->GetInstancePtrFloat(FlightTime->GetFloatComponentStart(), Index), Arc.Trajectory.MaxFlightTime);
+		TestEqual(TEXT("Unsnapped normal points up"), *Buffer->GetInstancePtrFloat(Normal->GetFloatComponentStart() + 2, Index), 1.0f);
+	}
+
+	TestTrue(TEXT("Late direct arc accepted"), Batch->SubmitShot(Config, Arc));
+	Batch->FlushPendingShots(Frame);
+	TestEqual(TEXT("Second flush in the same frame keeps the late warning"), Batch->CommittedWarnings.Num(), 1);
+	TestEqual(TEXT("No second write the same frame"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningWriteAttempts - Before.WarningWriteAttempts, uint64(1));
+	APlayerState* Pauser = World->SpawnActor<APlayerState>();
+	if (!TestNotNull(TEXT("Warning test pauser"), Pauser)) return false;
+	Batch->BeginFrameBatch();
+	TestTrue(TEXT("Second scoped arc staged before pause"), Batch->SubmitShot(Config, Arc));
+	World->GetWorldSettings()->SetPauserPlayerState(Pauser);
+	TestFalse(TEXT("Pause aborts uncommitted shot batch"), Batch->FlushPendingShots());
+	TestEqual(TEXT("Pause clears staged warning"), Batch->PendingWarnings.Num(), 0);
+	Batch->FlushPendingShots(Frame + 1);
+	TestEqual(TEXT("Pause holds committed warning"), Batch->CommittedWarnings.Num(), 1);
+	World->GetWorldSettings()->SetPauserPlayerState(nullptr);
+	Batch->FlushPendingShots(Frame + 1);
+	TestEqual(TEXT("Resume publishes the late warning once"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningPublished - Before.WarningPublished, uint64(3));
+
+	const int32 BeforeRollback = Batch->GetInFlightShotCount();
+	Batch->BeginFrameBatch();
+	TestTrue(TEXT("Rollback arc staged"), Batch->SubmitShot(Config, Arc));
+	Batch->SetForceNextWriteFailureForTests(true);
+	TestFalse(TEXT("Projectile writer failure rolls back"), Batch->FlushPendingShots());
+	TestEqual(TEXT("Failed projectile write clears staged warnings"), Batch->PendingWarnings.Num(), 0);
+	Batch->FlushPendingShots(Frame + 2);
+	TestEqual(TEXT("Failed projectile write queues no warning write"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningWriteAttempts - Before.WarningWriteAttempts, uint64(2));
+	TestEqual(TEXT("Failed projectile write admits no shot"), Batch->GetInFlightShotCount(), BeforeRollback);
+
+	TestTrue(TEXT("Arc admitted before warning writer failure"), Batch->SubmitShot(Config, Arc));
+	Batch->bForceNextWarningWriteFailureForTests = true;
+	Batch->FlushPendingShots(Frame + 2);
+	TestEqual(TEXT("Warning writer failure is diagnosed"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningWriteFailures - Before.WarningWriteFailures, uint64(1));
+	TestEqual(TEXT("Warning writer failure drops cosmetic records"), Batch->CommittedWarnings.Num(), 0);
+	TestEqual(TEXT("Warning writer failure preserves accepted analytic shot"), Batch->GetInFlightShotCount(), BeforeRollback + 1);
+	Batch->ShutdownBatch();
+	TestNull(TEXT("Shutdown clears active warning channel"), Batch->WarningChannel.Get());
+
+	FFluxPrimeCrowdsProjectileAbility Ability;
+	Ability.BatchedProjectileSystem = System;
+	Ability.ProjectileSpawnChannel = MakeProjectileTestChannel();
+	Ability.bSpawnLandingWarning = true;
+	Ability.WarningVFXSystem = Config.WarningVFXSystem;
+	Ability.WarningVFXDataChannel = MakeWarningTestChannel();
+	Ability.WarningRadius = 65.0f;
+	Ability.Trajectory = Arc.Trajectory;
+	FFluxPrimeCrowdsProjectileAbilitySystemsContext Context;
+	Context.world = World;
+	Ability.InitializedProjectileAbilitySystems(Context);
+	TestTrue(TEXT("Ability forwards an enabled arc to the warning batch"), Ability.ExecuteWithTarget(
+		Arc.Location, Arc.Rotation, Arc.TargetLocation, true, 15.0f));
+	if (!TestEqual(TEXT("Ability queues one landing warning"), Batch->CommittedWarnings.Num(), 1)) return false;
+	TestEqual(TEXT("Ability forwards authored warning radius"), Batch->CommittedWarnings[0].Radius, Ability.WarningRadius);
+	const auto* InFlight = Batch->GetInFlightShotData(0);
+	if (!TestNotNull(TEXT("Ability launches an analytic arc"), InFlight)) return false;
+	const FVector Intercept = FluxPrimeBallisticMath::EvaluatePosition(InFlight->StartPosition, InFlight->LaunchVelocity,
+		InFlight->Gravity, InFlight->FlightTime * 0.5f);
+	auto* Blocker = World->SpawnActor<AFluxPrimeCrowdsProjectileTestTarget>(Intercept, FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Early-hit blocker"), Blocker)) return false;
+	for (int32 Step = 0; Step < 12; ++Step) Batch->StepInFlightProjectiles(0.05f);
+	TestEqual(TEXT("Early hit removes the gameplay shot"), Batch->GetInFlightShotCount(), 0);
+	if (!TestEqual(TEXT("Early hit retains one landing warning"), Batch->CommittedWarnings.Num(), 1)) return false;
+	TestEqual(TEXT("Early hit retains the original warning lifetime"), Batch->CommittedWarnings[0].FlightTime, Arc.Trajectory.MaxFlightTime);
+	const auto BeforeInterceptWarning = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	Batch->FlushPendingShots(Frame + 3);
+	TestEqual(TEXT("Early hit leaves the original marker publishable"),
+		FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningPublished - BeforeInterceptWarning.WarningPublished, uint64(1));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileWarningHeadlessTest, "FluxPrime.Medium.ProjectileBatch.LandingWarning.EligibilityAndSchema",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileWarningHeadlessTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Isolated warning world"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Batch = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	UNiagaraSystem* System = LoadProjectileBatchTestSystem();
+	if (!TestNotNull(TEXT("Batch subsystem"), Batch) || !TestNotNull(TEXT("Projectile system"), System)) return false;
+
+	FFluxPrimeProjectileBatchConfig Config = MakeWarningTestConfig(System);
+	const FFluxPrimeProjectileShot Arc = MakeWarningTestShot();
+	if (!FApp::CanEverRender())
+	{
+		const auto Before = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+		TestTrue(TEXT("Headless projectile prewarm succeeds"), Batch->PreWarm(Config));
+		TestTrue(TEXT("Headless arc still accepted"), Batch->SubmitShot(Config, Arc));
+		Batch->Tick(0.0f);
+		TestNull(TEXT("Headless prewarm and submit create no warning component"), Batch->WarningComponent.Get());
+		TestNull(TEXT("Headless path activates no warning channel"), Batch->WarningChannel.Get());
+		TestEqual(TEXT("Headless path performs zero warning writes"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningWriteAttempts, Before.WarningWriteAttempts);
+		Batch->ShutdownBatch();
+	}
+
+	Batch->bEnableWarningWriterForTests = true;
+#if WITH_EDITOR
+	{
+		TGuardValue<TEnumAsByte<EWorldType::Type>> WorldTypeGuard(World->WorldType, EWorldType::PIE);
+		World->SetPlayInEditorInitialNetMode(NM_DedicatedServer);
+		TestEqual(TEXT("Dedicated PIE net mode"), World->GetNetMode(), NM_DedicatedServer);
+		TestFalse(TEXT("Dedicated world disallows warning publication even with the test writer"), Batch->CanQueueLandingWarnings());
+		TestTrue(TEXT("Dedicated projectile prewarm succeeds"), Batch->PreWarm(Config));
+		FFluxPrimeProjectileLaunchSolution DedicatedSolution;
+		TestTrue(TEXT("Dedicated test arc solves"), FluxPrimeBallisticMath::SolveShot(
+			Arc.Location, Arc.Rotation, Arc.TargetLocation, Arc.bHasTargetLocation, Arc.Trajectory, DedicatedSolution));
+		Batch->QueueLandingWarning(Config, Arc, DedicatedSolution, Batch->CommittedWarnings);
+		TestNull(TEXT("Dedicated world creates no warning listener"), Batch->WarningComponent.Get());
+		TestEqual(TEXT("Dedicated world queues no warning"), Batch->CommittedWarnings.Num(), 0);
+	}
+	Batch->ShutdownBatch();
+#endif
+	Config.WarningVFXDataChannel = MakeWarningTestChannel(true, true);
+	TestTrue(TEXT("Wrong channel position type leaves projectile accepted"), Batch->SubmitShot(Config, Arc));
+	TestNull(TEXT("Wrong position type rejects warning channel"), Batch->WarningChannel.Get());
+	Config.WarningVFXDataChannel = MakeWarningTestChannel(false);
+	Config.bSnapWarningToGround = true;
+	TestTrue(TEXT("Missing Normal with snap enabled leaves projectile accepted"), Batch->SubmitShot(Config, Arc));
+	TestNull(TEXT("Snap requires Normal"), Batch->WarningChannel.Get());
+	Config.bSnapWarningToGround = false;
+	Config.bSpawnLandingWarning = false;
+	TestTrue(TEXT("Opted-out arc accepted"), Batch->SubmitShot(Config, Arc));
+	TestEqual(TEXT("Invalid and disabled warnings queue no records"), Batch->CommittedWarnings.Num(), 0);
+	Config.bSpawnLandingWarning = true;
+	FFluxPrimeProjectileShot Rejected = Arc;
+	Rejected.bHasTargetLocation = false;
+	TestFalse(TEXT("Unsolvable arc rejected"), Batch->SubmitShot(Config, Rejected));
+	TestEqual(TEXT("Unsolvable arc queues no record"), Batch->CommittedWarnings.Num(), 0);
+	TestTrue(TEXT("Three-field flat warning schema accepts arcs"), Batch->SubmitShot(Config, Arc));
+	const auto BeforeFlat = FFluxPrimeCrowdsProjectileDiagnostics::Get();
+	Batch->Tick(0.0f);
+	TestEqual(TEXT("Flat warning publishes one row"), FFluxPrimeCrowdsProjectileDiagnostics::Get().WarningPublished - BeforeFlat.WarningPublished, uint64(1));
+
+	Batch->ShutdownBatch();
+	Config.bUseAnalyticSimulation = false;
+	TestTrue(TEXT("Legacy projectile path accepts the shot"), Batch->SubmitShot(Config, Arc));
+	TestNull(TEXT("Legacy arc activates no warning channel"), Batch->WarningChannel.Get());
+	TestEqual(TEXT("Legacy arc queues no warning"), Batch->CommittedWarnings.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileWarningGroundSnapTest, "FluxPrime.Medium.ProjectileBatch.LandingWarning.GroundSnap",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileWarningGroundSnapTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Isolated ground trace world"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Batch = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	if (!TestNotNull(TEXT("Batch subsystem"), Batch)) return false;
+
+	FFluxPrimeProjectileBatchConfig Config;
+	Config.bSnapWarningToGround = true;
+	const FFluxPrimeProjectileShot Arc = MakeWarningTestShot();
+	FFluxPrimeProjectileLaunchSolution Solution;
+	if (!TestTrue(TEXT("Ground trace arc solves"), FluxPrimeBallisticMath::SolveShot(
+		Arc.Location, Arc.Rotation, Arc.TargetLocation, true, Arc.Trajectory, Solution))) return false;
+
+	const auto SpawnBox = [&](double Height, ECollisionChannel ObjectType, ECollisionResponse Response)
+	{
+		AActor* Actor = World->SpawnActor<AActor>();
+		UBoxComponent* Box = NewObject<UBoxComponent>(Actor);
+		Actor->SetRootComponent(Box);
+		Box->SetBoxExtent(FVector(100.0, 100.0, 10.0));
+		Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Box->SetCollisionObjectType(ObjectType);
+		Box->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Box->SetCollisionResponseToChannel(Config.WarningGroundTraceChannel, Response);
+		Box->SetWorldLocation(Arc.TargetLocation - FVector::UpVector * Height);
+		Box->RegisterComponent();
+		return Box;
+	};
+	SpawnBox(30.0, ECC_Pawn, ECR_Block);
+	SpawnBox(55.0, ECC_WorldStatic, ECR_Ignore);
+	FFluxPrimeProjectileWarningRecord Record;
+	TestFalse(TEXT("Pawn and ignored prop alone yield no warning"), Batch->MakeLandingWarning(Config, Arc, Solution, Record));
+	UBoxComponent* Ground = SpawnBox(100.0, ECC_WorldStatic, ECR_Block);
+	TestTrue(TEXT("GroundHeight finds floor beneath pawn and prop"), Batch->MakeLandingWarning(Config, Arc, Solution, Record));
+	const FVector FlatExpected = Arc.TargetLocation - FVector::UpVector * (90.0 - Config.WarningHeightOffset);
+	TestTrue(TEXT("Flat snapped position includes visual offset"), Record.Position.Equals(FlatExpected, 0.15));
+	const FRotator Slope(25.0, 0.0, 0.0);
+	Ground->SetWorldRotation(Slope);
+	TestTrue(TEXT("Warning snaps to sloped floor"), Batch->MakeLandingWarning(Config, Arc, Solution, Record));
+	const FVector ExpectedNormal = Slope.RotateVector(FVector::UpVector);
+	TestTrue(TEXT("Slope supplies normalized ground normal"), Record.Normal.Equals(ExpectedNormal, 0.01));
+	const FVector SurfacePoint = Record.Position - Record.Normal * Config.WarningHeightOffset;
+	TestTrue(TEXT("Slope position retains the solved XY after removing normal offset"), FVector::DistSquared2D(SurfacePoint, Arc.TargetLocation) < 0.01);
+	TestEqual(TEXT("Ground snap preserves the solved lifetime"), Record.FlightTime, Solution.FlightTime);
+	return true;
+}
+
 #endif

@@ -4,6 +4,7 @@
 #include "Niagara/FluxPrimeCrowdsProjectileDamageHandler.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/App.h"
 #include "NiagaraComponent.h"
 #include "Framework/Core/FluxPrimePauseWorldSubsystem.h"
 #include "NiagaraDataChannel.h"
@@ -12,6 +13,7 @@
 #include "NiagaraSystem.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CountersTrace.h"
+#include "fluxPrime.h"
 
 TRACE_DECLARE_INT_COUNTER(FluxProjectileBatchComponents, TEXT("FluxPrime/Projectile/LivePersistentComponents"));
 
@@ -27,6 +29,14 @@ struct FFluxPrimeProjectileNDCWriter : public FNDCWriterBase
 	NDCVarWriter(double, FlightTime);
 };
 
+struct FFluxPrimeProjectileWarningNDCWriter : public FNDCWriterBase
+{
+	NDCVarWriter(FNiagaraPosition, Position);
+	NDCVarWriter(double, Radius);
+	NDCVarWriter(double, FlightTime);
+	NDCVarWriterOptional(FVector, Normal);
+};
+
 namespace FluxPrimeProjectileBatchLocal
 {
 	static const FName PositionVarName(TEXT("Position"));
@@ -37,7 +47,40 @@ namespace FluxPrimeProjectileBatchLocal
 	static const FName LaunchVelocityVarName(TEXT("LaunchVelocity"));
 	static const FName GravityVarName(TEXT("Gravity"));
 	static const FName FlightTimeVarName(TEXT("FlightTime"));
+	static const FName RadiusVarName(TEXT("Radius"));
+	static const FName NormalVarName(TEXT("Normal"));
 	static const FName CallbackParameterName(TEXT("User.ProjectileCallback"));
+	constexpr double WarningTraceUp = 50.0;
+	constexpr double WarningTraceDown = 300.0;
+
+	bool HasWarningSchema(const UNiagaraDataChannelAsset* Asset, bool bRequireNormal)
+	{
+		const UNiagaraDataChannel* Channel = IsValid(Asset) ? Asset->Get() : nullptr;
+		if (!IsValid(Channel) || !Channel->IsA<UNiagaraDataChannel_Global>()) return false;
+
+		const auto Variables = Channel->GetVariables();
+		if (Variables.Num() != 4 && (bRequireNormal || Variables.Num() != 3)) return false;
+		const auto FloatType = FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetFloatDef());
+		const FNiagaraVariableBase Required[] = {
+			{FNiagaraTypeDefinition::GetPositionDef(), PositionVarName},
+			{FloatType, RadiusVarName},
+			{FloatType, FlightTimeVarName},
+			{FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetVec3Def()), NormalVarName}
+		};
+		for (const FNiagaraVariableBase& Expected : MakeArrayView(Required, Variables.Num()))
+		{
+			if (!Variables.ContainsByPredicate([&Expected](const FNiagaraDataChannelVariable& Variable)
+			{
+				return Variable.GetName() == Expected.GetName() && Variable.GetType() == Expected.GetType();
+			})) return false;
+		}
+		return true;
+	}
+
+	float ResolveHitRadius(float HitRadius)
+	{
+		return FMath::IsFinite(HitRadius) ? FMath::Max(HitRadius, 0.1f) : 25.0f;
+	}
 
 	bool HasSpawnSchema(const UNiagaraDataChannelAsset* Asset)
 	{
@@ -134,7 +177,12 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::PreWarm(const FFluxPrimeProjectil
 	}
 
 	EFluxPrimeProjectileRejection Rejection = EFluxPrimeProjectileRejection::None;
-	return EnsureBatchComponent(Config, Rejection) && (Config.bUseAnalyticSimulation || IsValid(DamageHandler));
+	const bool bReady = EnsureBatchComponent(Config, Rejection) && (Config.bUseAnalyticSimulation || IsValid(DamageHandler));
+	if (bReady && Config.bUseAnalyticSimulation && Config.bSpawnLandingWarning)
+	{
+		EnsureWarningListener(Config);
+	}
+	return bReady;
 }
 
 void UFluxPrimeCrowdsProjectileBatchSubsystem::BeginFrameBatch()
@@ -199,6 +247,8 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::FlushPendingShots()
 	}
 	if (bActiveAnalyticSimulation)
 	{
+		CommittedWarnings.Append(PendingWarnings);
+		PendingWarnings.Reset();
 		if (!PendingInFlightProjectiles.IsEmpty())
 		{
 			InFlightProjectiles.Reserve(InFlightProjectiles.Num() + PendingInFlightProjectiles.Num());
@@ -289,9 +339,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 		Projectile.Gravity = Solution.Gravity;
 		Projectile.FlightTime = Solution.FlightTime;
 		Projectile.ElapsedTime = 0.0f;
-		Projectile.HitRadius = FMath::IsFinite(Shot.Trajectory.HitRadius)
-			? FMath::Max(Shot.Trajectory.HitRadius, 0.1f)
-			: 25.0f;
+		Projectile.HitRadius = FluxPrimeProjectileBatchLocal::ResolveHitRadius(Shot.Trajectory.HitRadius);
 		Projectile.Damage = Shot.Damage;
 		Projectile.ShotId = ReservedShotId;
 		Projectile.CollisionChannel = Shot.Trajectory.CollisionChannel;
@@ -304,6 +352,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 		if (Config.bUseAnalyticSimulation)
 		{
 			PendingInFlightProjectiles.Add(BuildInFlight());
+			QueueLandingWarning(Config, Shot, Solution, PendingWarnings);
 		}
 		NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
 		return true;
@@ -320,6 +369,7 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 	if (Config.bUseAnalyticSimulation)
 	{
 		InFlightProjectiles.Add(BuildInFlight());
+		QueueLandingWarning(Config, Shot, Solution, CommittedWarnings);
 	}
 	else if (IsValid(DamageHandler))
 	{
@@ -329,6 +379,199 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 	FFluxPrimeCrowdsProjectileDiagnostics::RecordResult(LastRejection);
 	NextShotId = NextShotId == MAX_int32 ? 0 : NextShotId + 1;
 	return true;
+}
+
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::CanQueueLandingWarnings() const
+{
+	const UWorld* World = GetWorld();
+	if (bShuttingDown || !IsValid(World) || World->bIsTearingDown || IsEngineExitRequested()
+		|| World->GetNetMode() == NM_DedicatedServer)
+	{
+		return false;
+	}
+#if WITH_DEV_AUTOMATION_TESTS
+	if (bEnableWarningWriterForTests) return true;
+#endif
+	return FApp::CanEverRender();
+}
+
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::EnsureWarningListener(const FFluxPrimeProjectileBatchConfig& Config)
+{
+	UWorld* World = GetWorld();
+	if (!CanQueueLandingWarnings() || UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return false;
+	if (!IsValid(Config.WarningVFXSystem) || !IsValid(Config.WarningVFXDataChannel)
+		|| !IsValid(Config.WarningVFXDataChannel->Get()) || Config.WarningVFXDataChannel == Config.SpawnChannel
+		|| Config.WarningVFXSystem == Config.System || Config.WarningVFXSystem == Config.MuzzleSystem)
+	{
+		UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Projectile landing warning needs a separate Niagara system and channel."));
+		return false;
+	}
+	if (WarningChannel && (WarningChannel != Config.WarningVFXDataChannel || WarningListenerSystem != Config.WarningVFXSystem))
+	{
+		UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Projectile landing warning system or channel conflicts with the active listener."));
+		return false;
+	}
+	if (!WarningChannel && !FluxPrimeProjectileBatchLocal::HasWarningSchema(Config.WarningVFXDataChannel, Config.bSnapWarningToGround))
+	{
+		UE_LOG(LogFluxPrime, VeryVerbose, TEXT("Projectile landing warning channel has an invalid Global schema: %s"),
+			*GetNameSafe(Config.WarningVFXDataChannel.Get()));
+		return false;
+	}
+	if (Config.bSnapWarningToGround && Config.WarningVFXDataChannel->Get()->GetVariables().Num() != 4) return false;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	// Exercise the real CPU writer under NullRHI without creating a presentation component.
+	if (bEnableWarningWriterForTests)
+	{
+		WarningChannel = Config.WarningVFXDataChannel;
+		WarningListenerSystem = Config.WarningVFXSystem;
+		return true;
+	}
+#endif
+	UFluxPrimePauseWorldSubsystem* Pause = World->GetSubsystem<UFluxPrimePauseWorldSubsystem>();
+	if (!IsValid(WarningComponent) || !WarningComponent->IsRegistered())
+	{
+		if (IsValid(WarningComponent))
+		{
+			if (Pause) Pause->UnregisterNiagaraComponent(WarningComponent);
+			WarningComponent->DestroyComponent();
+		}
+		WarningComponent = NewObject<UNiagaraComponent>(World, NAME_None, RF_Transient);
+		WarningComponent->SetAsset(Config.WarningVFXSystem);
+		WarningComponent->SetAutoDestroy(false);
+		WarningComponent->SetAutoActivate(false);
+		WarningComponent->SetTickBehavior(ENiagaraTickBehavior::ForceTickLast);
+		WarningComponent->RegisterComponentWithWorld(World);
+		if (!WarningComponent->IsRegistered())
+		{
+			WarningComponent->DestroyComponent();
+			WarningComponent = nullptr;
+			UE_LOG(LogFluxPrime, Verbose, TEXT("Projectile landing warning listener registration failed."));
+			return false;
+		}
+		if (Pause) Pause->RegisterNiagaraComponent(WarningComponent);
+		WarningComponent->Activate(true);
+	}
+	else if (WarningComponent->IsComplete())
+	{
+		if (Pause) Pause->RegisterNiagaraComponent(WarningComponent);
+		WarningComponent->Activate(true);
+	}
+
+	WarningChannel = Config.WarningVFXDataChannel;
+	WarningListenerSystem = Config.WarningVFXSystem;
+	return !WarningComponent->IsPaused();
+}
+
+void UFluxPrimeCrowdsProjectileBatchSubsystem::QueueLandingWarning(const FFluxPrimeProjectileBatchConfig& Config,
+	const FFluxPrimeProjectileShot& Shot, const FFluxPrimeProjectileLaunchSolution& Solution,
+	TArray<FFluxPrimeProjectileWarningRecord>& Records)
+{
+	if (!Config.bSpawnLandingWarning || Shot.Trajectory.Mode != EFluxPrimeProjectileTrajectoryMode::BallisticArc
+		|| !EnsureWarningListener(Config)) return;
+
+	FFluxPrimeProjectileWarningRecord Record;
+	if (MakeLandingWarning(Config, Shot, Solution, Record)) Records.Add(Record);
+}
+
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::MakeLandingWarning(const FFluxPrimeProjectileBatchConfig& Config,
+	const FFluxPrimeProjectileShot& Shot, const FFluxPrimeProjectileLaunchSolution& Solution,
+	FFluxPrimeProjectileWarningRecord& OutRecord) const
+{
+	using namespace FluxPrimeProjectileBatchLocal;
+	if (!FMath::IsFinite(Config.WarningHeightOffset) || !FMath::IsFinite(Solution.FlightTime) || Solution.FlightTime <= 0.0f)
+	{
+		return false;
+	}
+	FVector Position = FluxPrimeBallisticMath::EvaluatePosition(
+		Solution.StartPosition, Solution.LaunchVelocity, Solution.Gravity, Solution.FlightTime);
+	if (Position.ContainsNaN()) return false;
+	FVector Normal = FVector::UpVector;
+	if (Config.bSnapWarningToGround)
+	{
+		const FVector Start = Position + FVector::UpVector * WarningTraceUp;
+		const FVector End = Position - FVector::UpVector * WarningTraceDown;
+		FCollisionResponseParams Responses;
+		Responses.CollisionResponse.SetResponse(ECC_Pawn, ECR_Ignore);
+		const FCollisionQueryParams Query(SCENE_QUERY_STAT(FluxPrimeProjectileWarningGround), false);
+		FHitResult Hit;
+		if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, End, Config.WarningGroundTraceChannel, Query, Responses)
+			|| !Hit.IsValidBlockingHit() || Hit.ImpactNormal.ContainsNaN() || Hit.ImpactNormal.Z <= UE_KINDA_SMALL_NUMBER)
+		{
+			return false;
+		}
+		Position = Hit.ImpactPoint;
+		Normal = Hit.ImpactNormal.GetSafeNormal();
+	}
+
+	OutRecord.Position = Position + Normal * FMath::Max(Config.WarningHeightOffset, 0.0f);
+	OutRecord.Radius = FMath::IsFinite(Config.WarningRadius) && Config.WarningRadius > 0.0f
+		? Config.WarningRadius : ResolveHitRadius(Shot.Trajectory.HitRadius);
+	OutRecord.FlightTime = Solution.FlightTime;
+	OutRecord.Normal = Normal;
+	return !OutRecord.Position.ContainsNaN();
+}
+
+void UFluxPrimeCrowdsProjectileBatchSubsystem::FlushPendingShots(uint64 WarningFrame)
+{
+	if (CommittedWarnings.IsEmpty() || LastWarningFlushFrame.Get(MAX_uint64) == WarningFrame) return;
+	if (UFluxPrimePauseWorldSubsystem::IsWorldPaused(GetWorld())) return;
+	if (!CanQueueLandingWarnings())
+	{
+		CommittedWarnings.Reset();
+		return;
+	}
+	LastWarningFlushFrame = WarningFrame;
+	const bool bPublished = PublishWarningRecords();
+	FFluxPrimeCrowdsProjectileDiagnostics::RecordWarningWrite(CommittedWarnings.Num(), bPublished);
+	if (!bPublished)
+	{
+		UE_LOG(LogFluxPrime, Verbose, TEXT("Projectile warning NDC write failed. Dropped %d landing warnings."), CommittedWarnings.Num());
+	}
+	CommittedWarnings.Reset();
+}
+
+bool UFluxPrimeCrowdsProjectileBatchSubsystem::PublishWarningRecords()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Projectile_WarningNDCWrite);
+#if WITH_DEV_AUTOMATION_TESTS
+	if (bForceNextWarningWriteFailureForTests)
+	{
+		bForceNextWarningWriteFailureForTests = false;
+		return false;
+	}
+	if (!bEnableWarningWriterForTests)
+#endif
+	{
+		if (!IsValid(WarningComponent) || !WarningComponent->IsRegistered() || WarningComponent->IsPaused()) return false;
+	}
+	if (!FluxPrimeProjectileBatchLocal::HasWarningSchema(WarningChannel, false)) return false;
+
+	if (!WarningWriter.IsValid())
+	{
+		WarningWriter = MakeShared<FFluxPrimeProjectileWarningNDCWriter>();
+		WarningWriter->DebugSource = TEXT("FluxPrimeProjectileWarning");
+	}
+	FNDCScopedWriter<FFluxPrimeProjectileWarningNDCWriter> Writer(*WarningWriter);
+	const FNiagaraDataChannelSearchParameters SearchParameters(CommittedWarnings[0].Position);
+	if (!Writer->BeginWrite(GetWorld(), WarningChannel->Get(), SearchParameters, CommittedWarnings.Num(), false, true, false)) return false;
+
+	const bool bHasNormal = WarningChannel->Get()->GetVariables().Num() == 4;
+	for (int32 Index = 0; Index < CommittedWarnings.Num(); ++Index)
+	{
+		const FFluxPrimeProjectileWarningRecord& Record = CommittedWarnings[Index];
+		Writer->WritePosition(Index, Record.Position);
+		Writer->WriteRadius(Index, Record.Radius);
+		Writer->WriteFlightTime(Index, Record.FlightTime);
+		if (bHasNormal) Writer->WriteNormal(Index, Record.Normal);
+	}
+	return true;
+}
+
+void UFluxPrimeCrowdsProjectileBatchSubsystem::Tick(float DeltaTime)
+{
+	FlushPendingShots(GFrameCounter);
+	StepInFlightProjectiles(DeltaTime);
 }
 
 void UFluxPrimeCrowdsProjectileBatchSubsystem::StepInFlightProjectiles(float DeltaTime)
@@ -410,6 +653,8 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
 	}
 	PendingRecords.Reset();
 	PendingInFlightProjectiles.Reset();
+	PendingWarnings.Reset();
+	CommittedWarnings.Reset();
 	InFlightProjectiles.Reset();
 	FrameBatchDepth = 0;
 
@@ -417,7 +662,13 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
 	{
 		Pause->UnregisterNiagaraComponent(BatchComponent);
 		Pause->UnregisterNiagaraComponent(MuzzleComponent);
+		Pause->UnregisterNiagaraComponent(WarningComponent);
 	}
+	if (IsValid(WarningComponent)) WarningComponent->DestroyComponent();
+	WarningComponent = nullptr;
+	WarningListenerSystem = nullptr;
+	WarningChannel = nullptr;
+	WarningWriter.Reset();
 	if (IsValid(BatchComponent))
 	{
 		TRACE_COUNTER_DECREMENT(FluxProjectileBatchComponents);
@@ -459,7 +710,7 @@ TStatId UFluxPrimeCrowdsProjectileBatchSubsystem::GetStatId() const
 
 bool UFluxPrimeCrowdsProjectileBatchSubsystem::IsTickable() const
 {
-	return !IsTemplate() && !bShuttingDown && !InFlightProjectiles.IsEmpty()
+	return !IsTemplate() && !bShuttingDown && (!InFlightProjectiles.IsEmpty() || !CommittedWarnings.IsEmpty())
 		&& IsValid(GetWorld()) && !GetWorld()->bIsTearingDown;
 }
 
@@ -616,4 +867,5 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::CancelPendingShots(EFluxPrimeProj
 	}
 	PendingRecords.Reset();
 	PendingInFlightProjectiles.Reset();
+	PendingWarnings.Reset();
 }

@@ -194,6 +194,15 @@ struct FLUXPRIMECROWDS_API FFluxPrimeProjectileShot
 	FFluxPrimeProjectileTrajectoryConfig Trajectory;
 };
 
+/** One landing marker published to the cosmetic warning channel. */
+struct FFluxPrimeProjectileWarningRecord
+{
+	FVector Position = FVector::ZeroVector;
+	float Radius = 0.0f;
+	float FlightTime = 0.0f;
+	FVector Normal = FVector::UpVector;
+};
+
 /** Everything the batch subsystem needs to own a persistent projectile system. */
 USTRUCT(BlueprintType)
 struct FLUXPRIMECROWDS_API FFluxPrimeProjectileBatchConfig
@@ -227,4 +236,27 @@ struct FLUXPRIMECROWDS_API FFluxPrimeProjectileBatchConfig
 	/** Set true only if the Niagara projectile emitter runs on GPUComputeSim and needs GPU-visible NDC writes. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Projectile")
 	bool bVisibleToGPU = false;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning")
+	bool bSpawnLandingWarning = false;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning")
+	TObjectPtr<UNiagaraSystem> WarningVFXSystem = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning")
+	TObjectPtr<UNiagaraDataChannelAsset> WarningVFXDataChannel = nullptr;
+
+	/** Radius in cm. Zero uses the analytic sweep radius. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (ClampMin = "0.0", Units = "cm"))
+	float WarningRadius = 0.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (ClampMin = "0.0", Units = "cm"))
+	float WarningHeightOffset = 2.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning")
+	bool bSnapWarningToGround = false;
+
+	/** Defaults to Carnifall's GroundHeight trace channel. */
+	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning")
+	TEnumAsByte<ECollisionChannel> WarningGroundTraceChannel = ECC_GameTraceChannel1;
 };

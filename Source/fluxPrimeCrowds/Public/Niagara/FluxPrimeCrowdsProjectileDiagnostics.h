@@ -20,6 +20,9 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsProjectileDiagnostics
 	uint64 Published = 0;
 	uint64 ExportedSamples = 0;
 	uint64 DamageApplications = 0;
+	uint64 WarningWriteAttempts = 0;
+	uint64 WarningPublished = 0;
+	uint64 WarningWriteFailures = 0;
 
 	struct FGraphCounts
 	{
@@ -34,6 +37,7 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsProjectileDiagnostics
 	static const FFluxPrimeCrowdsProjectileDiagnostics& Get();
 	static void RecordResult(EFluxPrimeProjectileRejection Reason);
 	static void RecordWrite(bool bPublished);
+	static void RecordWarningWrite(int32 RecordCount, bool bPublished);
 	static void RecordSamples(int32 Count);
 	static void RecordDamage();
 	static const TCHAR* ReasonName(EFluxPrimeProjectileRejection Reason);

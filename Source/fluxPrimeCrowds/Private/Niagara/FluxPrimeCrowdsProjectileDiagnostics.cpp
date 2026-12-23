@@ -58,6 +58,9 @@ TRACE_DECLARE_INT_COUNTER(FluxProjectileWrites, TEXT("FluxPrime/Projectile/NDCWr
 TRACE_DECLARE_INT_COUNTER(FluxProjectilePublished, TEXT("FluxPrime/Projectile/PublishedRecords"));
 TRACE_DECLARE_INT_COUNTER(FluxProjectileSamples, TEXT("FluxPrime/Projectile/ExportedCollisionSamples"));
 TRACE_DECLARE_INT_COUNTER(FluxProjectileDamage, TEXT("FluxPrime/Projectile/DamageApplications"));
+TRACE_DECLARE_INT_COUNTER(FluxProjectileWarningWrites, TEXT("FluxPrime/Projectile/WarningWriteAttempts"));
+TRACE_DECLARE_INT_COUNTER(FluxProjectileWarningsPublished, TEXT("FluxPrime/Projectile/WarningsPublished"));
+TRACE_DECLARE_INT_COUNTER(FluxProjectileWarningWriteFailures, TEXT("FluxPrime/Projectile/WarningWriteFailures"));
 
 #define FLUX_DECLARE_REJECTION(Name) TRACE_DECLARE_INT_COUNTER(FluxRejection##Name, TEXT("FluxPrime/Projectile/Fallback/" #Name));
 FLUX_DECLARE_REJECTION(Disabled)
@@ -145,6 +148,21 @@ void FFluxPrimeCrowdsProjectileDiagnostics::RecordWrite(bool bPublished)
 {
 	if (bPublished) { ++Totals.Published; TRACE_COUNTER_INCREMENT(FluxProjectilePublished); }
 	else { ++Totals.Writes; TRACE_COUNTER_INCREMENT(FluxProjectileWrites); }
+}
+void FFluxPrimeCrowdsProjectileDiagnostics::RecordWarningWrite(int32 RecordCount, bool bPublished)
+{
+	++Totals.WarningWriteAttempts;
+	TRACE_COUNTER_INCREMENT(FluxProjectileWarningWrites);
+	if (bPublished)
+	{
+		Totals.WarningPublished += RecordCount;
+		TRACE_COUNTER_ADD(FluxProjectileWarningsPublished, RecordCount);
+	}
+	else
+	{
+		++Totals.WarningWriteFailures;
+		TRACE_COUNTER_INCREMENT(FluxProjectileWarningWriteFailures);
+	}
 }
 void FFluxPrimeCrowdsProjectileDiagnostics::RecordSamples(int32 Count)
 {
