@@ -499,4 +499,173 @@ bool FFluxPrimeAnimationMappingTableInitTest::RunTest(const FString& Parameters)
 
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeClipSelectionSamplerTest, "FluxPrime.High.AnimationClipSelection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeClipSelectionSamplerTest::RunTest(const FString& Parameters)
+{
+	UFluxPrimeAnimationData* Animation = NewObject<UFluxPrimeAnimationData>(GetTransientPackage());
+	Animation->SampleRate = 30.0f;
+	Animation->NumFrames = 200;
+
+	// Deliberately unequal clip durations to prove entry draws are weight-driven without duration bias.
+	auto AddBake = [Animation](int32 Start, int32 End)
+	{
+		FAnimToTextureAnimInfo& Info = Animation->Animations.AddDefaulted_GetRef();
+		Info.StartFrame = Start;
+		Info.EndFrame = End;
+	};
+	AddBake(0, 9);     // 10 frames (clip 0)
+	AddBake(10, 109);  // 100 frames (clip 1)
+	AddBake(110, 111); // 2 frames (clip 2)
+
+	auto AddVariant = [Animation](FFluxPrimeAnimationDefinition& Def, int32 BakeIdx, float Weight)
+	{
+		FFluxPrimeAnimationVariant& Variant = Def.Variants.AddDefaulted_GetRef();
+		Variant.AnimationIndex = BakeIdx;
+		Variant.AnimationStartFrame = Animation->Animations[BakeIdx].StartFrame;
+		Variant.AnimationEndFrame = Animation->Animations[BakeIdx].EndFrame;
+		Variant.Weight = Weight;
+	};
+
+	// State 0 (Walk): single clip -> zero RNG, no alias table.
+	Animation->DataAnimations.SetNum(3);
+	Animation->DataAnimations[0].StateTag = TAG_AnimationMappingWalk;
+	AddVariant(Animation->DataAnimations[0], 0, 1.0f);
+
+	// State 1 (Attack): equal weights (3 clips, weight 2.5f) -> direct multiply-high, no alias table.
+	Animation->DataAnimations[1].StateTag = TAG_AnimationMappingAttack;
+	AddVariant(Animation->DataAnimations[1], 0, 2.5f);
+	AddVariant(Animation->DataAnimations[1], 1, 2.5f);
+	AddVariant(Animation->DataAnimations[1], 2, 2.5f);
+
+	// State 2 (Missing reused as weighted state): unequal weights (1 : 3 : 6) with unequal durations (10f : 100f : 2f).
+	Animation->DataAnimations[2].StateTag = TAG_AnimationMappingMissing;
+	AddVariant(Animation->DataAnimations[2], 0, 1.0f);
+	AddVariant(Animation->DataAnimations[2], 1, 3.0f);
+	AddVariant(Animation->DataAnimations[2], 2, 6.0f);
+
+	FFluxPrimeGlobalStateTable StateTable;
+	const int32 SingleState = StateTable.RegisterState(TAG_AnimationMappingWalk);
+	const int32 UniformState = StateTable.RegisterState(TAG_AnimationMappingAttack);
+	const int32 WeightedState = StateTable.RegisterState(TAG_AnimationMappingMissing);
+	const int32 HoleState = StateTable.RegisterState(TAG_AnimationMappingId);
+	FFluxPrimeGlobalNotifyTable NotifyTable;
+
+	TArray<TObjectPtr<UFluxPrimeAnimationData>> Data;
+	Data.Add(Animation);
+
+	FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Compiled;
+	const FFluxPrimeAnimationNotifyCompileResult CompileResult =
+		FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable.View(), NotifyTable.View(), Compiled);
+	if (!TestTrue(TEXT("Weighted + uniform + single states compile"), CompileResult.bSuccess))
+	{
+		return false;
+	}
+
+	const auto& SingleRange = Compiled.Table.StateClipRanges[SingleState];
+	const auto& UniformRange = Compiled.Table.StateClipRanges[UniformState];
+	const auto& WeightedRange = Compiled.Table.StateClipRanges[WeightedState];
+	TestEqual(TEXT("Single-clip state needs no alias table"), SingleRange.SamplerOffset, static_cast<int32>(INDEX_NONE));
+	TestEqual(TEXT("Equal-weight state needs no alias table"), UniformRange.SamplerOffset, static_cast<int32>(INDEX_NONE));
+	TestEqual(TEXT("Weighted state owns sampler slice at offset 0"), WeightedRange.SamplerOffset, 0);
+	TestEqual(TEXT("Only weighted state allocates alias entries"), Compiled.FlatSamplers.Num(), 3);
+
+	// Single-clip fast path always returns Range.Start.
+	for (uint32 Serial = 0; Serial < 32; ++Serial)
+	{
+		TestEqual(TEXT("Single clip always returns Start"),
+			FluxPrimeAnimationNotifyCompile::SelectClip(Compiled, 1234u, 0, Serial * 17u, SingleState, Serial),
+			SingleRange.Start);
+	}
+
+	// Uniform fast path: deterministic replay, uniform distribution, legal consecutive repeats.
+	{
+		constexpr int32 Draws = 12000;
+		int32 Counts[3] = { 0, 0, 0 };
+		int32 ConsecutiveRepeats = 0;
+		int32 Previous = INDEX_NONE;
+		for (int32 Draw = 0; Draw < Draws; ++Draw)
+		{
+			const int32 Clip = FluxPrimeAnimationNotifyCompile::SelectClip(
+				Compiled, 0xCAFEBABEu, 0, 77u, UniformState, static_cast<uint32>(Draw));
+			const int32 Replay = FluxPrimeAnimationNotifyCompile::SelectClip(
+				Compiled, 0xCAFEBABEu, 0, 77u, UniformState, static_cast<uint32>(Draw));
+			if (!TestEqual(TEXT("Uniform draw replays deterministically"), Clip, Replay)) return false;
+			const int32 Ordinal = Clip - UniformRange.Start;
+			if (!TestTrue(TEXT("Uniform ordinal in bounds"), Ordinal >= 0 && Ordinal < 3)) return false;
+			++Counts[Ordinal];
+			if (Clip == Previous) ++ConsecutiveRepeats;
+			Previous = Clip;
+		}
+		for (int32 Ordinal = 0; Ordinal < 3; ++Ordinal)
+		{
+			const double Ratio = static_cast<double>(Counts[Ordinal]) / Draws;
+			TestTrue(*FString::Printf(TEXT("Uniform clip %d ratio %.4f near 0.3333"), Ordinal, Ratio),
+				FMath::Abs(Ratio - (1.0 / 3.0)) < 0.02);
+		}
+		TestTrue(TEXT("Consecutive repeats are legal on uniform draws"), ConsecutiveRepeats > 0);
+	}
+
+	// Weighted alias path: deterministic replay & exact weight ratio (10% / 30% / 60%), unaffected by duration (10f / 100f / 2f).
+	{
+		constexpr int32 Draws = 20000;
+		int32 Counts[3] = { 0, 0, 0 };
+		int32 ConsecutiveRepeats = 0;
+		int32 Previous = INDEX_NONE;
+		for (int32 Draw = 0; Draw < Draws; ++Draw)
+		{
+			const int32 Clip = FluxPrimeAnimationNotifyCompile::SelectClip(
+				Compiled, 42u, 0, static_cast<uint32>(Draw), WeightedState, 0u);
+			const int32 Replay = FluxPrimeAnimationNotifyCompile::SelectClip(
+				Compiled, 42u, 0, static_cast<uint32>(Draw), WeightedState, 0u);
+			if (!TestEqual(TEXT("Weighted draw replays deterministically"), Clip, Replay)) return false;
+			const int32 Ordinal = Clip - WeightedRange.Start;
+			if (!TestTrue(TEXT("Weighted ordinal in bounds"), Ordinal >= 0 && Ordinal < 3)) return false;
+			++Counts[Ordinal];
+			if (Clip == Previous) ++ConsecutiveRepeats;
+			Previous = Clip;
+		}
+		const double Expected[3] = { 0.10, 0.30, 0.60 };
+		for (int32 Ordinal = 0; Ordinal < 3; ++Ordinal)
+		{
+			const double Ratio = static_cast<double>(Counts[Ordinal]) / Draws;
+			TestTrue(*FString::Printf(TEXT("Weighted clip %d ratio %.4f matches %.2f without duration bias"),
+				Ordinal, Ratio, Expected[Ordinal]),
+				FMath::Abs(Ratio - Expected[Ordinal]) < 0.015);
+		}
+		TestTrue(TEXT("Consecutive repeats are legal on weighted draws"), ConsecutiveRepeats > 0);
+	}
+
+	// Hole and out-of-bounds guards return INDEX_NONE.
+	TestEqual(TEXT("Hole slot returns INDEX_NONE"),
+		FluxPrimeAnimationNotifyCompile::SelectClip(Compiled, 1u, 0, 1u, HoleState, 0u), static_cast<int32>(INDEX_NONE));
+	TestEqual(TEXT("Negative archetype returns INDEX_NONE"),
+		FluxPrimeAnimationNotifyCompile::SelectClip(Compiled, 1u, -1, 1u, WeightedState, 0u), static_cast<int32>(INDEX_NONE));
+	TestEqual(TEXT("Out-of-range state returns INDEX_NONE"),
+		FluxPrimeAnimationNotifyCompile::SelectClip(Compiled, 1u, 0, 1u, 99, 0u), static_cast<int32>(INDEX_NONE));
+
+	// Table-only compile adapter strips dangling SamplerOffset when FlatSamplers is discarded.
+	{
+		FFluxPrimeRuntimeAnimationNotifyTable TableOnly;
+		const FFluxPrimeAnimationNotifyCompileResult TableOnlyResult =
+			FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable.View(), NotifyTable.View(), TableOnly);
+		TestTrue(TEXT("Table-only compile succeeds for weighted asset"), TableOnlyResult.bSuccess);
+		TestEqual(TEXT("Table-only adapter resets weighted SamplerOffset to INDEX_NONE"),
+			TableOnly.StateClipRanges[WeightedState].SamplerOffset, static_cast<int32>(INDEX_NONE));
+	}
+
+	// Invalid weights fail compile atomically with empty FlatSamplers.
+	{
+		Animation->DataAnimations[2].Variants[1].Weight = 0.0f;
+		const FFluxPrimeAnimationNotifyCompileResult InvalidResult =
+			FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable.View(), NotifyTable.View(), Compiled);
+		TestFalse(TEXT("Zero weight fails compile"), InvalidResult.bSuccess);
+		TestTrue(TEXT("Failed compile clears FlatSamplers"), Compiled.FlatSamplers.IsEmpty());
+		TestTrue(TEXT("Failed compile clears FlatClips"), Compiled.Table.FlatClips.IsEmpty());
+	}
+
+	return true;
+}
 #endif
