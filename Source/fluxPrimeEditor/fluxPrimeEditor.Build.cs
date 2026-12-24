@@ -30,6 +30,7 @@ public class fluxPrimeEditor : ModuleRules
 				"EditorWidgets",
 				"AssetRegistry",
 				"GameplayTags",
+				"GameplayTagsEditor",
 				"AssetTools",
 				"ToolMenus",
 				"ContentBrowser",

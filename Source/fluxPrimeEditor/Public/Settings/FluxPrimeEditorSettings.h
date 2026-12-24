@@ -119,4 +119,8 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "VAT")
 	FName DefaultVATAlbedoParameterName = FName(TEXT("Texture"));
+
+	/** Optional root GameplayTag category filter for the State Machine Graph state tag picker (empty = unfiltered). */
+	UPROPERTY(Config, EditAnywhere, Category = "State Machine")
+	FString StateTagRootFilter = TEXT("fluxPrime.States");
 };
