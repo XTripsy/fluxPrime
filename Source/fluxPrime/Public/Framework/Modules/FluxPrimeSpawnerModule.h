@@ -10,6 +10,7 @@
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperFloat.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "FluxPrimeSpawnerModule.generated.h"
 
 USTRUCT(BlueprintType)
@@ -26,7 +27,8 @@ public:
 			&& EntityDataIdConfig.EntityDataTag.IsValid()
 			&& EntityDataStateConfig.EntityDataTag.IsValid()
 			&& EntityDataConditionAliveConfig.EntityDataTag.IsValid()
-			&& EntityDataRequestBackToPoolConfig.EntityDataTag.IsValid();
+			&& EntityDataRequestBackToPoolConfig.EntityDataTag.IsValid()
+			&& (PlaybackRows.IsEmpty() || (PlaybackRows.Num() == 1 && PlaybackRows[0].IsValid()));
 	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Core")
@@ -67,6 +69,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Animation")
 	FFluxPrimeDataConfig EntityDataPreviousAnimationFrameConfig = {};
+
+	/** Leave empty for legacy single clips. Add exactly one tiered binding set (Profile A/B/C) to reset variant columns on spawn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Animation")
+	TArray<FFluxPrimeAnimationRowConfig> PlaybackRows;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config|Navigation")
 	FFluxPrimeDataConfig EntityDataTargetIdConfig = {};
@@ -178,6 +184,16 @@ public:
 		IsAllDataValid = true;
 		bIsInitialized = false;
 		bHasAuthorityState = bHasAuthority;
+		PlaybackRowIDs.Reset();
+
+		if (DataTagConfig.PlaybackRows.Num() > 1)
+		{
+			IsAllDataValid = false;
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("Spawner module rejected %d PlaybackRows entries; expected 0 (legacy) or 1 (tiered profile)."),
+				DataTagConfig.PlaybackRows.Num());
+			return;
+		}
 
 		const int32 Count = DataStores.Num();
 		EntityDataLocationID.Init(INDEX_NONE, Count);
@@ -285,6 +301,24 @@ public:
 				TBaseStructure<FRotator>::Get(), EntityDataSnapshotPrevRotationID[Index]);
 			TryResolvedOptionalData(Store, DataTagConfig.EntityDataSnapshotTargetRotationConfig,
 				TBaseStructure<FRotator>::Get(), EntityDataSnapshotTargetRotationID[Index]);
+		}
+
+		if (IsAllDataValid && DataTagConfig.PlaybackRows.Num() == 1)
+		{
+			TArray<FFluxPrimeAnimationRowIDs> PendingPlaybackRowIDs;
+			PendingPlaybackRowIDs.SetNum(Count);
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				if (!DataTagConfig.PlaybackRows[0].Resolve(DataStores[Index], Index, PendingPlaybackRowIDs[Index]))
+				{
+					IsAllDataValid = false;
+					break;
+				}
+			}
+			if (IsAllDataValid)
+			{
+				PlaybackRowIDs = MoveTemp(PendingPlaybackRowIDs);
+			}
 		}
 
 		bIsInitialized = IsAllDataValid;
@@ -598,7 +632,7 @@ private:
 		}
 		if (FFluxPrimeWrapperFloat* PrevFrame = TryGetBuffer<FFluxPrimeWrapperFloat>(DataStore, EntityDataPreviousAnimationFrameID, IndexDataID))
 		{
-			PrevFrame[IndexSelected].ValueFloat = 0.0f;
+			PrevFrame[IndexSelected].ValueFloat = -1.0f;
 		}
 
 		// Optional navigation buffers.
@@ -671,6 +705,10 @@ private:
 		{
 			TargetRotation[IndexSelected] = FRotator::ZeroRotator;
 		}
+		if (PlaybackRowIDs.IsValidIndex(IndexDataID))
+		{
+			FFluxPrimeAnimationRowConfig::ResetRow(DataStore, PlaybackRowIDs[IndexDataID], IndexSelected);
+		}
 	}
 
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -712,4 +750,5 @@ private:
 	TArray<int16> EntityDataSnapshotPrevLocationID;
 	TArray<int16> EntityDataSnapshotPrevRotationID;
 	TArray<int16> EntityDataSnapshotTargetRotationID;
+	TArray<FFluxPrimeAnimationRowIDs> PlaybackRowIDs;
 };

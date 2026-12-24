@@ -62,6 +62,10 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_GenericModSnapConsumedTime, "FluxPrime.Tests.G
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_GenericModSnapPrevLocation, "FluxPrime.Tests.GenericModules.SnapPrevLocation");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_GenericModSnapPrevRotation, "FluxPrime.Tests.GenericModules.SnapPrevRotation");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_GenericModSnapTargetRotation, "FluxPrime.Tests.GenericModules.SnapTargetRotation");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_GenericModAnimActiveClip, "FluxPrime.Tests.GenericModules.AnimActiveClip");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_GenericModAnimCycle, "FluxPrime.Tests.GenericModules.AnimCycle");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_GenericModAnimRestartSerial, "FluxPrime.Tests.GenericModules.AnimRestartSerial");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_GenericModAnimPendingSample, "FluxPrime.Tests.GenericModules.AnimPendingSample");
 
 namespace
 {
@@ -593,7 +597,7 @@ bool FFluxPrimeGenericSpawnerRespawnWithValuesTest::RunTest(const FString& Param
 	TestFalse(TEXT("RequestAbility reset to false"), ReqAbilities[0].ValueBool);
 	TestEqual(TEXT("RequestAnimationNotify reset to INDEX_NONE"), ReqNotifies[0].ValueInt32, INDEX_NONE);
 	TestTrue(TEXT("StartTimeAnimation reset to 0"), FMath::IsNearlyZero(AnimStartTimes[0].ValueFloat));
-	TestTrue(TEXT("PreviousAnimationFrame reset to 0"), FMath::IsNearlyZero(AnimPrevFrames[0].ValueFloat));
+	TestTrue(TEXT("PreviousAnimationFrame reset to -1"), FMath::IsNearlyEqual(AnimPrevFrames[0].ValueFloat, -1.0f));
 	TestEqual(TEXT("TargetId reset to INDEX_NONE"), TargetIds[0].ValueInt16, static_cast<int16>(INDEX_NONE));
 	TestTrue(TEXT("LastOptimizeTime reset to 0"), FMath::IsNearlyZero(LastOptTimes[0].ValueFloat));
 	TestTrue(TEXT("LastMoveTargetTime reset to 0"), FMath::IsNearlyZero(LastMoveTimes[0].ValueFloat));
@@ -772,6 +776,151 @@ bool FFluxPrimeGenericCompactSystemSwapAndGenerationTest::RunTest(const FString&
 	SystemsModule.ExecuteModule(0.016f, Stores);
 	TestEqual(TEXT("SystemsModule compacted Row 1 -> ActiveEntityCount is 1"), Stores[0].GetActiveEntityCount(), 1);
 	TestTrue(TEXT("SystemsModule tick bumped CompactionGeneration"), Stores[0].GetCompactionGeneration() > GenBeforeModuleTick);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FFluxPrimeGenericSpawnerPlaybackResetTest,
+	"FluxPrime.Core.GenericModules.SpawnerPlaybackRowResets",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeGenericSpawnerPlaybackResetTest::RunTest(const FString& Parameters)
+{
+	UFluxPrimeTestAbilityEntityConfig* Identity = NewObject<UFluxPrimeTestAbilityEntityConfig>(GetTransientPackage());
+	Identity->Identity = FName(TEXT("RecycledPedestrian"));
+	Identity->Size = 32;
+
+	TMap<FName, int8> EntityTypes;
+	EntityTypes.Add(Identity->Identity, 0);
+
+	FFluxPrimeGlobalStateTable StateTable;
+	StateTable.RegisterState(TAG_GenericModStateIdle);
+	StateTable.RegisterState(TAG_GenericModStateWalk);
+
+	auto RunProfileResetCase = [&](const TCHAR* ProfileLabel, const FFluxPrimeAnimationRowConfig& RowConfig,
+		bool bHasCycle, bool bHasReplicated)
+	{
+		TArray<FFluxPrimeArchetypeDataStore> Stores;
+		Stores.SetNum(1);
+		PopulateFullOptionalStore(Stores[0], 3);
+		Stores[0].AddBuffer(TAG_GenericModAnimActiveClip, FFluxPrimeWrapperInt32::StaticStruct(), sizeof(FFluxPrimeWrapperInt32), 3);
+		if (bHasCycle)
+		{
+			Stores[0].AddBuffer(TAG_GenericModAnimCycle, FFluxPrimeWrapperUint32::StaticStruct(), sizeof(FFluxPrimeWrapperUint32), 3);
+		}
+		if (bHasReplicated)
+		{
+			Stores[0].AddBuffer(TAG_GenericModAnimRestartSerial, FFluxPrimeWrapperUint32::StaticStruct(), sizeof(FFluxPrimeWrapperUint32), 3);
+			Stores[0].AddBuffer(TAG_GenericModAnimPendingSample, FFluxPrimePendingAnimationSample::StaticStruct(), sizeof(FFluxPrimePendingAnimationSample), 3);
+		}
+
+		FFluxPrimeSpawnerModule Spawner;
+		ConfigureFullOptionalSpawnerTags(Spawner);
+		Spawner.DataTagConfig.PlaybackRows.Add(RowConfig);
+		TestTrue(FString::Printf(TEXT("%s: Spawner DataTagConfig valid"), ProfileLabel), Spawner.DataTagConfig.IsValid());
+		Spawner.Initialized(Stores, true);
+		if (!TestTrue(FString::Printf(TEXT("%s: Spawner initialized"), ProfileLabel), Spawner.IsInitializedReady()))
+		{
+			return;
+		}
+
+		auto* States = reinterpret_cast<FFluxPrimeWrapperInt8*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModState)));
+		auto* ReqNotifies = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModRequestNotify)));
+		auto* StartTimes = reinterpret_cast<FFluxPrimeWrapperFloat*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimStartTime)));
+		auto* PrevFrames = reinterpret_cast<FFluxPrimeWrapperFloat*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimPrevFrame)));
+		auto* Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimActiveClip)));
+		auto* Cycles = bHasCycle
+			? reinterpret_cast<FFluxPrimeWrapperUint32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimCycle)))
+			: nullptr;
+		auto* Serials = bHasReplicated
+			? reinterpret_cast<FFluxPrimeWrapperUint32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimRestartSerial)))
+			: nullptr;
+		auto* Pending = bHasReplicated
+			? reinterpret_cast<FFluxPrimePendingAnimationSample*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimPendingSample)))
+			: nullptr;
+
+		// Poison all 3 rows with same-state stale playback data to prove all 3 spawn paths clear them cleanly.
+		for (int32 Row = 0; Row < 3; ++Row)
+		{
+			States[Row].ValueInt8 = 1; // Same as TAG_GenericModStateWalk!
+			ReqNotifies[Row].ValueInt32 = 7;
+			StartTimes[Row].ValueFloat = 42.5f;
+			PrevFrames[Row].ValueFloat = 15.0f;
+			Clips[Row].ValueInt32 = 3 + Row;
+			if (Cycles) Cycles[Row].ValueUint32 = 9u + Row;
+			if (Serials) Serials[Row].ValueUint32 = 77u + Row;
+			if (Pending) Pending[Row] = { 2, 55u, 11.25f };
+		}
+
+		FFluxPrimeSpawnerContext Context;
+		Context.GlobalStateTags = StateTable.View();
+		Context.EntityTypes = &EntityTypes;
+		Context.Identity = Identity;
+		Context.Location = FVector(100.0, 200.0, 0.0);
+		Context.Rotation = FRotator(0.0, 90.0, 0.0);
+		Context.InitialState = TAG_GenericModStateWalk;
+		Context.DataStores = &Stores;
+
+		int32 Row0 = INDEX_NONE;
+		int32 Row1 = INDEX_NONE;
+		int32 Row2 = INDEX_NONE;
+		TestTrue(FString::Printf(TEXT("%s: SpawnEntity succeeds"), ProfileLabel), Spawner.SpawnEntity(Context, &Row0));
+		TestTrue(FString::Printf(TEXT("%s: SpawnNetEntity succeeds"), ProfileLabel), Spawner.SpawnNetEntity(Context, &Row1));
+		FFluxPrimeRespawnValues Values;
+		TestTrue(FString::Printf(TEXT("%s: RespawnWithValues succeeds"), ProfileLabel), Spawner.RespawnWithValues(Context, Values, &Row2));
+		TestEqual(FString::Printf(TEXT("%s: All 3 rows active"), ProfileLabel), Stores[0].GetActiveEntityCount(), 3);
+
+		for (int32 Row : { Row0, Row1, Row2 })
+		{
+			TestEqual(FString::Printf(TEXT("%s Row %d: RequestNotify reset"), ProfileLabel, Row), ReqNotifies[Row].ValueInt32, static_cast<int32>(INDEX_NONE));
+			TestTrue(FString::Printf(TEXT("%s Row %d: StartTime reset"), ProfileLabel, Row), FMath::IsNearlyZero(StartTimes[Row].ValueFloat));
+			TestTrue(FString::Printf(TEXT("%s Row %d: PrevFrame reset to -1"), ProfileLabel, Row), FMath::IsNearlyEqual(PrevFrames[Row].ValueFloat, -1.0f));
+			TestEqual(FString::Printf(TEXT("%s Row %d: ActiveClipIndex reset to INDEX_NONE"), ProfileLabel, Row), Clips[Row].ValueInt32, static_cast<int32>(INDEX_NONE));
+			if (Cycles)
+			{
+				TestEqual(FString::Printf(TEXT("%s Row %d: Cycle reset to 0"), ProfileLabel, Row), Cycles[Row].ValueUint32, 0u);
+			}
+			if (Serials)
+			{
+				TestEqual(FString::Printf(TEXT("%s Row %d: RestartSerial reset to 0"), ProfileLabel, Row), Serials[Row].ValueUint32, 0u);
+			}
+			if (Pending)
+			{
+				TestEqual(FString::Printf(TEXT("%s Row %d: PendingSample.ClipIndex reset to INDEX_NONE"), ProfileLabel, Row), Pending[Row].ClipIndex, static_cast<int32>(INDEX_NONE));
+				TestEqual(FString::Printf(TEXT("%s Row %d: PendingSample.RestartSerial reset to 0"), ProfileLabel, Row), Pending[Row].RestartSerial, 0u);
+				TestTrue(FString::Printf(TEXT("%s Row %d: PendingSample.LocalStartSeconds reset to 0"), ProfileLabel, Row), FMath::IsNearlyZero(Pending[Row].LocalStartSeconds));
+			}
+		}
+	};
+
+	FFluxPrimeAnimationRowConfig ProfileA;
+	ProfileA.ActiveClipIndex.EntityDataTag = TAG_GenericModAnimActiveClip;
+	RunProfileResetCase(TEXT("ProfileA"), ProfileA, false, false);
+
+	FFluxPrimeAnimationRowConfig ProfileB = ProfileA;
+	ProfileB.Cycle.EntityDataTag = TAG_GenericModAnimCycle;
+	RunProfileResetCase(TEXT("ProfileB"), ProfileB, true, false);
+
+	FFluxPrimeAnimationRowConfig ProfileC = ProfileB;
+	ProfileC.RestartSerial.EntityDataTag = TAG_GenericModAnimRestartSerial;
+	ProfileC.PendingSample.EntityDataTag = TAG_GenericModAnimPendingSample;
+	RunProfileResetCase(TEXT("ProfileC"), ProfileC, true, true);
+
+	// Invalid partial PlaybackRows fails Initialized cleanly.
+	{
+		TArray<FFluxPrimeArchetypeDataStore> Stores;
+		Stores.SetNum(1);
+		PopulateFullOptionalStore(Stores[0], 1);
+		FFluxPrimeSpawnerModule BadSpawner;
+		ConfigureFullOptionalSpawnerTags(BadSpawner);
+		FFluxPrimeAnimationRowConfig Partial = ProfileB;
+		Partial.RestartSerial.EntityDataTag = TAG_GenericModAnimRestartSerial; // missing PendingSample
+		BadSpawner.DataTagConfig.PlaybackRows.Add(Partial);
+		AddExpectedError(TEXT("valid tiered playback profile"), EAutomationExpectedErrorFlags::Contains, 1);
+		BadSpawner.Initialized(Stores, true);
+		TestFalse(TEXT("Partial PlaybackRows invalidates SpawnerModule"), BadSpawner.IsInitializedReady());
+	}
 
 	return true;
 }
