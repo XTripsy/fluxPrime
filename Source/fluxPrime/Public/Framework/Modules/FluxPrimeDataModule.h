@@ -6,6 +6,7 @@
 #include "Framework/Core/FluxPrimeBaseDataModule.h"
 #include "Framework/Core/FluxPrimeDataStore.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "FluxPrimeDataModule.generated.h"
 
 USTRUCT(BlueprintType)
@@ -19,7 +20,8 @@ public:
 		return EntityDataLocationConfig.EntityDataTag.IsValid()
 			&& EntityDataRotationConfig.EntityDataTag.IsValid()
 			&& EntityDataIdConfig.EntityDataTag.IsValid()
-			&& EntityDataSizeConfig.EntityDataTag.IsValid();
+			&& EntityDataSizeConfig.EntityDataTag.IsValid()
+			&& (PlaybackRows.IsEmpty() || (PlaybackRows.Num() == 1 && PlaybackRows[0].IsValid()));
 	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
@@ -33,6 +35,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
 	FFluxPrimeDataConfig EntityDataSizeConfig;
+
+	/** Leave empty for legacy single clips. Add exactly one tiered binding set (Profile A/B/C) for variant playback. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tag Config")
+	TArray<FFluxPrimeAnimationRowConfig> PlaybackRows;
 };
 
 struct FLUXPRIME_API FFluxPrimeDataModuleContext
@@ -68,6 +74,16 @@ public:
 		EntityDataRotationID.Reset();
 		EntityDataIdID.Reset();
 		EntityDataSizeID.Reset();
+		PlaybackRowIDs.Reset();
+
+		if (DataTagConfig.PlaybackRows.Num() > 1)
+		{
+			IsAllDataValid = false;
+			UE_LOG(LogFluxPrime, Error,
+				TEXT("Data module rejected %d PlaybackRows entries; expected 0 (legacy) or 1 (tiered profile)."),
+				DataTagConfig.PlaybackRows.Num());
+			return false;
+		}
 
 		if (!Context.Components || !Context.EntityCatalog || !Context.DataStores ||
 			Context.Components->Num() != Context.EntityCatalog->Num())
@@ -122,6 +138,11 @@ public:
 		// Build separately so failed validation leaves the existing pool and ISMCs untouched.
 		TArray<FFluxPrimeArchetypeDataStore> PendingStores;
 		PendingStores.SetNum(Count);
+		TArray<FFluxPrimeAnimationRowIDs> PendingPlaybackRowIDs;
+		if (DataTagConfig.PlaybackRows.Num() == 1)
+		{
+			PendingPlaybackRowIDs.SetNum(Count);
+		}
 		for (int32 Index = 0; Index < Count; ++Index)
 		{
 			FFluxPrimeArchetypeDataStore& PendingStore = PendingStores[Index];
@@ -134,6 +155,11 @@ public:
 				FFluxPrimeWrapperInt16::StaticStruct(), EntityDataIdID[Index]);
 			TryInitializedTypedData(PendingStore, DataTagConfig.EntityDataSizeConfig,
 				FFluxPrimeWrapperInt16::StaticStruct(), EntityDataSizeID[Index]);
+			if (IsAllDataValid && DataTagConfig.PlaybackRows.Num() == 1
+				&& !DataTagConfig.PlaybackRows[0].Resolve(PendingStore, Index, PendingPlaybackRowIDs[Index], GetDataStoreIdentity()))
+			{
+				IsAllDataValid = false;
+			}
 		}
 
 		if (!IsAllDataValid)
@@ -142,6 +168,7 @@ public:
 		}
 
 		DataStores = MoveTemp(PendingStores);
+		PlaybackRowIDs = MoveTemp(PendingPlaybackRowIDs);
 
 		FTransform ParkedTransform;
 		ParkedTransform.SetLocation(GetParkedLocation());
@@ -165,6 +192,11 @@ public:
 				InstanceIDs[Row].ValueInt16 = static_cast<int16>(Components[Index]->AddInstance(ParkedTransform, false));
 				Sizes[Row].ValueInt16 = EntitySize;
 			}
+
+			if (PlaybackRowIDs.IsValidIndex(Index))
+			{
+				FFluxPrimeAnimationRowConfig::InitializePoolRows(Store, PlaybackRowIDs[Index]);
+			}
 		}
 
 		return true;
@@ -177,6 +209,7 @@ public:
 	TArray<int16> EntityDataRotationID;
 	TArray<int16> EntityDataIdID;
 	TArray<int16> EntityDataSizeID;
+	TArray<FFluxPrimeAnimationRowIDs> PlaybackRowIDs;
 
 private:
 	void TryInitializedTypedData(FFluxPrimeArchetypeDataStore& DataStore,
