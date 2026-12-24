@@ -163,6 +163,8 @@ struct FLUXPRIME_API FFluxPrimeSystemFacts
 {
 	TArray<FFluxPrimeTagFact> ProducedNotifyTags;
 	TArray<FFluxPrimeTagFact> ConsumedNotifyTags;
+	TArray<FFluxPrimeTagFact> GameplayNotifyTags;
+	TArray<FFluxPrimeTagFact> CosmeticNotifyTags;
 	TArray<FFluxPrimeTagFact> AbilityTags;
 	TArray<FFluxPrimeCapabilityFact> ProvidedCapabilities;
 	TArray<FFluxPrimeCapabilityFact> RequiredCapabilities;

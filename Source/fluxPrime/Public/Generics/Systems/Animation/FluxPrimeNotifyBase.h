@@ -56,6 +56,12 @@ public:
 
 	bool CanSkipEmptyRequest() const { return IsAllDataValid && NotifyID != INDEX_NONE; }
 
+	/** Optional classification used by animation variant policy checks. Defaults to Unknown (fail-closed). */
+	virtual EFluxPrimeAnimationAuthorityPolicy GetAnimationAuthorityPolicy() const
+	{
+		return EFluxPrimeAnimationAuthorityPolicy::Unknown;
+	}
+
 	/** Nested data consumers declared by this notify fragment. */
 	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const
 	{
