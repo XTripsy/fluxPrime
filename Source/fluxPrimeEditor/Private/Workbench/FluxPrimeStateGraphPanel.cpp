@@ -13,6 +13,7 @@
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
 #include "IDetailsView.h"
+#include "IStructureDataProvider.h"
 #include "IStructureDetailsView.h"
 #include "Layout/Clipping.h"
 #include "Modules/ModuleManager.h"
@@ -24,6 +25,7 @@
 #include "Settings/FluxPrimeWorkbenchUserSettings.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
+#include "Textures/SlateShaderResource.h"
 #include "UObject/StructOnScope.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
@@ -346,6 +348,14 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 							]
 							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6.0f, 0.0f, 0.0f, 0.0f)
 							[
+								SNew(SComboButton)
+								.ButtonContent()[SNew(STextBlock).Text(LOCTEXT("HeaderCondition", "Condition"))]
+								.ToolTipText(LOCTEXT("HeaderConditionTooltip", "Change the transition condition struct for this edge."))
+								.OnGetMenuContent(this, &SFluxPrimeStateGraphPanel::MakeConditionMenu)
+								.IsEnabled(this, &SFluxPrimeStateGraphPanel::HasSelectedFragment)
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4.0f, 0.0f, 0.0f, 0.0f)
+							[
 								SNew(SButton)
 								.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
 								.Text(LOCTEXT("BackToState", "Back to State"))
@@ -357,6 +367,14 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 								})
 							]
 						]
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(6.0f, 4.0f)
+					[
+						SNew(STextBlock)
+						.Visibility(this, &SFluxPrimeStateGraphPanel::GetEmptyFragmentNoticeVisibility)
+						.AutoWrapText(true)
+						.Text(LOCTEXT("EmptyTransitionFragmentNotice",
+							"No transition condition struct is assigned to this edge. Use Condition above to choose a registered condition."))
 					]
 					+ SVerticalBox::Slot().FillHeight(1.0f)
 					[Inspector->GetWidget().ToSharedRef()]
@@ -395,7 +413,7 @@ void SFluxPrimeStateGraphPanel::SetIdentity(UFluxPrimeStateConfiguration* InIden
 
 	if (bSameTarget)
 	{
-		Refresh();
+		Refresh(/*bForceRebindInspector=*/false);
 		return;
 	}
 
@@ -404,16 +422,19 @@ void SFluxPrimeStateGraphPanel::SetIdentity(UFluxPrimeStateConfiguration* InIden
 	SelectedFragment = INDEX_NONE;
 	HoveredNode = INDEX_NONE;
 	HoveredEdge = FFluxPrimeGraphEdgeId();
+	LastBoundStructType = nullptr;
+	LastBoundStructMemory = nullptr;
 	Positions.Reset();
 	CachedNodes.Reset();
 	CachedEdges.Reset();
 	bGeometryDirty = true;
 	bDirty = true;
-	Refresh();
+	Refresh(/*bForceRebindInspector=*/true);
 }
 
 void SFluxPrimeStateGraphPanel::ForceRefreshInspector()
 {
+	RefreshInspector(/*bForceRebind=*/true);
 	if (Inspector.IsValid())
 	{
 		if (IDetailsView* DetailsView = Inspector->GetDetailsView())
@@ -423,18 +444,25 @@ void SFluxPrimeStateGraphPanel::ForceRefreshInspector()
 	}
 }
 
+const UScriptStruct* SFluxPrimeStateGraphPanel::GetInspectedScriptStruct() const
+{
+	if (!Inspector.IsValid()) return nullptr;
+	const TSharedPtr<const IStructureDataProvider> Provider = Inspector->GetStructureProvider();
+	return Provider.IsValid() ? Cast<const UScriptStruct>(Provider->GetBaseStructure()) : nullptr;
+}
+
 void SFluxPrimeStateGraphPanel::PostUndo(bool bSuccess)
 {
 	if (!bSuccess) return;
 	bGeometryDirty = true;
-	Refresh();
+	Refresh(/*bForceRebindInspector=*/true);
 }
 
 void SFluxPrimeStateGraphPanel::PostRedo(bool bSuccess)
 {
 	if (!bSuccess) return;
 	bGeometryDirty = true;
-	Refresh();
+	Refresh(/*bForceRebindInspector=*/true);
 }
 
 void SFluxPrimeStateGraphPanel::NotifyPreChange(FProperty* PropertyAboutToChange)
@@ -608,7 +636,7 @@ uint32 SFluxPrimeStateGraphPanel::ComputeGraphSignature() const
 	return Hash;
 }
 
-void SFluxPrimeStateGraphPanel::Refresh()
+void SFluxPrimeStateGraphPanel::Refresh(const bool bForceRebindInspector)
 {
 	if (!Model) return;
 
@@ -622,7 +650,7 @@ void SFluxPrimeStateGraphPanel::Refresh()
 
 	ValidateSelection();
 	RebuildTransitionList();
-	RefreshInspector();
+	RefreshInspector(bForceRebindInspector);
 
 	const FString Validation = ValidateCurrentGraph();
 	SetStatus(Validation.IsEmpty()
@@ -644,7 +672,7 @@ void SFluxPrimeStateGraphPanel::Tick(const FGeometry& AllottedGeometry, const do
 	if (CurrentStateCount != LastStateCount || CurrentSignature != LastGraphSignature)
 	{
 		if (CurrentStateCount > LastStateCount) AutoArrange();
-		Refresh();
+		Refresh(/*bForceRebindInspector=*/true);
 	}
 
 	if (bDirty)
@@ -1134,7 +1162,17 @@ void SFluxPrimeStateGraphPanel::PaintCanvas(const FGeometry& Geometry, FSlateWin
 	const EFluxPrimeGraphZoomLOD ZoomLOD = FFluxPrimeStateGraphGeometry::ResolveZoomLOD(Zoom);
 
 	FSlateRenderer* Renderer = FSlateApplication::IsInitialized() ? FSlateApplication::Get().GetRenderer() : nullptr;
-	const FSlateResourceHandle WhiteHandle = Renderer ? Renderer->GetResourceHandle(*White) : FSlateResourceHandle();
+	const FSlateBrush* WhiteTextureBrush = FAppStyle::GetBrush(TEXT("WhiteTexture"));
+	if (!WhiteTextureBrush || WhiteTextureBrush == FAppStyle::GetDefaultBrush())
+	{
+		WhiteTextureBrush = FCoreStyle::Get().GetBrush(TEXT("GenericWhiteBox"));
+	}
+	const FSlateResourceHandle WhiteTexHandle =
+		(Renderer && WhiteTextureBrush) ? Renderer->GetResourceHandle(*WhiteTextureBrush) : FSlateResourceHandle();
+	const FSlateShaderResourceProxy* WhiteTexProxy = WhiteTexHandle.GetResourceProxy();
+	const FVector2f WhiteUV = WhiteTexProxy
+		? (WhiteTexProxy->StartUV + WhiteTexProxy->SizeUV * 0.5f)
+		: FVector2f::ZeroVector;
 	const FSlateRenderTransform& RenderTransform = Geometry.GetAccumulatedRenderTransform();
 	const float BadgeScale = FMath::Clamp(Zoom, 0.75f, 1.35f);
 
@@ -1156,16 +1194,25 @@ void SFluxPrimeStateGraphPanel::PaintCanvas(const FGeometry& Geometry, FSlateWin
 			Thickness, ESlateDrawEffect::None, Color);
 
 		// Solid filled arrowhead triangle aligned with the curve tangent at P3.
-		if (WhiteHandle.IsValid())
+		// Uses WhiteTexture / GenericWhiteBox (real textured atlas brush) + centered atlas UV,
+		// since WhiteBrush is an FSlateColorBrush with no texture resource handle.
+		if (WhiteTexHandle.IsValid())
 		{
 			const FColor ArrowColor = Color.ToFColor(true);
 			TArray<FSlateVertex> Verts;
 			Verts.Reserve(3);
-			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowTip), FVector2f::ZeroVector, ArrowColor));
-			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowBaseLeft), FVector2f::ZeroVector, ArrowColor));
-			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowBaseRight), FVector2f::ZeroVector, ArrowColor));
+			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowTip), WhiteUV, ArrowColor));
+			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowBaseLeft), WhiteUV, ArrowColor));
+			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowBaseRight), WhiteUV, ArrowColor));
 			const TArray<SlateIndex> Indices = { 0, 1, 2 };
-			FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId + 1, WhiteHandle, Verts, Indices, nullptr, 0, 0);
+			FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId + 1, WhiteTexHandle, Verts, Indices, nullptr, 0, 0);
+		}
+		else
+		{
+			// Fallback chevron outline if no textured white brush is available.
+			const TArray<FVector2D> ChevronPoints = { Edge.ArrowBaseLeft, Edge.ArrowTip, Edge.ArrowBaseRight, Edge.ArrowBaseLeft };
+			FSlateDrawElement::MakeLines(OutDrawElements, LayerId + 1, FullWidget, ChevronPoints,
+				ESlateDrawEffect::None, Color, true, FMath::Max(2.0f, Thickness));
 		}
 
 		// Dark pill background + #index badge (Full LOD only).
@@ -1219,7 +1266,8 @@ void SFluxPrimeStateGraphPanel::PaintCanvas(const FGeometry& Geometry, FSlateWin
 		// Strict per-node hardware clip zone so text can never escape its rectangle at any zoom.
 		OutDrawElements.PushClip(FSlateClippingZone(NodePaintGeo));
 
-		const float InnerGraphWidth = static_cast<float>(Node.Size.X) - FFluxPrimeStateGraphGeometry::NodeHorizontalPadding;
+		const float LeftPad = FFluxPrimeStateGraphGeometry::NodeLeftPadding;
+		const float InnerGraphWidth = static_cast<float>(Node.Size.X) - LeftPad * 2.0f;
 		const FString RawTitle = NodeTitle(Node.StateIndex);
 		const FString DisplayTitle = FFluxPrimeStateGraphGeometry::TruncateWithEllipsis(
 			RawTitle, InnerGraphWidth,
@@ -1236,14 +1284,14 @@ void SFluxPrimeStateGraphPanel::PaintCanvas(const FGeometry& Geometry, FSlateWin
 				OutDrawElements, LayerId + 4,
 				Geometry.ToPaintGeometry(
 					FVector2f(InnerGraphWidth, 20.0f),
-					FSlateLayoutTransform(Zoom, FVector2f(Local.X + 8.0 * Zoom, Local.Y + 8.0 * Zoom))),
+					FSlateLayoutTransform(Zoom, FVector2f(Local.X + LeftPad * Zoom, Local.Y + 8.0 * Zoom))),
 				DisplayTitle, TitleFont, ESlateDrawEffect::None, NodeText);
 
 			FSlateDrawElement::MakeText(
 				OutDrawElements, LayerId + 4,
 				Geometry.ToPaintGeometry(
 					FVector2f(InnerGraphWidth, 18.0f),
-					FSlateLayoutTransform(Zoom, FVector2f(Local.X + 8.0 * Zoom, Local.Y + 31.0 * Zoom))),
+					FSlateLayoutTransform(Zoom, FVector2f(Local.X + LeftPad * Zoom, Local.Y + 31.0 * Zoom))),
 				DisplaySubtitle, SubtitleFont, ESlateDrawEffect::None, SubtleText);
 		}
 		else
@@ -1256,7 +1304,7 @@ void SFluxPrimeStateGraphPanel::PaintCanvas(const FGeometry& Geometry, FSlateWin
 				OutDrawElements, LayerId + 4,
 				Geometry.ToPaintGeometry(
 					FVector2f(InnerGraphWidth, 22.0f),
-					FSlateLayoutTransform(Zoom, FVector2f(Local.X + 8.0 * Zoom, Local.Y + CenteredY * Zoom))),
+					FSlateLayoutTransform(Zoom, FVector2f(Local.X + LeftPad * Zoom, Local.Y + CenteredY * Zoom))),
 				DisplayTitle, TitleFont, ESlateDrawEffect::None, NodeText);
 		}
 
@@ -1287,6 +1335,22 @@ EVisibility SFluxPrimeStateGraphPanel::GetTransitionHeaderVisibility() const
 		Model->GetTransition(SelectedState, SelectedFragment) != nullptr)
 		? EVisibility::Visible
 		: EVisibility::Collapsed;
+}
+
+EVisibility SFluxPrimeStateGraphPanel::GetEmptyFragmentNoticeVisibility() const
+{
+	if (!Model || SelectedState == INDEX_NONE || SelectedFragment == INDEX_NONE)
+	{
+		return EVisibility::Collapsed;
+	}
+
+	const FFluxPrimeTransitionFragment* Fragment = Model->GetTransition(SelectedState, SelectedFragment);
+	if (!Fragment)
+	{
+		return EVisibility::Collapsed;
+	}
+
+	return Fragment->TransitionFragment.IsValid() ? EVisibility::Collapsed : EVisibility::Visible;
 }
 
 FText SFluxPrimeStateGraphPanel::GetTransitionHeaderText() const
@@ -1356,14 +1420,20 @@ void SFluxPrimeStateGraphPanel::RebuildTransitionList()
 	}
 }
 
-void SFluxPrimeStateGraphPanel::RefreshInspector()
+void SFluxPrimeStateGraphPanel::RefreshInspector(const bool bForceRebind)
 {
 	if (!Inspector.IsValid()) return;
 	if (!Model || !Model->GetIdentity())
 	{
+		LastBoundStructType = nullptr;
+		LastBoundStructMemory = nullptr;
 		Inspector->SetStructureData(nullptr);
 		return;
 	}
+
+	const UScriptStruct* TargetStructType = nullptr;
+	uint8* TargetMemory = nullptr;
+	FText CustomName;
 
 	if (SelectedFragment != INDEX_NONE && SelectedState != INDEX_NONE)
 	{
@@ -1375,24 +1445,48 @@ void SFluxPrimeStateGraphPanel::RefreshInspector()
 #endif
 		}
 
-		if (Fragment)
+		// Bind directly to the inner transition condition UScriptStruct and live memory.
+		// Binding TBaseStructure<FInstancedStruct>::Get() at root yields zero reflected UPROPERTY rows.
+		if (Fragment && Fragment->IsValid() && Fragment->GetScriptStruct() && Fragment->GetMutableMemory())
 		{
-			Inspector->SetCustomName(LOCTEXT("TransitionConditionInspector", "Transition Condition"));
-			Inspector->SetStructureData(MakeShared<FStructOnScope>(TBaseStructure<FInstancedStruct>::Get(),
-				reinterpret_cast<uint8*>(Fragment)));
+			TargetStructType = Fragment->GetScriptStruct();
+			TargetMemory = Fragment->GetMutableMemory();
+			CustomName = FText::FromString(
+				FFluxPrimeStateGraphGeometry::FormatShortStructName(TargetStructType->GetName(), Model->GetDomainName()));
+		}
+		else
+		{
+			LastBoundStructType = nullptr;
+			LastBoundStructMemory = nullptr;
+			Inspector->SetStructureData(nullptr);
 			return;
 		}
 	}
-
-	if (FFluxPrimeStateDataEditor* State = const_cast<FFluxPrimeStateDataEditor*>(Model->GetState(SelectedState)))
+	else if (FFluxPrimeStateDataEditor* State = const_cast<FFluxPrimeStateDataEditor*>(Model->GetState(SelectedState)))
 	{
-		Inspector->SetCustomName(LOCTEXT("StatePropertiesInspector", "State Properties"));
-		Inspector->SetStructureData(MakeShared<FStructOnScope>(FFluxPrimeStateDataEditor::StaticStruct(),
-			reinterpret_cast<uint8*>(State)));
+		TargetStructType = FFluxPrimeStateDataEditor::StaticStruct();
+		TargetMemory = reinterpret_cast<uint8*>(State);
+		CustomName = LOCTEXT("StatePropertiesInspector", "State Properties");
+	}
+
+	if (!TargetStructType || !TargetMemory)
+	{
+		LastBoundStructType = nullptr;
+		LastBoundStructMemory = nullptr;
+		Inspector->SetStructureData(nullptr);
 		return;
 	}
 
-	Inspector->SetStructureData(nullptr);
+	if (!bForceRebind && TargetStructType == LastBoundStructType && TargetMemory == LastBoundStructMemory)
+	{
+		return;
+	}
+
+	LastBoundStructType = TargetStructType;
+	LastBoundStructMemory = TargetMemory;
+	Inspector->SetCustomName(CustomName);
+	Inspector->SetStructureData(MakeShared<FStructOnScope>(
+		const_cast<UScriptStruct*>(TargetStructType), TargetMemory));
 }
 
 TSharedRef<SWidget> SFluxPrimeStateGraphPanel::MakeStateTypeMenu()
@@ -1491,7 +1585,7 @@ void SFluxPrimeStateGraphPanel::AddStateOfType(const UScriptStruct* StateType)
 		SelectedNewStateTag = FGameplayTag();
 		AutoArrange();
 		SelectStateAt(Index);
-		Refresh();
+		Refresh(/*bForceRebindInspector=*/true);
 		if (ValidateCurrentGraph().IsEmpty())
 		{
 			SetStatus(FString::Printf(TEXT("Added state '%s'."), *ShortTag(StateTag)));
@@ -1516,7 +1610,7 @@ void SFluxPrimeStateGraphPanel::AddTransitionTo(const FGameplayTag& TargetTag)
 	{
 		SelectedFragment = Index;
 	}
-	Refresh();
+	Refresh(/*bForceRebindInspector=*/true);
 }
 
 void SFluxPrimeStateGraphPanel::RetypeSelected(const UScriptStruct* ConditionType)
@@ -1526,7 +1620,7 @@ void SFluxPrimeStateGraphPanel::RetypeSelected(const UScriptStruct* ConditionTyp
 	FString Error;
 	Model->RetypeTransition(SelectedState, SelectedFragment, ConditionType, Error);
 	SetStatus(Error.IsEmpty() ? TEXT("Condition changed.") : Error);
-	Refresh();
+	Refresh(/*bForceRebindInspector=*/true);
 }
 
 void SFluxPrimeStateGraphPanel::DeleteSelection()
@@ -1547,7 +1641,7 @@ void SFluxPrimeStateGraphPanel::DeleteSelection()
 
 	HoveredEdge = FFluxPrimeGraphEdgeId();
 	SetStatus(Error.IsEmpty() ? TEXT("Deleted.") : Error);
-	Refresh();
+	Refresh(/*bForceRebindInspector=*/true);
 }
 
 void SFluxPrimeStateGraphPanel::MoveSelected(int32 Offset)
@@ -1561,7 +1655,7 @@ void SFluxPrimeStateGraphPanel::MoveSelected(int32 Offset)
 	}
 
 	SetStatus(Error.IsEmpty() ? TEXT("Priority changed.") : Error);
-	Refresh();
+	Refresh(/*bForceRebindInspector=*/true);
 }
 
 #undef LOCTEXT_NAMESPACE

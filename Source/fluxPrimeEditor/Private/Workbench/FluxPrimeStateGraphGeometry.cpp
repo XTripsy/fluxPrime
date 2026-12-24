@@ -225,8 +225,8 @@ TArray<FFluxPrimeGraphEdgeGeometry> FFluxPrimeStateGraphGeometry::BuildEdgeGeome
 		}
 	}
 
-	const float ArrowLength = FMath::Clamp(11.0f * Zoom, 6.0f, 18.0f);
-	const float ArrowHalfWidth = ArrowLength * 0.52f;
+	const float ArrowLength = FMath::Clamp(12.0f * Zoom, MinArrowLengthPx, MaxArrowLengthPx);
+	const float ArrowHalfWidth = ArrowLength * 0.55f;
 	const float BadgeOffsetPx = FMath::Clamp(13.0f * Zoom, 9.0f, 20.0f);
 	const float BadgePadX = FMath::Clamp(5.0f * Zoom, 4.0f, 8.0f);
 	const float BadgePadY = FMath::Clamp(2.0f * Zoom, 2.0f, 4.0f);

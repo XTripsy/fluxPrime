@@ -90,7 +90,9 @@ public:
 	static constexpr float MinNodeWidth = 140.0f;
 	static constexpr float MaxNodeWidth = 280.0f;
 	static constexpr float NodeHeight = 58.0f;
-	static constexpr float NodeHorizontalPadding = 16.0f;
+	static constexpr float NodeLeftPadding = 10.0f;
+	static constexpr float NodeRightPadding = 16.0f;
+	static constexpr float NodeHorizontalPadding = NodeLeftPadding + NodeRightPadding;
 	static constexpr float MinColumnGap = 60.0f;
 	static constexpr float MinRowGap = 92.0f;
 
@@ -99,6 +101,8 @@ public:
 	static constexpr float ParallelLaneSpacing = 28.0f;
 	static constexpr float SelfLoopBaseHeight = 58.0f;
 	static constexpr float SelfLoopLayerStep = 42.0f;
+	static constexpr float MinArrowLengthPx = 7.0f;
+	static constexpr float MaxArrowLengthPx = 16.0f;
 
 	/** Resolves semantic zoom LOD band for a given Zoom factor. */
 	static EFluxPrimeGraphZoomLOD ResolveZoomLOD(float Zoom);

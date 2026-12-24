@@ -86,6 +86,7 @@ public:
 	FFluxPrimeGraphEdgeId GetHoveredEdge() const { return HoveredEdge; }
 	int32 GetHoveredNodeIndex() const { return HoveredNode; }
 	TSharedPtr<IStructureDetailsView> GetInspector() const { return Inspector; }
+	const UScriptStruct* GetInspectedScriptStruct() const;
 	FNotifyHook* GetInspectorNotifyHook() { return this; }
 	void SetSelectedNewStateTag(const FGameplayTag& InTag) { SelectedNewStateTag = InTag; }
 	FGameplayTag GetSelectedNewStateTag() const { return SelectedNewStateTag; }
@@ -93,9 +94,9 @@ public:
 private:
 	static bool IsPIE();
 
-	void Refresh();
+	void Refresh(bool bForceRebindInspector = false);
 	void RebuildTransitionList();
-	void RefreshInspector();
+	void RefreshInspector(bool bForceRebind = false);
 	void RebuildCanvasGeometry() const;
 	void ResolvePositions();
 	void AutoArrange();
@@ -119,6 +120,7 @@ private:
 	bool HasAnyStates() const { return Model && Model->NumStates() > 0; }
 
 	EVisibility GetTransitionHeaderVisibility() const;
+	EVisibility GetEmptyFragmentNoticeVisibility() const;
 	FText GetTransitionHeaderText() const;
 
 	FVector2D GraphToLocal(const FVector2D& GraphPosition) const;
@@ -168,4 +170,7 @@ private:
 	FGameplayTag PreEditIdentityStateTag;
 	int32 ActiveFallbackTransactionIndex = INDEX_NONE;
 	bool bBroadcastingPropertyChange = false;
+
+	const UScriptStruct* LastBoundStructType = nullptr;
+	const void* LastBoundStructMemory = nullptr;
 };
