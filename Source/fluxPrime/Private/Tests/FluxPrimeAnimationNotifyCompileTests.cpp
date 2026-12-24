@@ -4,6 +4,7 @@
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "Generics/Systems/Animation/FluxPrimeAnimationNotifyCompile.h"
 #include "NativeGameplayTags.h"
+#include <limits>
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_CompileNotifyA, "FluxPrime.Tests.NotifyCompile.A");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_CompileNotifyB, "FluxPrime.Tests.NotifyCompile.B");
@@ -19,14 +20,21 @@ constexpr int32 CompileStateCount = 4;
 UFluxPrimeAnimationData* MakeAnimation(TArray<TObjectPtr<UFluxPrimeAnimationData>>& Out, int32 DefinitionCount)
 {
 	UFluxPrimeAnimationData* Animation = NewObject<UFluxPrimeAnimationData>();
+	Animation->SampleRate = 30.0f;
+	Animation->NumFrames = 41;
+	Animation->Animations.AddDefaulted_GetRef().EndFrame = 40;
 	Animation->DataAnimations.SetNum(DefinitionCount);
+	for (FFluxPrimeAnimationDefinition& Definition : Animation->DataAnimations)
+	{
+		Definition.Variants.AddDefaulted_GetRef().AnimationEndFrame = 40;
+	}
 	Out.Add(Animation);
 	return Animation;
 }
 
-void AddNotify(FFluxPrimeAnimationDefinition& Definition, FGameplayTag Tag, int32 Frame)
+void AddNotify(FFluxPrimeAnimationVariant& Clip, FGameplayTag Tag, int32 Frame)
 {
-	FFluxPrimeAnimationNotify& Notify = Definition.Notifies.AddDefaulted_GetRef();
+	FFluxPrimeAnimationNotify& Notify = Clip.Notifies.AddDefaulted_GetRef();
 	Notify.AnimationNotifyTag = Tag;
 	Notify.AnimationNotifyFrame = Frame;
 }
@@ -62,19 +70,18 @@ bool FFluxPrimeNotifyCompileManyTest::RunTest(const FString& Parameters)
 
 	FFluxPrimeAnimationDefinition& Walk = Animation->DataAnimations[0];
 	Walk.StateTag = TAG_CompileState;
-	Walk.AnimationStartFrame = 0;
-	Walk.AnimationEndFrame = 40;
 	for (int32 Index = 0; Index < 12; ++Index)
 	{
-		AddNotify(Walk, (Index % 2 == 0) ? TAG_CompileNotifyA : TAG_CompileNotifyB, 40 - Index);
+		AddNotify(Walk.Variants[0], (Index % 2 == 0) ? TAG_CompileNotifyA : TAG_CompileNotifyB, 40 - Index);
 	}
 
 	FFluxPrimeRuntimeAnimationNotifyTable Table;
 	const FFluxPrimeAnimationNotifyCompileResult Result =
 		FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table);
 
-	TestTrue(TEXT("Twelve notifies compile"), Result.bSuccess);
+	if (!TestTrue(TEXT("Twelve notifies compile"), Result.bSuccess)) return false;
 	TestEqual(TEXT("State ranges cover the global state table"), Table.StateRanges.Num(), CompileStateCount);
+	TestEqual(TEXT("State clip ranges cover the global state table"), Table.StateClipRanges.Num(), CompileStateCount);
 
 	const FFluxPrimeRuntimeNotifyRange& Range = Table.GetRange(0, CompileStateId);
 	TestEqual(TEXT("All twelve notifies are packed"), Range.Count, 12);
@@ -100,25 +107,75 @@ bool FFluxPrimeNotifyCompileDuplicateStateTest::RunTest(const FString& Parameter
 
 	FFluxPrimeAnimationDefinition& First = Animation->DataAnimations[0];
 	First.StateTag = TAG_CompileState;
-	First.AnimationStartFrame = 0;
-	First.AnimationEndFrame = 10;
-	AddNotify(First, TAG_CompileNotifyA, 5);
+	AddNotify(First.Variants[0], TAG_CompileNotifyA, 5);
 
 	FFluxPrimeAnimationDefinition& Second = Animation->DataAnimations[1];
 	Second.StateTag = TAG_CompileState;
-	Second.AnimationStartFrame = 0;
-	Second.AnimationEndFrame = 10;
-	AddNotify(Second, TAG_CompileNotifyA, 1);
-	AddNotify(Second, TAG_CompileNotifyA, 2);
-	AddNotify(Second, TAG_CompileNotifyA, 3);
+	AddNotify(Second.Variants[0], TAG_CompileNotifyA, 1);
 
 	FFluxPrimeRuntimeAnimationNotifyTable Table;
 	const FFluxPrimeAnimationNotifyCompileResult Result =
 		FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table);
 
-	TestTrue(TEXT("Duplicate state compiles"), Result.bSuccess);
-	TestEqual(TEXT("Last definition wins without accumulation"), Table.GetRange(0, CompileStateId).Count, 3);
-	TestEqual(TEXT("Flat buffer matches the winning slice"), Table.FlatNotifies.Num(), 3);
+	TestFalse(TEXT("Duplicate state fails"), Result.bSuccess);
+	if (!TestEqual(TEXT("One duplicate diagnostic"), Result.Errors.Num(), 1)) return false;
+	TestEqual(TEXT("Duplicate field"), Result.Errors[0].Field, FString(TEXT("DataAnimations[1].StateTag")));
+	TestTrue(TEXT("Original field identified"), Result.Errors[0].Message.Contains(TEXT("DataAnimations[0].StateTag")));
+	TestEqual(TEXT("Diagnostic archetype"), Result.Errors[0].Archetype, 0);
+	TestTrue(TEXT("Diagnostic state"), Result.Errors[0].StateTag == TAG_CompileState);
+	TestTrue(TEXT("Duplicate publishes neither definition"), Table.FlatClips.IsEmpty() && Table.FlatNotifies.IsEmpty());
+
+	Second.StateTag = TAG_CompileStateOther;
+	const FFluxPrimeAnimationNotifyCompileResult Alias = FluxPrimeAnimationNotifyCompile::Compile(
+		Data,
+		[](FGameplayTag) { return CompileStateId; },
+		MakeNotifyIDs(),
+		CompileStateCount,
+		Table);
+	TestFalse(TEXT("Distinct tags resolving to one slot also fail"), Alias.bSuccess);
+	TestTrue(TEXT("Alias diagnostic names the second tag"),
+		Alias.Errors.Num() == 1
+		&& Alias.Errors[0].StateTag == TAG_CompileStateOther
+		&& Alias.Errors[0].Field == TEXT("DataAnimations[1].StateTag"));
+
+	// The same slot is legal in a different archetype. Only a duplicate within it invalidates the whole table.
+	UFluxPrimeAnimationData* Other = MakeAnimation(Data, 1);
+	Other->DataAnimations[0].StateTag = TAG_CompileState;
+	FFluxPrimeAnimationVariant& Extra = Other->DataAnimations[0].Variants.AddDefaulted_GetRef();
+	Extra.AnimationEndFrame = 40;
+	Extra.Weight = 3.0f;
+	AddNotify(Extra, TAG_CompileNotifyB, 2);
+
+	FFluxPrimeGlobalStateTable StateTable;
+	StateTable.RegisterState(TAG_CompileState);      // 0
+	StateTable.RegisterState(TAG_CompileStateOther); // 1
+	FFluxPrimeGlobalNotifyTable NotifyTable;
+	NotifyTable.RegisterNotify(TAG_CompileNotifyA);
+	NotifyTable.RegisterNotify(TAG_CompileNotifyB);
+
+	FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Compiled;
+	const auto Recompile = [&]()
+	{
+		return FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable.View(), NotifyTable.View(), Compiled);
+	};
+	if (!TestTrue(TEXT("Shared state across archetypes compiles on TConstArrayView path"), Recompile().bSuccess)) return false;
+	TestEqual(TEXT("First archetype retains its single-clip StateRanges slice"), Compiled.Table.GetRange(0, 0).Count, 1);
+	TestEqual(TEXT("Multi-variant archetype never merges legacy StateRanges"), Compiled.Table.GetRange(1, 0).Count, 0);
+	TestEqual(TEXT("Multi-variant archetype exposes 2 clips in StateClipRanges"), Compiled.Table.StateClipRanges[2].Count, 2);
+
+	Other->DataAnimations.Add(First);
+	const FFluxPrimeAnimationNotifyCompileResult Duplicate = Recompile();
+	TestFalse(TEXT("Late duplicate invalidates the previous compile"), Duplicate.bSuccess);
+	TestTrue(TEXT("Duplicate belongs to archetype one"),
+		Duplicate.Errors.Num() == 1
+		&& Duplicate.Errors[0].Archetype == 1
+		&& Duplicate.Errors[0].Field == TEXT("DataAnimations[1].StateTag"));
+	TestTrue(TEXT("No earlier archetype or slice survives failed recompile"),
+		Compiled.Table.GlobalStateCount == 0
+		&& Compiled.Table.StateClipRanges.IsEmpty()
+		&& Compiled.Table.StateRanges.IsEmpty()
+		&& Compiled.Table.FlatClips.IsEmpty()
+		&& Compiled.Table.FlatNotifies.IsEmpty());
 	return true;
 }
 
@@ -132,15 +189,15 @@ bool FFluxPrimeNotifyCompileRejectTest::RunTest(const FString& Parameters)
 		UFluxPrimeAnimationData* Animation = MakeAnimation(Data, 1);
 		FFluxPrimeAnimationDefinition& Walk = Animation->DataAnimations[0];
 		Walk.StateTag = TAG_CompileState;
-		Walk.AnimationStartFrame = 0;
-		Walk.AnimationEndFrame = 10;
-		AddNotify(Walk, TAG_CompileState, 5); // valid state tag, unregistered as a notify
+		AddNotify(Walk.Variants[0], TAG_CompileState, 5); // valid state tag, unregistered as a notify
 
 		FFluxPrimeRuntimeAnimationNotifyTable Table;
 		const FFluxPrimeAnimationNotifyCompileResult Result =
 			FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table);
 		TestFalse(TEXT("Unregistered notify tag is rejected"), Result.bSuccess);
-		TestTrue(TEXT("Rejection reports an error"), Result.Errors.Num() > 0);
+		if (!TestEqual(TEXT("Rejection reports an error"), Result.Errors.Num(), 1)) return false;
+		TestEqual(TEXT("Unregistered notify path"), Result.Errors[0].Field,
+			FString(TEXT("DataAnimations[0].Variants[0].Notifies[0].AnimationNotifyTag")));
 	}
 
 	{
@@ -148,14 +205,15 @@ bool FFluxPrimeNotifyCompileRejectTest::RunTest(const FString& Parameters)
 		UFluxPrimeAnimationData* Animation = MakeAnimation(Data, 1);
 		FFluxPrimeAnimationDefinition& Walk = Animation->DataAnimations[0];
 		Walk.StateTag = TAG_CompileState;
-		Walk.AnimationStartFrame = 0;
-		Walk.AnimationEndFrame = 10;
-		AddNotify(Walk, TAG_CompileNotifyA, 11); // outside the clip
+		AddNotify(Walk.Variants[0], TAG_CompileNotifyA, 41); // outside the clip
 
 		FFluxPrimeRuntimeAnimationNotifyTable Table;
 		const FFluxPrimeAnimationNotifyCompileResult Result =
 			FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table);
 		TestFalse(TEXT("Notify outside the clip is rejected"), Result.bSuccess);
+		if (!TestEqual(TEXT("One frame rejection"), Result.Errors.Num(), 1)) return false;
+		TestEqual(TEXT("Frame path"), Result.Errors[0].Field,
+			FString(TEXT("DataAnimations[0].Variants[0].Notifies[0].AnimationNotifyFrame")));
 	}
 
 	return true;
@@ -170,26 +228,174 @@ bool FFluxPrimeNotifyCompileReinitTest::RunTest(const FString& Parameters)
 	UFluxPrimeAnimationData* Animation = MakeAnimation(Data, 1);
 	FFluxPrimeAnimationDefinition& Walk = Animation->DataAnimations[0];
 	Walk.StateTag = TAG_CompileState;
-	Walk.AnimationStartFrame = 0;
-	Walk.AnimationEndFrame = 40;
+	FFluxPrimeAnimationVariant& Clip = Walk.Variants[0];
 	for (int32 Index = 0; Index < 12; ++Index)
 	{
-		AddNotify(Walk, TAG_CompileNotifyA, Index);
+		AddNotify(Clip, TAG_CompileNotifyA, Index);
 	}
 
 	FFluxPrimeRuntimeAnimationNotifyTable Table;
-	FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table);
+	if (!TestTrue(TEXT("Initial compile succeeds"),
+		FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table).bSuccess))
+	{
+		return false;
+	}
 	TestEqual(TEXT("Initial compile packs twelve"), Table.GetRange(0, CompileStateId).Count, 12);
 
-	Walk.Notifies.SetNum(2);
-	Walk.Notifies[0].AnimationNotifyFrame = 1;
-	Walk.Notifies[1].AnimationNotifyFrame = 2;
+	Clip.Notifies.SetNum(2);
+	Clip.Notifies[0].AnimationNotifyFrame = 1;
+	Clip.Notifies[1].AnimationNotifyFrame = 2;
 	const FFluxPrimeAnimationNotifyCompileResult Result =
 		FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table);
 
-	TestTrue(TEXT("Recompile succeeds"), Result.bSuccess);
+	if (!TestTrue(TEXT("Recompile succeeds"), Result.bSuccess)) return false;
 	TestEqual(TEXT("Recompile replaces the slice"), Table.GetRange(0, CompileStateId).Count, 2);
 	TestEqual(TEXT("Recompile drops stale entries"), Table.FlatNotifies.Num(), 2);
+
+	Clip.Notifies[1].AnimationNotifyFrame = -1;
+	TestFalse(TEXT("Recompile fails after a valid prefix"),
+		FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table).bSuccess);
+	TestEqual(TEXT("Failed compile resets dimensions"), Table.GlobalStateCount, 0);
+	TestTrue(TEXT("Failed compile drops every old slice"),
+		Table.FlatClips.IsEmpty()
+		&& Table.StateClipRanges.IsEmpty()
+		&& Table.FlatNotifies.IsEmpty()
+		&& Table.StateRanges.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeNotifyCompileSlicesTest, "FluxPrime.High.NotifyCompileSlices",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeNotifyCompileSlicesTest::RunTest(const FString& Parameters)
+{
+	TArray<TObjectPtr<UFluxPrimeAnimationData>> Data;
+	UFluxPrimeAnimationData* Animation = MakeAnimation(Data, 2);
+	Animation->NumFrames = 65535;
+	Animation->Animations[0].EndFrame = 65533;
+	FAnimToTextureAnimInfo& Last = Animation->Animations.AddDefaulted_GetRef();
+	Last.StartFrame = 65534;
+	Last.EndFrame = 65534;
+
+	FFluxPrimeAnimationDefinition& Other = Animation->DataAnimations[0];
+	Other.StateTag = TAG_CompileStateOther;
+	Other.Variants[0].AnimationIndex = 1;
+	Other.Variants[0].AnimationStartFrame = 65534;
+	Other.Variants[0].AnimationEndFrame = 65534;
+
+	FFluxPrimeAnimationDefinition& State = Animation->DataAnimations[1];
+	State.StateTag = TAG_CompileState;
+	State.AnimationForceNotify = true;
+	State.bRerollOnLoop = true;
+	State.Variants.SetNum(2);
+	for (FFluxPrimeAnimationVariant& Clip : State.Variants)
+	{
+		Clip.AnimationEndFrame = 65533;
+	}
+	AddNotify(State.Variants[0], TAG_CompileNotifyA, 65533);
+	AddNotify(State.Variants[0], TAG_CompileNotifyB, 5);
+	AddNotify(State.Variants[0], TAG_CompileNotifyA, 5);
+	AddNotify(State.Variants[1], TAG_CompileNotifyB, 0);
+
+	UFluxPrimeAnimationData* Second = MakeAnimation(Data, 1);
+	Second->DataAnimations[0].StateTag = TAG_CompileState;
+	AddNotify(Second->DataAnimations[0].Variants[0], TAG_CompileNotifyA, 2);
+
+	int32 Resolutions = 0;
+	const FGetNotifyID Resolve = MakeNotifyIDs();
+	FFluxPrimeRuntimeAnimationNotifyTable Table;
+	const FFluxPrimeAnimationNotifyCompileResult Result = FluxPrimeAnimationNotifyCompile::Compile(
+		Data,
+		MakeStateIDs(),
+		[&](FGameplayTag Tag) { ++Resolutions; return Resolve(Tag); },
+		CompileStateCount,
+		Table);
+
+	if (!TestTrue(TEXT("65535 frames with repeated bake references compile"), Result.bSuccess)) return false;
+	TestEqual(TEXT("One resolution per notify"), Resolutions, 5);
+	if (!TestEqual(TEXT("Every slot exists"), Table.StateClipRanges.Num(), 2 * CompileStateCount)
+		|| !TestEqual(TEXT("Every variant exists"), Table.FlatClips.Num(), 4)
+		|| !TestEqual(TEXT("Every event exists"), Table.FlatNotifies.Num(), 5))
+	{
+		return false;
+	}
+
+	TestEqual(TEXT("Unauthored slot"), Table.StateClipRanges[0].Count, 0);
+	const FFluxPrimeRuntimeStateClipRange& Range = Table.StateClipRanges[CompileStateId];
+	TestEqual(TEXT("Slot order precedes definition order"), Range.Start, 0);
+	TestEqual(TEXT("Two clips"), Range.Count, 2);
+	TestTrue(TEXT("State flags preserved"), Range.bForceNotify && Range.bRerollOnLoop);
+	TestEqual(TEXT("First slice length"), Table.FlatClips[0].NotifyRange.Count, 3);
+	TestEqual(TEXT("Stable first tie"), Table.FlatNotifies[0].AnimationNotifyID, 9);
+	TestEqual(TEXT("Stable second tie"), Table.FlatNotifies[1].AnimationNotifyID, 7);
+	TestEqual(TEXT("Last frame in first slice"), Table.FlatNotifies[2].AnimationNotifyFrame, 65533);
+	TestEqual(TEXT("Second slice offset"), Table.FlatClips[1].NotifyRange.Start, 3);
+	TestEqual(TEXT("Second slice length"), Table.FlatClips[1].NotifyRange.Count, 1);
+	TestEqual(TEXT("Second clip starts at frame zero"), Table.FlatNotifies[3].AnimationNotifyFrame, 0);
+	TestEqual(TEXT("One-frame clip start"), Table.FlatClips[2].StartFrame, uint16(65534));
+	TestEqual(TEXT("One-frame clip end"), Table.FlatClips[2].EndFrame, uint16(65534));
+	TestEqual(TEXT("Silent clip remains valid"), Table.FlatClips[2].NotifyRange.Count, 0);
+	TestEqual(TEXT("Second archetype offset"), Table.StateClipRanges[CompileStateCount + CompileStateId].Start, 3);
+	TestEqual(TEXT("Second archetype notify offset"), Table.GetRange(1, CompileStateId).Start, 4);
+
+	Animation->NumFrames = 65536;
+	const FFluxPrimeAnimationNotifyCompileResult Overflow =
+		FluxPrimeAnimationNotifyCompile::Compile(Data, MakeStateIDs(), MakeNotifyIDs(), CompileStateCount, Table);
+	TestFalse(TEXT("65536 frames fail even when all selected indices fit"), Overflow.bSuccess);
+	TestTrue(TEXT("Frame budget diagnostic"), Overflow.Errors.Num() == 1 && Overflow.Errors[0].Field == TEXT("NumFrames"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeNotifyCompileBoundsTest, "FluxPrime.High.NotifyCompileBounds",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeNotifyCompileBoundsTest::RunTest(const FString& Parameters)
+{
+	TArray<TObjectPtr<UFluxPrimeAnimationData>> Data;
+	UFluxPrimeAnimationData* Animation = MakeAnimation(Data, 1);
+	Animation->DataAnimations[0].StateTag = TAG_CompileState;
+	FFluxPrimeAnimationVariant& Clip = Animation->DataAnimations[0].Variants[0];
+
+	FFluxPrimeGlobalStateTable StateTable;
+	StateTable.RegisterState(TAG_CompileState);
+	FFluxPrimeGlobalNotifyTable NotifyTable;
+
+	FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Compiled;
+	auto Compile = [&]()
+	{
+		return FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable.View(), NotifyTable.View(), Compiled).bSuccess;
+	};
+
+	Clip.AnimationIndex = INDEX_NONE;
+	TestFalse(TEXT("Invalid VAT index"), Compile());
+	Clip.AnimationIndex = 0;
+
+	Clip.AnimationEndFrame = 39;
+	TestFalse(TEXT("Stale cached bounds"), Compile());
+	Clip.AnimationEndFrame = 40;
+
+	Clip.Weight = 0.0f;
+	TestFalse(TEXT("Zero weight rejected"), Compile());
+	Clip.Weight = -1.0f;
+	TestFalse(TEXT("Negative weight rejected"), Compile());
+	Clip.Weight = std::numeric_limits<float>::quiet_NaN();
+	TestFalse(TEXT("NaN weight rejected"), Compile());
+	Clip.Weight = std::numeric_limits<float>::infinity();
+	TestFalse(TEXT("Infinite weight rejected"), Compile());
+	Clip.Weight = 1.0f;
+
+	Animation->Animations.AddDefaulted_GetRef().EndFrame = 41;
+	TestFalse(TEXT("Unreferenced bake out of bounds"), Compile());
+	Animation->Animations.SetNum(1);
+
+	Animation->SampleRate = 0.0f;
+	TestFalse(TEXT("Invalid sample rate"), Compile());
+	Animation->SampleRate = 30.0f;
+
+	Data.Init(Animation, 128);
+	TestTrue(TEXT("Archetype 127 fits"), Compile());
+	Data.Add(Animation);
+	TestFalse(TEXT("Archetype 128 cannot fit"), Compile());
 	return true;
 }
 
@@ -248,27 +454,31 @@ bool FFluxPrimeNotifyCompileFromTablesTest::RunTest(const FString& Parameters)
 		TArray<TObjectPtr<UFluxPrimeAnimationData>> Data;
 		UFluxPrimeAnimationData* Archetype0 = MakeAnimation(Data, 1);
 		Archetype0->DataAnimations[0].StateTag = TAG_CompileState;
-		Archetype0->DataAnimations[0].AnimationStartFrame = 0;
-		Archetype0->DataAnimations[0].AnimationEndFrame = 40;
 		for (int32 Index = 0; Index < 10; ++Index)
 		{
-			AddNotify(Archetype0->DataAnimations[0], (Index % 2 == 0) ? TAG_CompileNotifyA : TAG_CompileNotifyB, 30 - Index);
+			AddNotify(Archetype0->DataAnimations[0].Variants[0],
+				(Index % 2 == 0) ? TAG_CompileNotifyA : TAG_CompileNotifyB, 30 - Index);
 		}
 
 		UFluxPrimeAnimationData* Archetype1 = MakeAnimation(Data, 1);
+		Archetype1->Animations[0].StartFrame = 5;
+		Archetype1->Animations[0].EndFrame = 15;
 		Archetype1->DataAnimations[0].StateTag = TAG_CompileStateOther;
-		Archetype1->DataAnimations[0].AnimationStartFrame = 5;
-		Archetype1->DataAnimations[0].AnimationEndFrame = 15;
-		AddNotify(Archetype1->DataAnimations[0], TAG_CompileNotifyB, 12);
-		AddNotify(Archetype1->DataAnimations[0], TAG_CompileNotifyA, 7);
+		Archetype1->DataAnimations[0].Variants[0].AnimationStartFrame = 5;
+		Archetype1->DataAnimations[0].Variants[0].AnimationEndFrame = 15;
+		AddNotify(Archetype1->DataAnimations[0].Variants[0], TAG_CompileNotifyB, 12);
+		AddNotify(Archetype1->DataAnimations[0].Variants[0], TAG_CompileNotifyA, 7);
 
-		FFluxPrimeRuntimeAnimationNotifyTable Table;
+		FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Compiled;
 		const FFluxPrimeAnimationNotifyCompileResult Result =
-			FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable.View(), NotifyTable.View(), Table);
+			FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable.View(), NotifyTable.View(), Compiled);
 
-		TestTrue(TEXT("View-based compile succeeds"), Result.bSuccess);
+		const FFluxPrimeRuntimeAnimationNotifyTable& Table = Compiled.Table;
+		if (!TestTrue(TEXT("View-based compile succeeds"), Result.bSuccess)) return false;
 		TestEqual(TEXT("GlobalStateCount matches StateTable.Num()"), Table.GlobalStateCount, 2);
 		TestEqual(TEXT("StateRanges sized to Archetypes * States"), Table.StateRanges.Num(), 4);
+		TestEqual(TEXT("StateClipRanges sized to Archetypes * States"), Table.StateClipRanges.Num(), 4);
+		TestEqual(TEXT("FlatClips holds both single-clip variants"), Table.FlatClips.Num(), 2);
 		TestEqual(TEXT("FlatNotifies holds all 12 notifies"), Table.FlatNotifies.Num(), 12);
 
 		const FFluxPrimeRuntimeNotifyRange& Range0 = Table.GetRange(0, 0);
@@ -294,20 +504,18 @@ bool FFluxPrimeNotifyCompileFromTablesTest::RunTest(const FString& Parameters)
 		TArray<TObjectPtr<UFluxPrimeAnimationData>> Data;
 		UFluxPrimeAnimationData* Animation = MakeAnimation(Data, 1);
 		Animation->DataAnimations[0].StateTag = TAG_CompileState;
-		Animation->DataAnimations[0].AnimationStartFrame = 0;
-		Animation->DataAnimations[0].AnimationEndFrame = 10;
-		AddNotify(Animation->DataAnimations[0], TAG_CompileNotifyB, 6);
+		AddNotify(Animation->DataAnimations[0].Variants[0], TAG_CompileNotifyB, 6);
 
 		FFluxPrimeRuntimeAnimationNotifyTable TableA;
 		const FFluxPrimeAnimationNotifyCompileResult ResultA =
 			FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable.View(), NotifyTable, TableA);
-		TestTrue(TEXT("(StateView, NotifyTable) convenience overload succeeds"), ResultA.bSuccess);
+		if (!TestTrue(TEXT("(StateView, NotifyTable) convenience overload succeeds"), ResultA.bSuccess)) return false;
 		TestEqual(TEXT("(StateView, NotifyTable) resolves NotifyIdB"), TableA.FlatNotifies[0].AnimationNotifyID, NotifyIdB);
 
 		FFluxPrimeRuntimeAnimationNotifyTable TableB;
 		const FFluxPrimeAnimationNotifyCompileResult ResultB =
 			FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable, NotifyTable, TableB);
-		TestTrue(TEXT("(StateTable, NotifyTable) convenience overload succeeds"), ResultB.bSuccess);
+		if (!TestTrue(TEXT("(StateTable, NotifyTable) convenience overload succeeds"), ResultB.bSuccess)) return false;
 		TestEqual(TEXT("(StateTable, NotifyTable) resolves NotifyIdB"), TableB.FlatNotifies[0].AnimationNotifyID, NotifyIdB);
 	}
 
@@ -316,8 +524,6 @@ bool FFluxPrimeNotifyCompileFromTablesTest::RunTest(const FString& Parameters)
 		TArray<TObjectPtr<UFluxPrimeAnimationData>> Data;
 		UFluxPrimeAnimationData* Animation = MakeAnimation(Data, 1);
 		Animation->DataAnimations[0].StateTag = TAG_CompileState;
-		Animation->DataAnimations[0].AnimationStartFrame = 0;
-		Animation->DataAnimations[0].AnimationEndFrame = 10;
 
 		FFluxPrimeGlobalNotifyTable EmptyNotifyTable;
 		FFluxPrimeRuntimeAnimationNotifyTable Table;
@@ -326,7 +532,7 @@ bool FFluxPrimeNotifyCompileFromTablesTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Empty notify table succeeds when no notifies are authored"), NoNotifyResult.bSuccess);
 		TestEqual(TEXT("No notifies produces empty flat buffer"), Table.FlatNotifies.Num(), 0);
 
-		AddNotify(Animation->DataAnimations[0], TAG_CompileNotifyA, 4);
+		AddNotify(Animation->DataAnimations[0].Variants[0], TAG_CompileNotifyA, 4);
 		const FFluxPrimeAnimationNotifyCompileResult MissingNotifyResult =
 			FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable, EmptyNotifyTable, Table);
 		TestFalse(TEXT("Authored notify against empty notify table is rejected"), MissingNotifyResult.bSuccess);
@@ -338,8 +544,6 @@ bool FFluxPrimeNotifyCompileFromTablesTest::RunTest(const FString& Parameters)
 		TArray<TObjectPtr<UFluxPrimeAnimationData>> Data;
 		UFluxPrimeAnimationData* Animation = MakeAnimation(Data, 1);
 		Animation->DataAnimations[0].StateTag = TAG_CompileState;
-		Animation->DataAnimations[0].AnimationStartFrame = 0;
-		Animation->DataAnimations[0].AnimationEndFrame = 10;
 
 		FFluxPrimeGlobalStateTable EmptyStateTable;
 		FFluxPrimeRuntimeAnimationNotifyTable Table;
@@ -359,7 +563,7 @@ bool FFluxPrimeNotifyCompileFromTablesTest::RunTest(const FString& Parameters)
 			FluxPrimeAnimationNotifyCompile::Compile(Data, OnlyOtherState, NotifyTable, Table);
 		TestFalse(TEXT("Unregistered state tag is rejected"), UnregisteredStateResult.bSuccess);
 
-		AddNotify(Animation->DataAnimations[0], TAG_CompileNotifyA, 25);
+		AddNotify(Animation->DataAnimations[0].Variants[0], TAG_CompileNotifyA, 45);
 		const FFluxPrimeAnimationNotifyCompileResult OutOfRangeResult =
 			FluxPrimeAnimationNotifyCompile::Compile(Data, StateTable, NotifyTable, Table);
 		TestFalse(TEXT("Out-of-range notify frame is rejected"), OutOfRangeResult.bSuccess);

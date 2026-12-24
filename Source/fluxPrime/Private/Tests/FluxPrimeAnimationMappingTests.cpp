@@ -33,6 +33,20 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_AnimationMappingRequest, "FluxPrime.Tests.Anim
 
 namespace
 {
+UFluxPrimeAnimationData* MakeBakedAnimation(UObject* Outer = GetTransientPackage())
+{
+	UFluxPrimeAnimationData* Animation = NewObject<UFluxPrimeAnimationData>(Outer);
+	Animation->SampleRate = 30.0f;
+	Animation->NumFrames = 31;
+	FAnimToTextureAnimInfo& WalkBake = Animation->Animations.AddDefaulted_GetRef();
+	WalkBake.StartFrame = 0;
+	WalkBake.EndFrame = 10;
+	FAnimToTextureAnimInfo& AttackBake = Animation->Animations.AddDefaulted_GetRef();
+	AttackBake.StartFrame = 20;
+	AttackBake.EndFrame = 30;
+	return Animation;
+}
+
 struct FAnimationMappingFixture
 {
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
@@ -81,28 +95,32 @@ struct FAnimationMappingFixture
 		Components[0]->SetNumCustomDataFloats(6);
 		Components[0]->AddInstance(FTransform::Identity);
 
-		UFluxPrimeAnimationData* Animation = NewObject<UFluxPrimeAnimationData>();
+		UFluxPrimeAnimationData* Animation = MakeBakedAnimation();
 		Animation->DataAnimations.SetNum(2);
 
 		FFluxPrimeAnimationDefinition& Walk = Animation->DataAnimations[0];
 		Walk.StateTag = TAG_AnimationMappingWalk;
-		Walk.AnimationStartFrame = 0;
-		Walk.AnimationEndFrame = 10;
 		Walk.AnimationForceNotify = true;
-		FFluxPrimeAnimationNotify& WalkNotify = Walk.Notifies.AddDefaulted_GetRef();
+		FFluxPrimeAnimationVariant& WalkVariant = Walk.Variants.AddDefaulted_GetRef();
+		WalkVariant.AnimationIndex = 0;
+		WalkVariant.AnimationStartFrame = 0;
+		WalkVariant.AnimationEndFrame = 10;
+		FFluxPrimeAnimationNotify& WalkNotify = WalkVariant.Notifies.AddDefaulted_GetRef();
 		WalkNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
 		WalkNotify.AnimationNotifyFrame = 5;
 		if (DuplicateNotify)
 		{
-			FFluxPrimeAnimationNotify& SecondNotify = Walk.Notifies.AddDefaulted_GetRef();
+			FFluxPrimeAnimationNotify& SecondNotify = WalkVariant.Notifies.AddDefaulted_GetRef();
 			SecondNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
 			SecondNotify.AnimationNotifyFrame = 5;
 		}
 
 		FFluxPrimeAnimationDefinition& Attack = Animation->DataAnimations[1];
 		Attack.StateTag = MissingState ? TAG_AnimationMappingMissing : TAG_AnimationMappingAttack;
-		Attack.AnimationStartFrame = 20;
-		Attack.AnimationEndFrame = 30;
+		FFluxPrimeAnimationVariant& AttackVariant = Attack.Variants.AddDefaulted_GetRef();
+		AttackVariant.AnimationIndex = 1;
+		AttackVariant.AnimationStartFrame = 20;
+		AttackVariant.AnimationEndFrame = 30;
 		Animations.Add(Animation);
 
 		FFluxPrimeAnimationSystemsContext Context;
@@ -176,25 +194,29 @@ struct FTableInitFixture
 		Components[0]->SetNumCustomDataFloats(6);
 		Components[0]->AddInstance(FTransform::Identity);
 
-		UFluxPrimeAnimationData* Animation = NewObject<UFluxPrimeAnimationData>();
+		UFluxPrimeAnimationData* Animation = MakeBakedAnimation();
 		Animation->DataAnimations.SetNum(2);
 
 		FFluxPrimeAnimationDefinition& Walk = Animation->DataAnimations[0];
 		Walk.StateTag = TAG_AnimationMappingWalk;
-		Walk.AnimationStartFrame = 0;
-		Walk.AnimationEndFrame = 10;
 		Walk.AnimationForceNotify = true;
+		FFluxPrimeAnimationVariant& WalkVariant = Walk.Variants.AddDefaulted_GetRef();
+		WalkVariant.AnimationIndex = 0;
+		WalkVariant.AnimationStartFrame = 0;
+		WalkVariant.AnimationEndFrame = 10;
 		if (bIncludeNotify)
 		{
-			FFluxPrimeAnimationNotify& WalkNotify = Walk.Notifies.AddDefaulted_GetRef();
+			FFluxPrimeAnimationNotify& WalkNotify = WalkVariant.Notifies.AddDefaulted_GetRef();
 			WalkNotify.AnimationNotifyTag = TAG_AnimationMappingNotify;
 			WalkNotify.AnimationNotifyFrame = 5;
 		}
 
 		FFluxPrimeAnimationDefinition& Attack = Animation->DataAnimations[1];
 		Attack.StateTag = AttackTag;
-		Attack.AnimationStartFrame = 20;
-		Attack.AnimationEndFrame = 30;
+		FFluxPrimeAnimationVariant& AttackVariant = Attack.Variants.AddDefaulted_GetRef();
+		AttackVariant.AnimationIndex = 1;
+		AttackVariant.AnimationStartFrame = 20;
+		AttackVariant.AnimationEndFrame = 30;
 		Animations.Add(Animation);
 	}
 
@@ -275,6 +297,7 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 	FFluxPrimeAnimationSystem system;
 	TArray<TObjectPtr<UFluxPrimeAnimationData>> resolved;
 
+	AddExpectedError(TEXT("Expected 1 to 128 animation archetypes"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestFalse(TEXT("Empty catalog cannot resolve a mapping"), system.InitializeAnimationMapping(resolved, 4));
 
 	resolved.Add(nullptr);
@@ -282,7 +305,7 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("A missing archetype asset aborts mapping"), system.InitializeAnimationMapping(resolved, 4));
 
 	resolved.Reset();
-	resolved.Add(NewObject<UFluxPrimeAnimationData>(outer));
+	resolved.Add(MakeBakedAnimation(outer));
 	TestTrue(TEXT("A fully resolved archetype set builds a mapping"), system.InitializeAnimationMapping(resolved, 4));
 	TestEqual(TEXT("Animation arrays are sized by the global state count"),
 		system.GetRuntimeAnimationMapping()[0].AnimationStart.Num(), 4);
@@ -316,7 +339,7 @@ bool FFluxPrimeAnimationMappingTest::RunTest(const FString& Parameters)
 	{
 		FFluxPrimeAnimationSystem LimitSystem;
 		TArray<TObjectPtr<UFluxPrimeAnimationData>> LimitResolved;
-		LimitResolved.Add(NewObject<UFluxPrimeAnimationData>(outer));
+		LimitResolved.Add(MakeBakedAnimation(outer));
 		AddExpectedError(TEXT("exceeds the int8 runtime carrier limit"), EAutomationExpectedErrorFlags::Contains, 1);
 		TestFalse(TEXT("A global table above the int8 limit is rejected"),
 			LimitSystem.InitializeAnimationMapping(LimitResolved, FluxPrimeMaxGlobalStateCount + 1));
@@ -462,7 +485,7 @@ bool FFluxPrimeAnimationMappingTableInitTest::RunTest(const FString& Parameters)
 	{
 		FFluxPrimeAnimationSystem TableSystem;
 		TArray<TObjectPtr<UFluxPrimeAnimationData>> Resolved;
-		Resolved.Add(NewObject<UFluxPrimeAnimationData>(GetTransientPackage()));
+		Resolved.Add(MakeBakedAnimation(GetTransientPackage()));
 
 		FFluxPrimeGlobalStateTable StateTable;
 		StateTable.RegisterState(TAG_AnimationMappingWalk);

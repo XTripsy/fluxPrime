@@ -249,15 +249,11 @@ public:
 		return InitializeAnimationMappingImpl(
 			resolvedAnimationData,
 			GlobalStateTags.Num(),
-			true,
-			[GlobalStateTags](FGameplayTag Tag) -> int32
-			{
-				return FFluxPrimeGlobalStateTable::FindStateID(GlobalStateTags, Tag);
-			},
-			[&resolvedAnimationData, GlobalStateTags, GlobalNotifyTags](FFluxPrimeRuntimeAnimationNotifyTable& OutTable)
+			[&resolvedAnimationData, GlobalStateTags, GlobalNotifyTags](
+				FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable& OutCompiled)
 			{
 				return FluxPrimeAnimationNotifyCompile::Compile(
-					resolvedAnimationData, GlobalStateTags, GlobalNotifyTags, OutTable);
+					resolvedAnimationData, GlobalStateTags, GlobalNotifyTags, OutCompiled);
 			});
 	}
 
@@ -276,15 +272,11 @@ public:
 		return InitializeAnimationMappingImpl(
 			resolvedAnimationData,
 			globalStateCount,
-			GetStateID.IsSet(),
-			[this](FGameplayTag Tag) -> int32
-			{
-				return GetStateID(Tag);
-			},
-			[this, &resolvedAnimationData, globalStateCount](FFluxPrimeRuntimeAnimationNotifyTable& OutTable)
+			[this, &resolvedAnimationData, globalStateCount](
+				FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable& OutCompiled)
 			{
 				return FluxPrimeAnimationNotifyCompile::Compile(
-					resolvedAnimationData, GetStateID, GetNotifyID, globalStateCount, OutTable);
+					resolvedAnimationData, GetStateID, GetNotifyID, globalStateCount, OutCompiled);
 			});
 	}
 
@@ -295,7 +287,12 @@ public:
 
 	const FFluxPrimeRuntimeAnimationNotifyTable& GetRuntimeNotifyTable() const
 	{
-		return RuntimeNotifyTable;
+		return Compiled.Table;
+	}
+
+	const FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable& GetCompiledAnimationTable() const
+	{
+		return Compiled;
 	}
 
 	/** Ticks where more than one notify triggered for a single entity (Option A diagnostics). */
@@ -441,90 +438,22 @@ public:
 	}
 	
 private:
-	template<typename TResolveStateID, typename TCompileNotifies>
+	template<typename TCompileTable>
 	bool InitializeAnimationMappingImpl(
 		const TArray<TObjectPtr<UFluxPrimeAnimationData>>& resolvedAnimationData,
 		int32 globalStateCount,
-		bool bHasStateResolver,
-		TResolveStateID&& ResolveStateID,
-		TCompileNotifies&& CompileNotifies)
+		TCompileTable&& CompileTable)
 	{
-		const int32 countCatalog = resolvedAnimationData.Num();
+		Compiled = {};
+		RuntimeAnimationMapping.Reset();
 
-		if (globalStateCount <= 0)
-		{
-			UE_LOG(LogFluxPrime, Error,
-				TEXT("Animation system cannot initialize: the global state table is empty."));
-			return false;
-		}
-
-		if (globalStateCount > FluxPrimeMaxGlobalStateCount)
-		{
-			UE_LOG(LogFluxPrime, Error,
-				TEXT("Animation system cannot initialize: global state count %d exceeds the int8 runtime carrier ")
-				TEXT("limit of %d."),
-				globalStateCount, FluxPrimeMaxGlobalStateCount);
-			return false;
-		}
-
-		RuntimeAnimationMapping.Init(FFluxPrimeRuntimeAnimationMapping(), countCatalog);
-
-		for (int i = 0; i < countCatalog; ++i)
-		{
-			UFluxPrimeAnimationData* dataAnim = resolvedAnimationData[i];
-			if (!dataAnim)
-			{
-				UE_LOG(LogFluxPrime, Error,
-					TEXT("Animation system cannot initialize archetype %d: no animation asset is resolved."), i);
-				return false;
-			}
-
-			FFluxPrimeRuntimeAnimationMapping& mapping = RuntimeAnimationMapping[i];
-
-			mapping.AnimationStart.Init(0, globalStateCount);
-			mapping.AnimationEnd.Init(0, globalStateCount);
-			mapping.AnimationForceNotify.Init(false, globalStateCount);
-			mapping.AnimationStateValid.Init(false, globalStateCount);
-
-			for (const FFluxPrimeAnimationDefinition& pair : dataAnim->DataAnimations)
-			{
-				if (!bHasStateResolver)
-				{
-					UE_LOG(LogFluxPrime, Error,
-						TEXT("Animation system cannot initialize archetype %d: no state-id resolver is bound."), i);
-					return false;
-				}
-
-				const int32 index = ResolveStateID(pair.StateTag);
-				if (index == INDEX_NONE || index < 0 || index >= globalStateCount)
-				{
-					UE_LOG(LogFluxPrime, Error,
-						TEXT("Animation system cannot initialize archetype %d: state tag '%s' is not registered ")
-						TEXT("in the global state table (count %d)."),
-						i, *pair.StateTag.ToString(), globalStateCount);
-					return false;
-				}
-
-				if (pair.AnimationStartFrame < 0 || pair.AnimationEndFrame < pair.AnimationStartFrame)
-				{
-					UE_LOG(LogFluxPrime, Error,
-						TEXT("Animation system cannot initialize archetype %d: state '%s' has invalid frames %d-%d."),
-						i, *pair.StateTag.ToString(), pair.AnimationStartFrame, pair.AnimationEndFrame);
-					return false;
-				}
-
-				mapping.AnimationStart[index] = pair.AnimationStartFrame;
-				mapping.AnimationEnd[index] = pair.AnimationEndFrame;
-				mapping.AnimationForceNotify[index] = pair.AnimationForceNotify;
-				mapping.AnimationStateValid[index] = true;
-			}
-		}
-
-		const FFluxPrimeAnimationNotifyCompileResult CompileResult = CompileNotifies(RuntimeNotifyTable);
+		FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Candidate;
+		const FFluxPrimeAnimationNotifyCompileResult CompileResult = CompileTable(Candidate);
 
 		for (const FFluxPrimeAnimationNotifyCompileError& Error : CompileResult.Errors)
 		{
-			UE_LOG(LogFluxPrime, Error, TEXT("Animation system cannot initialize notifies: %s"), *Error.Message);
+			UE_LOG(LogFluxPrime, Error, TEXT("Animation archetype %d state '%s' %s: %s"),
+				Error.Archetype, *Error.StateTag.ToString(), *Error.Field, *Error.Message);
 		}
 
 		if (!CompileResult.bSuccess)
@@ -532,6 +461,37 @@ private:
 			return false;
 		}
 
+		const int32 countCatalog = resolvedAnimationData.Num();
+		TArray<FFluxPrimeRuntimeAnimationMapping> CandidateMapping;
+		CandidateMapping.Init(FFluxPrimeRuntimeAnimationMapping(), countCatalog);
+
+		for (int32 Archetype = 0; Archetype < countCatalog; ++Archetype)
+		{
+			FFluxPrimeRuntimeAnimationMapping& Mapping = CandidateMapping[Archetype];
+			Mapping.AnimationStart.Init(0, globalStateCount);
+			Mapping.AnimationEnd.Init(0, globalStateCount);
+			Mapping.AnimationForceNotify.Init(false, globalStateCount);
+			Mapping.AnimationStateValid.Init(false, globalStateCount);
+
+			for (int32 State = 0; State < globalStateCount; ++State)
+			{
+				const FFluxPrimeRuntimeStateClipRange& Range =
+					Candidate.Table.StateClipRanges[Archetype * globalStateCount + State];
+				if (Range.Count <= 0)
+				{
+					continue;
+				}
+
+				const FFluxPrimeRuntimeAnimationClip& FirstClip = Candidate.Table.FlatClips[Range.Start];
+				Mapping.AnimationStart[State] = FirstClip.StartFrame;
+				Mapping.AnimationEnd[State] = FirstClip.EndFrame;
+				Mapping.AnimationForceNotify[State] = Range.bForceNotify;
+				Mapping.AnimationStateValid[State] = true;
+			}
+		}
+
+		RuntimeAnimationMapping = MoveTemp(CandidateMapping);
+		Compiled = MoveTemp(Candidate);
 		return countCatalog > 0;
 	}
 
@@ -541,7 +501,7 @@ private:
 			RuntimeAnimationMapping[type].AnimationStart.IsValidIndex(state) &&
 			RuntimeAnimationMapping[type].AnimationStateValid.IsValidIndex(state) &&
 			RuntimeAnimationMapping[type].AnimationStateValid[state] &&
-			RuntimeNotifyTable.IsValid(type, state);
+			Compiled.Table.IsValid(type, state);
 	}
 
 	bool IsNotifyTriggered(float PrevFrame, float CurrentFrame, float NotifyFrame)
@@ -573,7 +533,7 @@ private:
 		float reminder = FMath::Fmod(realTimeFrames, (endFrame - startFrame) + 1.0f);
 		float current = startFrame + reminder;
 		
-		const FFluxPrimeRuntimeNotifyRange& Range = RuntimeNotifyTable.GetRange(crowdType, animationState);
+		const FFluxPrimeRuntimeNotifyRange& Range = Compiled.Table.GetRange(crowdType, animationState);
 		if (Range.Count > 0) PlayAnimationNotify(Range, requestAnimationNotify, current, previousFrameAnimation);
 		previousFrameAnimation = current;
 	}
@@ -591,7 +551,7 @@ private:
 
 		for (int32 i = Range.Start; i < EndIndex; ++i)
 		{
-			const FFluxPrimeRuntimeAnimationNotify& Notify = RuntimeNotifyTable.FlatNotifies[i];
+			const FFluxPrimeRuntimeAnimationNotify& Notify = Compiled.Table.FlatNotifies[i];
 			const float NotifyFrame = static_cast<float>(Notify.AnimationNotifyFrame);
 
 			// The slice is sorted by frame, so a non-wrapping tick can stop early.
@@ -700,9 +660,8 @@ private:
 	UPROPERTY()
 	TArray<FFluxPrimeRuntimeAnimationMapping> RuntimeAnimationMapping;
 
-	/** Compiled notify table. Transient: rebuilt on every Initialized, never saved. */
-	UPROPERTY(Transient)
-	FFluxPrimeRuntimeAnimationNotifyTable RuntimeNotifyTable;
+	/** Compiled 2-tier animation and notify table. Transient: rebuilt on every Initialized, never saved. */
+	FluxPrimeAnimationNotifyCompile::FCompiledAnimationTable Compiled;
 
 	/** Option A observability: ticks where more than one notify triggered for one entity. */
 	UPROPERTY(Transient)
