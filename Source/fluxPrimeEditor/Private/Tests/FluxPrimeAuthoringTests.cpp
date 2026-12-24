@@ -1,17 +1,25 @@
 #include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Authoring/FluxPrimeAssetFactory.h"
+#include "Authoring/FluxPrimeAuthoringMenus.h"
 #include "Authoring/FluxPrimeAuthoringService.h"
+#include "AssetToolsModule.h"
+#include "ContentBrowserMenuContexts.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Generics/Data/FluxPrimeAnimationData.h"
 #include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "IAssetTools.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/ScopeExit.h"
 #include "ObjectTools.h"
 #include "Settings/FluxPrimeEditorSettings.h"
+#include "ToolMenu.h"
+#include "ToolMenus.h"
 #include "Editor.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperInt.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
@@ -767,6 +775,219 @@ bool FFluxPrimeDraftMultiLODStaticMeshAndRollbackTest::RunTest(const FString& Pa
 		const FFluxPrimeAuthoringResult Result = FFluxPrimeAuthoringService::CreateDraft(Request);
 		TestFalse(TEXT("Missing StaticLODBaseMaterial rejected up front"), Result.bSucceeded);
 		TestTrue(TEXT("Zero assets created when StaticLODBaseMaterial missing"), Result.CreatedAssets.IsEmpty());
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeContentBrowserMenusTest,
+	"FluxPrime.Editor.Authoring.ContentBrowserMenusAndFactories",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FFluxPrimeContentBrowserMenusTest::RunTest(const FString& Parameters)
+{
+	// 1. Verify AddNew workflow factories share the fluxPrime category and Workflows submenu cleanly.
+	UFluxPrimeCreateEntityDraftFactory* DraftFactory = NewObject<UFluxPrimeCreateEntityDraftFactory>(GetTransientPackage());
+	UFluxPrimeCreateVATBundleFactory* VATBundleFactory = NewObject<UFluxPrimeCreateVATBundleFactory>(GetTransientPackage());
+	if (!TestNotNull(TEXT("Draft workflow factory instantiated"), DraftFactory) ||
+		!TestNotNull(TEXT("VAT bundle workflow factory instantiated"), VATBundleFactory))
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("Draft factory appears in New Asset menu"), DraftFactory->ShouldShowInNewMenu());
+	TestTrue(TEXT("VAT bundle factory appears in New Asset menu"), VATBundleFactory->ShouldShowInNewMenu());
+	TestEqual(TEXT("Draft factory shares fluxPrime menu category"),
+		DraftFactory->GetMenuCategories(), UFluxPrimeAssetFactory::Category);
+	TestEqual(TEXT("VAT bundle factory shares fluxPrime menu category"),
+		VATBundleFactory->GetMenuCategories(), UFluxPrimeAssetFactory::Category);
+	TestEqual(TEXT("Draft factory display name"),
+		DraftFactory->GetDisplayName().ToString(), FString(TEXT("Create Entity Draft")));
+	TestEqual(TEXT("VAT bundle factory display name"),
+		VATBundleFactory->GetDisplayName().ToString(), FString(TEXT("Create VAT Bundle")));
+	TestFalse(TEXT("Draft factory tooltip is non-empty"), DraftFactory->GetToolTip().IsEmpty());
+	TestFalse(TEXT("VAT bundle factory tooltip is non-empty"), VATBundleFactory->GetToolTip().IsEmpty());
+
+	const TArray<FText>& DraftSubmenus = DraftFactory->GetMenuCategorySubMenus();
+	const TArray<FText>& VATSubmenus = VATBundleFactory->GetMenuCategorySubMenus();
+	if (TestEqual(TEXT("Draft factory has 1 submenu level"), DraftSubmenus.Num(), 1))
+	{
+		TestEqual(TEXT("Draft factory submenu is Workflows"), DraftSubmenus[0].ToString(), FString(TEXT("Workflows")));
+	}
+	if (TestEqual(TEXT("VAT bundle factory has 1 submenu level"), VATSubmenus.Num(), 1))
+	{
+		TestEqual(TEXT("VAT bundle factory submenu is Workflows"), VATSubmenus[0].ToString(), FString(TEXT("Workflows")));
+	}
+
+	TestFalse(TEXT("Draft factory ConfigureProperties returns false cleanly in headless mode"),
+		DraftFactory->ConfigureProperties());
+	TestFalse(TEXT("VAT bundle factory ConfigureProperties returns false cleanly in headless mode"),
+		VATBundleFactory->ConfigureProperties());
+	TestNull(TEXT("Draft factory FactoryCreateNew returns null"),
+		DraftFactory->FactoryCreateNew(UFluxPrimeEntityConfiguration::StaticClass(), GetTransientPackage(), NAME_None, RF_NoFlags, nullptr, GWarn));
+	TestNull(TEXT("VAT bundle factory FactoryCreateNew returns null"),
+		VATBundleFactory->FactoryCreateNew(UFluxPrimeAnimationData::StaticClass(), GetTransientPackage(), NAME_None, RF_NoFlags, nullptr, GWarn));
+
+	IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
+	const TArray<UFactory*> NewAssetFactories = AssetTools.GetNewAssetFactories();
+	TestTrue(TEXT("AssetTools exposes UFluxPrimeCreateEntityDraftFactory"),
+		NewAssetFactories.ContainsByPredicate([](const UFactory* Factory)
+		{
+			return Factory && Factory->GetClass() == UFluxPrimeCreateEntityDraftFactory::StaticClass();
+		}));
+	TestTrue(TEXT("AssetTools exposes UFluxPrimeCreateVATBundleFactory"),
+		NewAssetFactories.ContainsByPredicate([](const UFactory* Factory)
+		{
+			return Factory && Factory->GetClass() == UFluxPrimeCreateVATBundleFactory::StaticClass();
+		}));
+
+	// 2. Verify ContentBrowser.AddNewContextMenu has no dangling FluxPrime root section and
+	//    ContentBrowser.AssetContextMenu places a single "fluxPrime" submenu right after GetAssetActions.
+	UToolMenus* ToolMenus = UToolMenus::Get();
+	if (!TestNotNull(TEXT("UToolMenus singleton available"), ToolMenus))
+	{
+		return false;
+	}
+
+	const FName AssetMenuName(TEXT("ContentBrowser.AssetContextMenu"));
+	const bool bAssetMenuWasRegistered = ToolMenus->IsMenuRegistered(AssetMenuName);
+	if (!bAssetMenuWasRegistered)
+	{
+		UToolMenu* BaseAssetMenu = ToolMenus->RegisterMenu(AssetMenuName);
+		BaseAssetMenu->FindOrAddSection(TEXT("GetAssetActions"));
+		BaseAssetMenu->FindOrAddSection(TEXT("CommonAssetActions"));
+		BaseAssetMenu->FindOrAddSection(TEXT("AssetContextReferences"));
+	}
+
+	FluxPrimeAuthoringMenus::Register();
+	ON_SCOPE_EXIT
+	{
+		FluxPrimeAuthoringMenus::Unregister();
+	};
+
+	if (const UToolMenu* AddNewMenu = ToolMenus->FindMenu(TEXT("ContentBrowser.AddNewContextMenu")))
+	{
+		TestFalse(TEXT("AddNewContextMenu has no top-level FluxPrime section"),
+			AddNewMenu->ContainsSection(TEXT("FluxPrime")));
+	}
+
+	auto GenerateAssetMenu = [ToolMenus, AssetMenuName](const TArray<FAssetData>& SelectedAssets) -> UToolMenu*
+	{
+		UContentBrowserAssetContextMenuContext* CBContext = NewObject<UContentBrowserAssetContextMenuContext>();
+		CBContext->SelectedAssets = SelectedAssets;
+		FToolMenuContext MenuContext(CBContext);
+		if (UClass* FileMenuContextClass = FindObject<UClass>(
+			nullptr,
+			TEXT("/Script/ContentBrowserData.ContentBrowserDataMenuContext_FileMenu")))
+		{
+			MenuContext.AddObject(NewObject<UObject>(GetTransientPackage(), FileMenuContextClass));
+		}
+		return ToolMenus->GenerateMenu(AssetMenuName, MenuContext);
+	};
+
+	// Unloaded synthetic FAssetData (non-existent package path -> verifies zero eager asset loading on right-click).
+	const FAssetData UnloadedVATAsset(
+		FName(TEXT("/Game/FluxPrimeAutomation/DoesNotExist_MenuTest_VAT")),
+		FName(TEXT("/Game/FluxPrimeAutomation")),
+		FName(TEXT("DoesNotExist_MenuTest_VAT")),
+		UFluxPrimeAnimationData::StaticClass()->GetClassPathName());
+
+	// 2a. Single UFluxPrimeAnimationData -> FluxPrime section right after GetAssetActions, containing fluxPrime submenu with Bake VAT & Build & Bake VAT LODs.
+	{
+		UToolMenu* Generated = GenerateAssetMenu({ UnloadedVATAsset });
+		if (TestNotNull(TEXT("Generated AssetContextMenu for single VAT asset"), Generated))
+		{
+			TestFalse(TEXT("Unloaded VAT asset was not eagerly loaded on right-click"), UnloadedVATAsset.IsAssetLoaded());
+
+			int32 GetAssetActionsIdx = INDEX_NONE;
+			int32 FluxPrimeIdx = INDEX_NONE;
+			int32 CommonIdx = INDEX_NONE;
+			int32 ReferencesIdx = INDEX_NONE;
+			for (int32 Idx = 0; Idx < Generated->Sections.Num(); ++Idx)
+			{
+				const FName SectionName = Generated->Sections[Idx].Name;
+				if (SectionName == TEXT("GetAssetActions")) GetAssetActionsIdx = Idx;
+				else if (SectionName == TEXT("FluxPrime")) FluxPrimeIdx = Idx;
+				else if (SectionName == TEXT("CommonAssetActions")) CommonIdx = Idx;
+				else if (SectionName == TEXT("AssetContextReferences")) ReferencesIdx = Idx;
+			}
+
+			TestTrue(TEXT("GetAssetActions section exists"), GetAssetActionsIdx != INDEX_NONE);
+			TestTrue(TEXT("FluxPrime section exists"), FluxPrimeIdx != INDEX_NONE);
+			TestEqual(TEXT("FluxPrime section is positioned immediately after GetAssetActions"),
+				FluxPrimeIdx, GetAssetActionsIdx + 1);
+			if (CommonIdx != INDEX_NONE)
+			{
+				TestTrue(TEXT("FluxPrime section appears before CommonAssetActions"), FluxPrimeIdx < CommonIdx);
+			}
+			if (ReferencesIdx != INDEX_NONE)
+			{
+				TestTrue(TEXT("FluxPrime section appears before AssetContextReferences"), FluxPrimeIdx < ReferencesIdx);
+			}
+
+			if (const FToolMenuSection* FluxSection = Generated->FindSection(TEXT("FluxPrime")))
+			{
+				TestEqual(TEXT("FluxPrime section contains exactly 1 submenu entry (no raw top-level entries)"),
+					FluxSection->Blocks.Num(), 1);
+				const FToolMenuEntry* SubMenuEntry = FluxSection->FindEntry(TEXT("FluxPrimeSubMenu"));
+				if (TestNotNull(TEXT("FluxPrimeSubMenu entry present"), SubMenuEntry))
+				{
+					TestTrue(TEXT("Entry is a submenu"), SubMenuEntry->IsSubMenu());
+					TestEqual(TEXT("Submenu label is fluxPrime"),
+						SubMenuEntry->Label.Get().ToString(), FString(TEXT("fluxPrime")));
+					TestTrue(TEXT("Submenu delegate is bound"),
+						SubMenuEntry->SubMenuData.ConstructMenu.NewToolMenu.IsBound());
+
+					if (SubMenuEntry->SubMenuData.ConstructMenu.NewToolMenu.IsBound())
+					{
+						UToolMenu* SubMenu = NewObject<UToolMenu>(GetTransientPackage());
+						SubMenu->Context = Generated->Context;
+						SubMenuEntry->SubMenuData.ConstructMenu.NewToolMenu.Execute(SubMenu);
+						if (const FToolMenuSection* ActionsSection = SubMenu->FindSection(TEXT("FluxPrimeActions")))
+						{
+							TestEqual(TEXT("VAT submenu contains 2 entries"), ActionsSection->Blocks.Num(), 2);
+							const FToolMenuEntry* BakeEntry = ActionsSection->FindEntry(TEXT("FluxPrimeBakeVAT"));
+							const FToolMenuEntry* BakeLODsEntry = ActionsSection->FindEntry(TEXT("FluxPrimeBuildAndBakeVATLODs"));
+							if (TestNotNull(TEXT("Bake VAT entry present"), BakeEntry))
+							{
+								TestEqual(TEXT("Bake VAT label"), BakeEntry->Label.Get().ToString(), FString(TEXT("Bake VAT")));
+							}
+							if (TestNotNull(TEXT("Build & Bake VAT LODs entry present"), BakeLODsEntry))
+							{
+								TestEqual(TEXT("Build & Bake VAT LODs label"),
+									BakeLODsEntry->Label.Get().ToString(), FString(TEXT("Build & Bake VAT LODs")));
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 2b. Multi-selection of 2 VAT assets -> FluxPrime section stays empty (preserves single-selection predicate).
+	{
+		UToolMenu* Generated = GenerateAssetMenu({ UnloadedVATAsset, UnloadedVATAsset });
+		if (TestNotNull(TEXT("Generated AssetContextMenu for multi-selection"), Generated))
+		{
+			const FToolMenuSection* FluxSection = Generated->FindSection(TEXT("FluxPrime"));
+			TestTrue(TEXT("Multi-selection emits 0 entries in FluxPrime section"),
+				!FluxSection || FluxSection->Blocks.IsEmpty());
+		}
+	}
+
+	// 2c. Unrelated asset (UStaticMesh) -> FluxPrime section stays empty.
+	{
+		const FAssetData StaticMeshAsset(
+			FName(TEXT("/Engine/BasicShapes/Cube")),
+			FName(TEXT("/Engine/BasicShapes")),
+			FName(TEXT("Cube")),
+			UStaticMesh::StaticClass()->GetClassPathName());
+		UToolMenu* Generated = GenerateAssetMenu({ StaticMeshAsset });
+		if (TestNotNull(TEXT("Generated AssetContextMenu for StaticMesh"), Generated))
+		{
+			const FToolMenuSection* FluxSection = Generated->FindSection(TEXT("FluxPrime"));
+			TestTrue(TEXT("Unrelated asset emits 0 entries in FluxPrime section"),
+				!FluxSection || FluxSection->Blocks.IsEmpty());
+		}
 	}
 
 	return true;

@@ -101,6 +101,8 @@ struct FLUXPRIME_API FFluxPrimeAnimationSystem : public FFluxPrimeBaseSystem
 	GENERATED_BODY()
 	
 public:
+	static constexpr int32 AnimationCustomDataFloatCount = 6;
+
 	virtual EFluxPrimeOrderClass GetOrderClass() const override { return EFluxPrimeOrderClass::Animation; }
 
 	/** Copies presentation only; datastore relocation already preserves playback and notify phase. */
@@ -109,9 +111,24 @@ public:
 		return CreatePresentationRelocator(nullptr);
 	}
 
-	/** Overload exposing lightweight relocation/dirty-flush diagnostics to callers and tests. */
+	/** Overload exposing lightweight relocation/dirty-flush diagnostics and optional stride/dirty callback. */
 	TFunction<void(int32, int32, int32)> CreatePresentationRelocator(
-		const TSharedPtr<FFluxPrimePresentationRelocatorStats>& ExternalStats) const
+		const TSharedPtr<FFluxPrimePresentationRelocatorStats>& ExternalStats,
+		TFunction<void(int32)> MarkCustomDataDirty = {},
+		int32 MaxRelocatedFloatCount = AnimationCustomDataFloatCount) const
+	{
+		TSharedRef<FFluxPrimePresentationRelocatorStats> Stats = ExternalStats.IsValid()
+			? ExternalStats.ToSharedRef()
+			: MakeShared<FFluxPrimePresentationRelocatorStats>();
+		LastRelocatorStats = Stats;
+		return CreatePresentationRelocator(ComponentsISMC, Stats, MoveTemp(MarkCustomDataDirty), MaxRelocatedFloatCount);
+	}
+
+	static TFunction<void(int32, int32, int32)> CreatePresentationRelocator(
+		const TArray<TObjectPtr<UInstancedStaticMeshComponent>>* Instances,
+		const TSharedRef<FFluxPrimePresentationRelocatorStats>& Stats,
+		TFunction<void(int32)> MarkCustomDataDirty = {},
+		int32 MaxRelocatedFloatCount = AnimationCustomDataFloatCount)
 	{
 		struct FRelocatorBatchState
 		{
@@ -127,24 +144,21 @@ public:
 		};
 
 		TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Components;
-		if (ComponentsISMC)
+		if (Instances)
 		{
-			Components.Reserve(ComponentsISMC->Num());
-			for (const auto& Component : *ComponentsISMC)
+			Components.Reserve(Instances->Num());
+			for (const auto& Component : *Instances)
 			{
 				Components.Add(Component.Get());
 			}
 		}
 
-		TSharedRef<FFluxPrimePresentationRelocatorStats> StatsRef = ExternalStats.IsValid()
-			? ExternalStats.ToSharedRef()
-			: MakeShared<FFluxPrimePresentationRelocatorStats>();
-		LastRelocatorStats = StatsRef;
-
-		TSharedRef<FRelocatorBatchState> BatchState = MakeShared<FRelocatorBatchState>(Components.Num(), StatsRef);
+		TSharedRef<FRelocatorBatchState> BatchState = MakeShared<FRelocatorBatchState>(Components.Num(), Stats);
+		const int32 RequestedFloatCount = FMath::Max(MaxRelocatedFloatCount, AnimationCustomDataFloatCount);
 
 		// No system/module address survives FInstancedStruct copies or teardown.
-		return [Components = MoveTemp(Components), BatchState](int32 Archetype, int32 Source, int32 Destination)
+		return [Components = MoveTemp(Components), BatchState, MarkCustomDataDirty = MoveTemp(MarkCustomDataDirty), RequestedFloatCount]
+			(int32 Archetype, int32 Source, int32 Destination)
 		{
 			if (Archetype == INDEX_NONE)
 			{
@@ -191,20 +205,25 @@ public:
 
 			if (Source == Destination || !Components.IsValidIndex(Archetype)) return;
 			UInstancedStaticMeshComponent* Component = Components[Archetype].Get();
-			if (!Component || Component->NumCustomDataFloats < 6 || Source < 0 || Destination < 0 ||
+			if (!Component || Component->NumCustomDataFloats < AnimationCustomDataFloatCount || Source < 0 || Destination < 0 ||
 				Source >= Component->GetInstanceCount() || Destination >= Component->GetInstanceCount()) return;
 
 			const int32 Stride = Component->NumCustomDataFloats;
-			if (Source * Stride + 6 > Component->PerInstanceSMCustomData.Num()) return;
+			const int32 FieldCount = FMath::Min(Stride, RequestedFloatCount);
+			if (static_cast<int64>(FMath::Max(Source, Destination)) * Stride + FieldCount > Component->PerInstanceSMCustomData.Num()) return;
 
-			for (int32 Field = 0; Field < 6; ++Field)
+			for (int32 Field = 0; Field < FieldCount; ++Field)
 			{
 				Component->SetCustomDataValue(Destination, Field,
 					Component->PerInstanceSMCustomData[Source * Stride + Field], false);
 			}
 
 			++BatchState->Stats->RelocatedRowCount;
-			if (BatchState->BatchDepth > 0)
+			if (MarkCustomDataDirty)
+			{
+				MarkCustomDataDirty(Archetype);
+			}
+			else if (BatchState->BatchDepth > 0)
 			{
 				BatchState->DirtyArchetypes[Archetype] = true;
 			}
@@ -288,7 +307,6 @@ public:
 	void Initialized(FFluxPrimeAnimationSystemsContext context)
 	{
 		check(context.world);
-		check(context.componentsISMC);
 		check(context.resolvedAnimationData);
 		check(context.dataStores);
 
@@ -627,7 +645,7 @@ private:
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Animation_Systems_Switch);
 		
-		check(ComponentsISMC->IsValidIndex(type));
+		if (!ComponentsISMC || !ComponentsISMC->IsValidIndex(type) || !(*ComponentsISMC)[type]) return;
 	
 		// previous
 		(*ComponentsISMC)[type]->SetCustomDataValue(

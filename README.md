@@ -61,7 +61,7 @@ Because `fluxPrime` is code-only (`CanContainContent: false`), all configuration
 2. **Author Core Configurations:** Right-click in the Content Browser under **fluxPrime** (or open **Window → FluxPrime → FluxPrime Entity & Behavior Workbench**) to create:
    * `UFluxPrimeDataStoreConfiguration`: Bind `FGameplayTag` keys to `UScriptStruct` buffer types and mark which buffers must also be allocated on local clients (`AvailableOnLocalClient`).
    * `UFluxPrimeStateConfiguration`: Define state nodes (`Idle`, `Walk`, `Ability`, `Dead`) and ordered transitions.
-   * `UFluxPrimeCrowdsIdentity`: Link your mesh, `UFluxPrimeAnimationData`, state asset, pool size, and combat/movement stats.
+   * `UFluxPrimeCrowdsEntityConfiguration`: Link your mesh, `UFluxPrimeAnimationData`, state asset, pool size, and combat/movement stats.
    * `UFluxPrimeEntityCatalogConfiguration`: Register your archetype identities and pool capacities.
    * `UFluxPrimeSystemsConfiguration`: Add simulation `SystemFragments` in execution order and set mesh forward-axis orientation.
    * `UFluxPrimeModuleConfiguration`: Add `ModuleFragments` (Data, Systems, Spawner) referencing the assets above.

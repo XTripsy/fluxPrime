@@ -3,6 +3,8 @@
 #include "FluxPrimeEditor.h"
 
 #include "Details/FluxPrimeDataConfigCustomization.h"
+#include "Details/FluxPrimeDataConfigEditorCustomization.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Misc/CommandLine.h"
 #include "PropertyEditorModule.h"
 #include "Authoring/FluxPrimeAssetFactory.h"
@@ -26,6 +28,12 @@ void FFluxPrimeEditorModule::StartupModule()
 	}
 
 	bCustomizationsRegistered = true;
+	DataConfigEditorStructName = FFluxPrimeDataConfigEditor::StaticStruct()->GetFName();
+	FPropertyEditorModule& PropertyEditor = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
+	PropertyEditor.RegisterCustomPropertyTypeLayout(
+		DataConfigEditorStructName,
+		FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FFluxPrimeDataConfigEditorCustomization::MakeInstance));
+	PropertyEditor.NotifyCustomizationModuleChanged();
 	FluxPrimeWorkbench::Register();
 	UFluxPrimeAssetFactory::Category = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get().RegisterAdvancedAssetCategory(TEXT("fluxPrime"), FText::FromString(TEXT("fluxPrime")));
 	AuthoringMenuStartupHandle = UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateStatic(&FluxPrimeAuthoringMenus::Register));
@@ -37,6 +45,14 @@ void FFluxPrimeEditorModule::ShutdownModule()
 {
 	if (bCustomizationsRegistered)
 	{
+		if (!DataConfigEditorStructName.IsNone())
+		{
+			if (FPropertyEditorModule* PropertyEditor = FModuleManager::GetModulePtr<FPropertyEditorModule>(TEXT("PropertyEditor")))
+			{
+				PropertyEditor->UnregisterCustomPropertyTypeLayout(DataConfigEditorStructName);
+			}
+			DataConfigEditorStructName = NAME_None;
+		}
 		UToolMenus::UnRegisterStartupCallback(AuthoringMenuStartupHandle);
 		FluxPrimeAuthoringMenus::Unregister();
 		FluxPrimeWorkbench::Unregister();

@@ -35,7 +35,7 @@ struct FLUXPRIME_API FFluxPrimeDataConfig
 };
 
 
-UCLASS()
+UCLASS(BlueprintType)
 class FLUXPRIME_API UFluxPrimeDataStoreConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()

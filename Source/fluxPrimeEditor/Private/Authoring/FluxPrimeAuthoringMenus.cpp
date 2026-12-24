@@ -210,6 +210,11 @@ namespace FluxPrimeAuthoringMenus
 	void OpenRegistrationDialog(UFluxPrimeBaseEntityConfiguration* Identity,
 		TFunction<FFluxPrimeResolvedProfile()> ResolveContext, TFunction<void()> OnRegistered)
 	{
+		if (!FApp::CanEverRender() || IsRunningCommandlet() || FApp::IsUnattended())
+		{
+			return;
+		}
+
 		TWeakObjectPtr<UFluxPrimeBaseEntityConfiguration> WeakIdentity = Identity;
 		auto Window = SNew(SWindow).Title(FText::FromString(TEXT("Register to Catalog"))).ClientSize(FVector2D(440, 150)).SupportsMaximize(false).SupportsMinimize(false);
 		TSharedPtr<SEditableTextBox> Pool;
@@ -636,6 +641,11 @@ namespace FluxPrimeAuthoringMenus
 
 	void OpenVATBundleDialog(TFunction<void(UFluxPrimeAnimationData*)> OnCreated)
 	{
+		if (!FApp::CanEverRender() || IsRunningCommandlet() || FApp::IsUnattended())
+		{
+			return;
+		}
+
 		auto Window = SNew(SWindow).Title(FText::FromString(TEXT("Create VAT Bundle"))).ClientSize(FVector2D(440, 230)).SupportsMaximize(false).SupportsMinimize(false);
 		TSharedPtr<SEditableTextBox> Path, Name;
 		TSharedPtr<SCheckBox> UseSubfolder;
@@ -685,67 +695,102 @@ namespace FluxPrimeAuthoringMenus
 			.AddMenuEntry(TEXT("FluxPrimeWorkbench"), FText::FromString(TEXT("FluxPrime Entity & Behavior Workbench")),
 				FText::FromString(TEXT("Inspect and validate entity configurations.")), FSlateIcon(),
 				FUIAction(FExecuteAction::CreateLambda([] { FGlobalTabmanager::Get()->TryInvokeTab(FName(TEXT("FluxPrimeWorkbench"))); })));
-		UToolMenu* Add = UToolMenus::Get()->ExtendMenu(TEXT("ContentBrowser.AddNewContextMenu"));
-		FToolMenuSection& AddSection = Add->FindOrAddSection(TEXT("FluxPrime"));
-		AddSection.AddMenuEntry(TEXT("FluxPrimeDraft"), FText::FromString(TEXT("Create Entity Draft")),
-			FText::FromString(TEXT("Create unregistered State, Identity and optional VAT bundle assets.")), FSlateIcon(),
-			FUIAction(FExecuteAction::CreateLambda([] { OpenDraftDialog({}); })));
-		AddSection.AddMenuEntry(TEXT("FluxPrimeVATBundle"), FText::FromString(TEXT("Create VAT Bundle")),
-			FText::FromString(TEXT("Create Animation DataAsset, shared BonePosition/BoneRotation textures in VAT/, and LOD0 BoneWeight + Material Instance in VAT/LOD0/.")), FSlateIcon(),
-			FUIAction(FExecuteAction::CreateLambda([] { OpenVATBundleDialog({}); })));
+
+		// Create Entity Draft and Create VAT Bundle live inside the AssetTools-generated
+		// "fluxPrime -> Workflows" AddNew submenu via UFluxPrimeCreateEntityDraftFactory and
+		// UFluxPrimeCreateVATBundleFactory (UE 5.6 FNewAssetContextMenu registers category
+		// submenus with NAME_None, so no UToolMenus extension hook exists for that submenu).
+
 		UToolMenu* Assets = UToolMenus::Get()->ExtendMenu(TEXT("ContentBrowser.AssetContextMenu"));
-		Assets->AddDynamicSection(TEXT("FluxPrimeRegistration"), FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
+		FToolMenuSection& FluxPrimeSection = Assets->FindOrAddSection(
+			TEXT("FluxPrime"),
+			TAttribute<FText>(),
+			FToolMenuInsert(TEXT("GetAssetActions"), EToolMenuInsertType::After));
+		FluxPrimeSection.AddDynamicEntry(TEXT("FluxPrimeAssetSubMenu"), FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
 		{
-			const auto* Context = Menu->FindContext<UContentBrowserAssetContextMenuContext>();
-			if (!Context || Context->SelectedAssets.Num() != 1) return;
-			const FAssetData Asset = Context->SelectedAssets[0];
-			UClass* Class = Asset.GetClass();
-			if (!Class || !Class->IsChildOf(UFluxPrimeBaseEntityConfiguration::StaticClass())) return;
-			for (const auto& Profile : GetDefault<UFluxPrimeEditorSettings>()->Profiles)
+			const UContentBrowserAssetContextMenuContext* Context = InSection.FindContext<UContentBrowserAssetContextMenuContext>();
+			if (!Context || Context->SelectedAssets.Num() != 1)
 			{
-				Menu->FindOrAddSection(TEXT("FluxPrime")).AddMenuEntry(Profile.ProfileName,
-					FText::FromString(TEXT("Register to Catalog: ") + Profile.ProfileName.ToString()),
-					FText::FromString(TEXT("Choose pool capacity, validate, then register.")), FSlateIcon(),
-					FUIAction(FExecuteAction::CreateLambda([Asset, Profile]()
-					{
-						OpenRegistrationDialog(Cast<UFluxPrimeBaseEntityConfiguration>(Asset.GetAsset()),
-							[Profile] { return FFluxPrimeConfigurationResolver::ResolveProfile(Profile); }, {});
-					})));
+				return;
 			}
-		}));
-		Assets->AddDynamicSection(TEXT("FluxPrimeVATActions"), FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
-		{
-			const auto* Context = Menu->FindContext<UContentBrowserAssetContextMenuContext>();
-			if (!Context || Context->SelectedAssets.Num() != 1) return;
+
 			const FAssetData Asset = Context->SelectedAssets[0];
-			UClass* Class = Asset.GetClass();
-			if (!Class || !Class->IsChildOf(UFluxPrimeAnimationData::StaticClass())) return;
-			FToolMenuSection& VATSection = Menu->FindOrAddSection(TEXT("FluxPrime"));
-			VATSection.AddMenuEntry(TEXT("FluxPrimeBakeVAT"),
-				FText::FromString(TEXT("Bake VAT")),
-				FText::FromString(TEXT("Configure lightmap UVs, bake VAT textures, sync clip frame ranges, and update target Material Instances.")),
-				FSlateIcon(),
-				FUIAction(FExecuteAction::CreateLambda([Asset]()
+			const UClass* AssetClass = Asset.GetClass(EResolveClass::No);
+			if (!AssetClass)
+			{
+				return;
+			}
+
+			const bool bIsAnimationData = AssetClass->IsChildOf(UFluxPrimeAnimationData::StaticClass());
+			const bool bIsEntityConfig = AssetClass->IsChildOf(UFluxPrimeBaseEntityConfiguration::StaticClass());
+			const UFluxPrimeEditorSettings* Settings = bIsEntityConfig ? GetDefault<UFluxPrimeEditorSettings>() : nullptr;
+			const bool bHasRegistrationProfiles = Settings && !Settings->Profiles.IsEmpty();
+
+			if (!bIsAnimationData && !bHasRegistrationProfiles)
+			{
+				return;
+			}
+
+			InSection.AddSubMenu(
+				TEXT("FluxPrimeSubMenu"),
+				FText::FromString(TEXT("fluxPrime")),
+				FText::FromString(TEXT("fluxPrime authoring and VAT actions.")),
+				FNewToolMenuDelegate::CreateLambda([Asset, bIsAnimationData, bHasRegistrationProfiles](UToolMenu* SubMenu)
 				{
-					UFluxPrimeAnimationData* AnimationData = Cast<UFluxPrimeAnimationData>(Asset.GetAsset());
-					const FFluxPrimeVATBakeResult BakeResult = FFluxPrimeVATBakeService::BakeVAT(
-						AnimationData,
-						FFluxPrimeVATBakeOptions::FromSettings());
-					ShowBakeResult(BakeResult);
-				})));
-			VATSection.AddMenuEntry(TEXT("FluxPrimeBuildAndBakeVATLODs"),
-				FText::FromString(TEXT("Build & Bake VAT LODs")),
-				FText::FromString(TEXT("Build StaticMesh LODs, provision VAT/LOD<n>/ assets, wire per-LOD Material Slots, and bake Bone-mode VAT per LOD (falls back to single-LOD Bake VAT when LODSettings is empty). Note: the current automation version only supports 1 material per model.")),
-				FSlateIcon(),
-				FUIAction(FExecuteAction::CreateLambda([Asset]()
-				{
-					UFluxPrimeAnimationData* AnimationData = Cast<UFluxPrimeAnimationData>(Asset.GetAsset());
-					FFluxPrimeVATLODResult LODResult;
-					if (RunBuildAndBakeVATLODsWithPrompt(AnimationData, LODResult))
+					FToolMenuSection& SubSection = SubMenu->FindOrAddSection(TEXT("FluxPrimeActions"));
+					if (bIsAnimationData)
 					{
-						ShowLODBakeResult(LODResult);
+						SubSection.AddMenuEntry(
+							TEXT("FluxPrimeBakeVAT"),
+							FText::FromString(TEXT("Bake VAT")),
+							FText::FromString(TEXT("Configure lightmap UVs, bake VAT textures, sync clip frame ranges, and update target Material Instances.")),
+							FSlateIcon(),
+							FUIAction(FExecuteAction::CreateLambda([Asset]()
+							{
+								UFluxPrimeAnimationData* AnimationData = Cast<UFluxPrimeAnimationData>(Asset.GetAsset());
+								const FFluxPrimeVATBakeResult BakeResult = FFluxPrimeVATBakeService::BakeVAT(
+									AnimationData,
+									FFluxPrimeVATBakeOptions::FromSettings());
+								ShowBakeResult(BakeResult);
+							})));
+						SubSection.AddMenuEntry(
+							TEXT("FluxPrimeBuildAndBakeVATLODs"),
+							FText::FromString(TEXT("Build & Bake VAT LODs")),
+							FText::FromString(TEXT("Build StaticMesh LODs, provision VAT/LOD<n>/ assets, wire per-LOD Material Slots, and bake Bone-mode VAT per LOD (falls back to single-LOD Bake VAT when LODSettings is empty). Note: the current automation version only supports 1 material per model.")),
+							FSlateIcon(),
+							FUIAction(FExecuteAction::CreateLambda([Asset]()
+							{
+								UFluxPrimeAnimationData* AnimationData = Cast<UFluxPrimeAnimationData>(Asset.GetAsset());
+								FFluxPrimeVATLODResult LODResult;
+								if (RunBuildAndBakeVATLODsWithPrompt(AnimationData, LODResult))
+								{
+									ShowLODBakeResult(LODResult);
+								}
+							})));
 					}
-				})));
+
+					if (bHasRegistrationProfiles)
+					{
+						if (const UFluxPrimeEditorSettings* CurrentSettings = GetDefault<UFluxPrimeEditorSettings>())
+						{
+							for (const FFluxPrimeAuthoringProfile& Profile : CurrentSettings->Profiles)
+							{
+								SubSection.AddMenuEntry(
+									Profile.ProfileName,
+									FText::FromString(TEXT("Register to Catalog: ") + Profile.ProfileName.ToString()),
+									FText::FromString(TEXT("Choose pool capacity, validate, then register.")),
+									FSlateIcon(),
+									FUIAction(FExecuteAction::CreateLambda([Asset, Profile]()
+									{
+										OpenRegistrationDialog(
+											Cast<UFluxPrimeBaseEntityConfiguration>(Asset.GetAsset()),
+											[Profile] { return FFluxPrimeConfigurationResolver::ResolveProfile(Profile); },
+											{});
+									})));
+							}
+						}
+					}
+				}));
 		}));
 	}
 	void Unregister() { UToolMenus::UnregisterOwner(TEXT("FluxPrimeAuthoring")); }

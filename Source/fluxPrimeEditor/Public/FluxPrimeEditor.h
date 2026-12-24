@@ -24,5 +24,6 @@ public:
 	static bool IsAvailable();
 
 private:
+	FName DataConfigEditorStructName = NAME_None;
 	bool bCustomizationsRegistered = false;
 };

@@ -1,4 +1,5 @@
 #include "Authoring/FluxPrimeAssetFactory.h"
+#include "Authoring/FluxPrimeAuthoringMenus.h"
 #include "Settings/FluxPrimeEditorSettings.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
@@ -50,3 +51,74 @@ UFluxPrimeCatalogFactory::UFluxPrimeCatalogFactory() { SupportedClass = UFluxPri
 UFluxPrimeEntityFactory::UFluxPrimeEntityFactory() { SupportedClass = UFluxPrimeEntityConfiguration::StaticClass(); Submenu = TEXT("Entity"); }
 UFluxPrimeEntityStateFactory::UFluxPrimeEntityStateFactory() { SupportedClass = UFluxPrimeStateConfiguration::StaticClass(); Submenu = TEXT("Entity"); }
 UFluxPrimeVATFactory::UFluxPrimeVATFactory() { SupportedClass = UFluxPrimeAnimationData::StaticClass(); Submenu = TEXT("Entity"); }
+
+UFluxPrimeWorkflowFactory::UFluxPrimeWorkflowFactory()
+{
+	bCreateNew = true;
+	bEditAfterNew = false;
+	bEditorImport = false;
+	ImportPriority = -1;
+}
+
+uint32 UFluxPrimeWorkflowFactory::GetMenuCategories() const
+{
+	return UFluxPrimeAssetFactory::Category;
+}
+
+const TArray<FText>& UFluxPrimeWorkflowFactory::GetMenuCategorySubMenus() const
+{
+	static const TArray<FText> WorkflowSubmenus = {
+		NSLOCTEXT("FluxPrime", "WorkflowsSubmenu", "Workflows")
+	};
+	return WorkflowSubmenus;
+}
+
+UObject* UFluxPrimeWorkflowFactory::FactoryCreateNew(UClass* Class, UObject* Parent, FName Name,
+	EObjectFlags Flags, UObject* Context, FFeedbackContext* Warn)
+{
+	return nullptr;
+}
+
+UFluxPrimeCreateEntityDraftFactory::UFluxPrimeCreateEntityDraftFactory()
+{
+	SupportedClass = UFluxPrimeEntityConfiguration::StaticClass();
+}
+
+FText UFluxPrimeCreateEntityDraftFactory::GetDisplayName() const
+{
+	return NSLOCTEXT("FluxPrime", "CreateEntityDraftFactory", "Create Entity Draft");
+}
+
+FText UFluxPrimeCreateEntityDraftFactory::GetToolTip() const
+{
+	return NSLOCTEXT("FluxPrime", "CreateEntityDraftFactoryTooltip",
+		"Create unregistered State, Identity and optional VAT bundle assets.");
+}
+
+bool UFluxPrimeCreateEntityDraftFactory::ConfigureProperties()
+{
+	FluxPrimeAuthoringMenus::OpenDraftDialog({});
+	return false;
+}
+
+UFluxPrimeCreateVATBundleFactory::UFluxPrimeCreateVATBundleFactory()
+{
+	SupportedClass = UFluxPrimeAnimationData::StaticClass();
+}
+
+FText UFluxPrimeCreateVATBundleFactory::GetDisplayName() const
+{
+	return NSLOCTEXT("FluxPrime", "CreateVATBundleFactory", "Create VAT Bundle");
+}
+
+FText UFluxPrimeCreateVATBundleFactory::GetToolTip() const
+{
+	return NSLOCTEXT("FluxPrime", "CreateVATBundleFactoryTooltip",
+		"Create Animation DataAsset, shared BonePosition/BoneRotation textures in VAT/, and LOD0 BoneWeight + Material Instance in VAT/LOD0/.");
+}
+
+bool UFluxPrimeCreateVATBundleFactory::ConfigureProperties()
+{
+	FluxPrimeAuthoringMenus::OpenVATBundleDialog({});
+	return false;
+}

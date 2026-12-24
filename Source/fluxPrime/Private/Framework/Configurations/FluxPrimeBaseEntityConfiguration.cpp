@@ -3,6 +3,11 @@
 #include "Framework/Configurations/FluxPrimeBaseEntityConfiguration.h"
 
 #include "Engine/StaticMesh.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
+#include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 
 namespace
 {
@@ -80,4 +85,98 @@ void UFluxPrimeBaseEntityConfiguration::ValidateConfiguration(const FFluxPrimeCo
 
 void UFluxPrimeBaseEntityConfiguration::GetConfigurationFacts(FFluxPrimeEntityFacts& Out) const
 {
+}
+
+TArray<FFluxPrimeBPConfigReference> UFluxPrimeBaseEntityConfiguration::GetConfigurationReferencesBP() const
+{
+	TArray<FFluxPrimeConfigReference> References;
+	GetConfigurationReferences(References);
+
+	TArray<FFluxPrimeBPConfigReference> Result;
+	Result.Reserve(References.Num());
+	for (const FFluxPrimeConfigReference& Reference : References)
+	{
+		Result.Add(FluxPrimeBlueprintCapabilities::ToBPReference(Reference));
+	}
+	return Result;
+}
+
+bool UFluxPrimeBaseEntityConfiguration::SetConfigurationReferenceBP(const FName Slot, UObject* Asset,
+	FString& OutError)
+{
+	OutError.Reset();
+
+#if WITH_EDITOR
+	// Capture pre-change state for any active undo transaction without dirtying the package on failure.
+	Modify(false);
+#endif
+
+	const bool bSuccess = SetConfigurationReference(Slot, Asset, OutError);
+
+#if WITH_EDITOR
+	if (bSuccess)
+	{
+		MarkPackageDirty();
+	}
+#endif
+
+	return bSuccess;
+}
+
+FFluxPrimeBPGlobalTagSnapshot UFluxPrimeBaseEntityConfiguration::GetGlobalTagsBP() const
+{
+	FFluxPrimeGlobalTagSnapshot Snapshot;
+	GetGlobalTags(Snapshot);
+	return FluxPrimeBlueprintCapabilities::ToBPGlobalTagSnapshot(Snapshot);
+}
+
+bool UFluxPrimeBaseEntityConfiguration::ValidateConfigurationBP(const FFluxPrimeBPConfigurationView& View,
+	const EFluxPrimeBPValidationPass Pass, TArray<FFluxPrimeBPConfigDiagnostic>& OutDiagnostics) const
+{
+	OutDiagnostics.Reset();
+
+	FFluxPrimeConfigurationView NativeView;
+	NativeView.ManagerConfiguration = View.ManagerConfiguration.Get();
+	NativeView.SystemsConfiguration = View.SystemsConfiguration.Get();
+	NativeView.DataStoreConfiguration = View.DataStoreConfiguration.Get();
+	NativeView.EntityCatalog = View.EntityCatalog.Get();
+	NativeView.DebugConfiguration = View.DebugConfiguration.Get();
+	NativeView.Domain = View.Domain;
+	NativeView.Role = FluxPrimeBlueprintCapabilities::FromBPRole(View.Role);
+	NativeView.GlobalTags = FluxPrimeBlueprintCapabilities::FromBPGlobalTagSnapshot(View.GlobalTags);
+
+	FFluxPrimeCatalogCandidate NativeCandidate;
+	if (View.bHasCandidate)
+	{
+		NativeCandidate.Identity = View.Candidate.Identity.Get();
+		NativeCandidate.Ordinal = View.Candidate.Ordinal;
+		NativeCandidate.PoolCapacity = View.Candidate.PoolCapacity;
+		NativeCandidate.SourceCatalog = View.Candidate.SourceCatalog;
+		NativeCandidate.IdentityOwner = View.Candidate.IdentityOwner;
+		NativeCandidate.FieldPrefix = View.Candidate.FieldPrefix;
+		NativeView.Candidate = &NativeCandidate;
+	}
+
+	TArray<FFluxPrimeConfigDiagnostic> NativeDiagnostics;
+	ValidateConfiguration(NativeView, FluxPrimeBlueprintCapabilities::FromBPValidationPass(Pass), NativeDiagnostics);
+
+	bool bIsValid = true;
+	OutDiagnostics.Reserve(NativeDiagnostics.Num());
+	for (const FFluxPrimeConfigDiagnostic& Diagnostic : NativeDiagnostics)
+	{
+		if (Diagnostic.Severity == EFluxPrimeConfigSeverity::Error)
+		{
+			bIsValid = false;
+		}
+		OutDiagnostics.Add(FluxPrimeBlueprintCapabilities::ToBPDiagnostic(Diagnostic));
+	}
+
+	return bIsValid;
+}
+
+FFluxPrimeBPEntityFacts UFluxPrimeBaseEntityConfiguration::GetConfigurationFactsBP() const
+{
+	FFluxPrimeEntityFacts Facts;
+	GetConfigurationFacts(Facts);
+	return FluxPrimeBlueprintCapabilities::ToBPEntityFacts(Facts);
 }

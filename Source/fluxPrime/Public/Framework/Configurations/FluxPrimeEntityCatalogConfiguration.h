@@ -7,7 +7,7 @@
 #include "Engine/DataAsset.h"
 #include "FluxPrimeEntityCatalogConfiguration.generated.h"
 
-UCLASS()
+UCLASS(BlueprintType)
 class FLUXPRIME_API UFluxPrimeEntityCatalogConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()

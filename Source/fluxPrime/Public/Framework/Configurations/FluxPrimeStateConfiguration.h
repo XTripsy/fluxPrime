@@ -10,7 +10,7 @@
 /**
  * 
  */
-UCLASS()
+UCLASS(BlueprintType)
 class FLUXPRIME_API UFluxPrimeStateConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()

@@ -89,10 +89,10 @@ struct FLUXPRIME_API FFluxPrimeAnimationNotify
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	FGameplayTag AnimationNotifyTag;
 
-	UPROPERTY(EditAnywhere)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	int32 AnimationNotifyFrame = 0;
 };
 
@@ -204,7 +204,7 @@ struct FLUXPRIME_API FFluxPrimeAnimationDefinition
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	FGameplayTag StateTag;
 
 	UPROPERTY(EditAnywhere)
@@ -216,10 +216,10 @@ struct FLUXPRIME_API FFluxPrimeAnimationDefinition
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
 	int32 AnimationEndFrame = 0;
 
-	UPROPERTY(EditAnywhere)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	bool AnimationForceNotify = false;
 
 	/** Authored notify list. Unbounded; the runtime compiles it into a flat table. */
-	UPROPERTY(EditAnywhere, Category = "Notify")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Notify")
 	TArray<FFluxPrimeAnimationNotify> Notifies;
 };

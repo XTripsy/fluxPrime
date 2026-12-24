@@ -11,7 +11,7 @@
 /**
  * 
  */
-UCLASS()
+UCLASS(BlueprintType)
 class FLUXPRIME_API UFluxPrimeSystemsConfiguration : public UPrimaryDataAsset
 {
 	GENERATED_BODY()

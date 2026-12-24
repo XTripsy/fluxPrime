@@ -73,7 +73,7 @@ public:
 	void SyncDataAnimationsFromClips(TArray<int32>* OutOutOfRangeEntries = nullptr);
 #endif
 
-	UPROPERTY(EditAnywhere, Category = "Animation")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animation")
 	TArray<FFluxPrimeAnimationDefinition> DataAnimations;
 
 #if WITH_EDITORONLY_DATA
