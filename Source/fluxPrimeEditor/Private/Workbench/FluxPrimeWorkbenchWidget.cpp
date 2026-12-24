@@ -19,6 +19,7 @@
 #include "IDetailsView.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/MessageDialog.h"
+#include "PropertyCustomizationHelpers.h"
 #include "PropertyEditorModule.h"
 #include "SDropTarget.h"
 #include "Serialization/JsonReader.h"
@@ -620,16 +621,17 @@ namespace FluxPrimeWorkbench
 		}
 		Configs->ClearChildren();
 		Configs->AddSlot()
+		.Padding(FMargin(2.0f, 2.0f, 2.0f, 6.0f))
 		[
 			SNew(STextBlock)
 			.AutoWrapText(true)
-			.Text(FText::FromString(TEXT("Workspace configs: drop Manager, DataStore, Systems, Debug or Catalog assets here.")))
+			.Text(FText::FromString(TEXT("Workspace configs: drop or pick Module, DataStore, Systems, Debug or Catalog assets.")))
 		];
-		AddConfigSlot(Configs, TEXT("Module"), Session->ModuleConfig.Get(), [this] { Session->ModuleConfig.Reset(); });
-		AddConfigSlot(Configs, TEXT("DataStore"), Session->ResolveEffectiveDataStore(), [this] { Session->DataStoreOverride.Reset(); });
-		AddConfigSlot(Configs, TEXT("Systems"), Session->ResolveEffectiveSystemsConfig(), [this] { Session->SystemsConfigOverride.Reset(); });
-		AddConfigSlot(Configs, TEXT("Debug"), Session->DebugConfig.Get(), [this] { Session->DebugConfig.Reset(); });
-		AddConfigSlot(Configs, TEXT("Catalog"), Session->TargetCatalog.Get(), [this] { Session->TargetCatalog.Reset(); });
+		AddConfigSlot(Configs, TEXT("Module"), EFluxPrimeConfigSlot::Module);
+		AddConfigSlot(Configs, TEXT("DataStore"), EFluxPrimeConfigSlot::DataStore);
+		AddConfigSlot(Configs, TEXT("Systems"), EFluxPrimeConfigSlot::Systems);
+		AddConfigSlot(Configs, TEXT("Debug"), EFluxPrimeConfigSlot::Debug);
+		AddConfigSlot(Configs, TEXT("Catalog"), EFluxPrimeConfigSlot::Catalog);
 	}
 
 	void SWorkbench::FillCatalog()
@@ -987,39 +989,178 @@ namespace FluxPrimeWorkbench
 		return Session->ResolveContext();
 	}
 
-	void SWorkbench::AddConfigSlot(TSharedPtr<SScrollBox> Into, const TCHAR* Label, UObject* Asset, TFunction<void()> Clear)
+	void SWorkbench::AddConfigSlot(TSharedPtr<SScrollBox> Into, const TCHAR* Label, const EFluxPrimeConfigSlot Slot)
 	{
-		TWeakObjectPtr<UObject> WeakAsset = Asset;
+		const FString LabelStr(Label);
+		UClass* const AllowedClass = FFluxPrimeWorkbenchSession::GetAllowedClassForConfigSlot(Slot);
+
 		Into->AddSlot()
+		.Padding(FMargin(2.0f, 2.0f))
 		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(1)
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
 			[
-				SNew(SButton)
-				.Text(FText::FromString(FString::Printf(TEXT("%s: %s"), Label, Asset ? *Asset->GetName() : TEXT("None"))))
-				.IsEnabled(Asset != nullptr)
-				.OnClicked_Lambda([this, WeakAsset]
-				{
-					InspectAsset(WeakAsset.Get());
-					return FReply::Handled();
-				})
-			]
-			+ SHorizontalBox::Slot().AutoWidth()
-			[
-				SNew(SButton)
-				.Text(FText::FromString(TEXT("Clear")))
-				.ToolTipText(FText::FromString(TEXT("Clear this explicit slot. DataStore and Systems fall back to the loaded Manager.")))
-				.OnClicked_Lambda([this, WeakAsset, Clear]()
-				{
-					if (WeakAsset.IsValid() && Session->ActiveInspectedObject == WeakAsset)
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(0.0f, 0.0f, 4.0f, 0.0f))
+				[
+					SNew(SBox)
+					.MinDesiredWidth(72.0f)
+					[
+						SNew(SButton)
+						.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
+						.ContentPadding(FMargin(4.0f, 2.0f))
+						.IsEnabled_Lambda([this, Slot]
+						{
+							return Session.IsValid() && Session->GetEffectiveConfigSlotAsset(Slot) != nullptr;
+						})
+						.ToolTipText_Lambda([this, Slot, LabelStr]
+						{
+							const UObject* Effective = Session.IsValid() ? Session->GetEffectiveConfigSlotAsset(Slot) : nullptr;
+							if (!Effective)
+							{
+								return FText::FromString(FString::Printf(TEXT("No %s config assigned."), *LabelStr));
+							}
+							if (Session->IsConfigSlotInherited(Slot))
+							{
+								return FText::FromString(FString::Printf(
+									TEXT("Inherited from Module (%s). Click to inspect in Workbench Details."),
+									*Effective->GetName()));
+							}
+							return FText::FromString(FString::Printf(
+								TEXT("Click to inspect %s in Workbench Details."), *Effective->GetName()));
+						})
+						.OnClicked_Lambda([this, Slot]
+						{
+							if (Session.IsValid())
+							{
+								if (UObject* Effective = Session->GetEffectiveConfigSlotAsset(Slot))
+								{
+									InspectAsset(Effective);
+								}
+							}
+							return FReply::Handled();
+						})
+						[
+							SNew(STextBlock)
+							.Text(FText::FromString(LabelStr))
+							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+						]
+					]
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SObjectPropertyEntryBox)
+					.AllowedClass(AllowedClass)
+					.DisplayThumbnail(false)
+					.DisplayCompactSize(true)
+					.AllowClear(true)
+					.EnableContentPicker(true)
+					.DisplayBrowse(true)
+					.DisplayUseSelected(false)
+					.IsEnabled_Lambda([] { return !IsPIE(); })
+					.ToolTipText_Lambda([this, Slot, LabelStr]
 					{
-						InspectAsset(nullptr);
-					}
-					Clear();
-					Session->OnSessionChanged.Broadcast();
-					Refresh();
-					return FReply::Handled();
+						if (Session.IsValid() && Session->IsConfigSlotInherited(Slot))
+						{
+							const UObject* Effective = Session->GetEffectiveConfigSlotAsset(Slot);
+							return FText::FromString(FString::Printf(
+								TEXT("Inherited from Module (%s). Pick an asset to set an explicit override."),
+								Effective ? *Effective->GetName() : TEXT("None")));
+						}
+						return FText::FromString(FString::Printf(TEXT("Pick or drop a %s asset."), *LabelStr));
+					})
+					.ObjectPath_Lambda([this, Slot]() -> FString
+					{
+						const UObject* Effective = Session.IsValid() ? Session->GetEffectiveConfigSlotAsset(Slot) : nullptr;
+						return Effective ? Effective->GetPathName() : FString();
+					})
+					.OnObjectChanged_Lambda([this, Slot](const FAssetData& AssetData)
+					{
+						if (IsPIE() || !Session.IsValid())
+						{
+							return;
+						}
+
+						UObject* const PrevEffective = Session->GetEffectiveConfigSlotAsset(Slot);
+						UObject* const NewAsset = AssetData.IsValid() ? AssetData.GetAsset() : nullptr;
+
+						if (NewAsset)
+						{
+							if (Session->SetConfigSlotAsset(Slot, NewAsset))
+							{
+								Refresh();
+								InspectAsset(NewAsset);
+							}
+							return;
+						}
+
+						const bool bWasInspectingCleared = PrevEffective && Session->ActiveInspectedObject.Get() == PrevEffective;
+						Session->SetConfigSlotAsset(Slot, nullptr);
+						UObject* const NextEffective = Session->GetEffectiveConfigSlotAsset(Slot);
+						if (bWasInspectingCleared)
+						{
+							InspectAsset(NextEffective);
+						}
+						Refresh();
+					})
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(2.0f, 0.0f, 0.0f, 0.0f))
+				[
+					SNew(SButton)
+					.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
+					.ContentPadding(FMargin(4.0f, 2.0f))
+					.IsEnabled_Lambda([this, Slot]
+					{
+						return !IsPIE() && Session.IsValid() && Session->GetExplicitConfigSlotAsset(Slot) != nullptr;
+					})
+					.ToolTipText(FText::FromString(TEXT("Clear this explicit slot. DataStore and Systems fall back to the loaded Module.")))
+					.OnClicked_Lambda([this, Slot]
+					{
+						if (IsPIE() || !Session.IsValid())
+						{
+							return FReply::Handled();
+						}
+						UObject* const PrevEffective = Session->GetEffectiveConfigSlotAsset(Slot);
+						const bool bWasInspectingCleared = PrevEffective && Session->ActiveInspectedObject.Get() == PrevEffective;
+						Session->SetConfigSlotAsset(Slot, nullptr);
+						UObject* const NextEffective = Session->GetEffectiveConfigSlotAsset(Slot);
+						if (bWasInspectingCleared)
+						{
+							InspectAsset(NextEffective);
+						}
+						Refresh();
+						return FReply::Handled();
+					})
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(TEXT("X")))
+						.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
+					]
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(FMargin(76.0f, 0.0f, 0.0f, 0.0f))
+			[
+				SNew(STextBlock)
+				.Visibility_Lambda([this, Slot]
+				{
+					return (Session.IsValid() && Session->IsConfigSlotInherited(Slot))
+						? EVisibility::Visible
+						: EVisibility::Collapsed;
 				})
+				.Text(FText::FromString(TEXT("Inherited from Module")))
+				.Font(FCoreStyle::GetDefaultFontStyle("Italic", 8))
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 			]
 		];
 	}

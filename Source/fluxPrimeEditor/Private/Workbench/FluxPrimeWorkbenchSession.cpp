@@ -115,3 +115,73 @@ void FFluxPrimeWorkbenchSession::PopulateFromManagerConfig(UFluxPrimeModuleConfi
 	ModuleConfig.Reset();
 	OnSessionChanged.Broadcast();
 }
+
+UClass* FFluxPrimeWorkbenchSession::GetAllowedClassForConfigSlot(const EFluxPrimeConfigSlot Slot)
+{
+	switch (Slot)
+	{
+	case EFluxPrimeConfigSlot::Module:    return UFluxPrimeModuleConfiguration::StaticClass();
+	case EFluxPrimeConfigSlot::DataStore: return UFluxPrimeDataStoreConfiguration::StaticClass();
+	case EFluxPrimeConfigSlot::Systems:   return UFluxPrimeSystemsConfiguration::StaticClass();
+	case EFluxPrimeConfigSlot::Debug:     return UFluxPrimeDebugConfiguration::StaticClass();
+	case EFluxPrimeConfigSlot::Catalog:   return UFluxPrimeEntityCatalogConfiguration::StaticClass();
+	default:                              return nullptr;
+	}
+}
+
+UObject* FFluxPrimeWorkbenchSession::GetEffectiveConfigSlotAsset(const EFluxPrimeConfigSlot Slot) const
+{
+	switch (Slot)
+	{
+	case EFluxPrimeConfigSlot::Module:    return ModuleConfig.Get();
+	case EFluxPrimeConfigSlot::DataStore: return ResolveEffectiveDataStore();
+	case EFluxPrimeConfigSlot::Systems:   return ResolveEffectiveSystemsConfig();
+	case EFluxPrimeConfigSlot::Debug:     return DebugConfig.Get();
+	case EFluxPrimeConfigSlot::Catalog:   return TargetCatalog.Get();
+	default:                              return nullptr;
+	}
+}
+
+UObject* FFluxPrimeWorkbenchSession::GetExplicitConfigSlotAsset(const EFluxPrimeConfigSlot Slot) const
+{
+	switch (Slot)
+	{
+	case EFluxPrimeConfigSlot::Module:    return ModuleConfig.Get();
+	case EFluxPrimeConfigSlot::DataStore: return DataStoreOverride.Get();
+	case EFluxPrimeConfigSlot::Systems:   return SystemsConfigOverride.Get();
+	case EFluxPrimeConfigSlot::Debug:     return DebugConfig.Get();
+	case EFluxPrimeConfigSlot::Catalog:   return TargetCatalog.Get();
+	default:                              return nullptr;
+	}
+}
+
+bool FFluxPrimeWorkbenchSession::IsConfigSlotInherited(const EFluxPrimeConfigSlot Slot) const
+{
+	return GetExplicitConfigSlotAsset(Slot) == nullptr && GetEffectiveConfigSlotAsset(Slot) != nullptr;
+}
+
+bool FFluxPrimeWorkbenchSession::SetConfigSlotAsset(const EFluxPrimeConfigSlot Slot, UObject* Asset)
+{
+	if (Asset)
+	{
+		const UClass* AllowedClass = GetAllowedClassForConfigSlot(Slot);
+		if (!AllowedClass || !Asset->IsA(AllowedClass))
+		{
+			return false;
+		}
+		return AddAsset(Asset);
+	}
+
+	switch (Slot)
+	{
+	case EFluxPrimeConfigSlot::Module:    ModuleConfig.Reset(); break;
+	case EFluxPrimeConfigSlot::DataStore: DataStoreOverride.Reset(); break;
+	case EFluxPrimeConfigSlot::Systems:   SystemsConfigOverride.Reset(); break;
+	case EFluxPrimeConfigSlot::Debug:     DebugConfig.Reset(); break;
+	case EFluxPrimeConfigSlot::Catalog:   TargetCatalog.Reset(); break;
+	default:                              return false;
+	}
+
+	OnSessionChanged.Broadcast();
+	return true;
+}

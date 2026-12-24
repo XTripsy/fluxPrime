@@ -15,6 +15,7 @@ class SScrollBox;
 class STextBlock;
 class UFluxPrimeAnimationData;
 class UFluxPrimeBaseEntityConfiguration;
+enum class EFluxPrimeConfigSlot : uint8;
 struct FFluxPrimeWorkbenchSession;
 
 namespace FluxPrimeWorkbench
@@ -81,7 +82,7 @@ namespace FluxPrimeWorkbench
 
 		TSharedRef<SWidget> MakeDropZone(bool bConfigs, TSharedRef<SWidget> Content);
 		FFluxPrimeResolvedProfile ResolveContext() const;
-		void AddConfigSlot(TSharedPtr<SScrollBox> Into, const TCHAR* Label, UObject* Asset, TFunction<void()> Clear);
+		void AddConfigSlot(TSharedPtr<SScrollBox> Into, const TCHAR* Label, EFluxPrimeConfigSlot Slot);
 		static bool AcceptsClass(const UClass* Class, bool bConfigs);
 		bool IsSessionRelevant(const UObject* Object) const;
 		void RefreshSessionDetails();
