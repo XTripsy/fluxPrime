@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/World.h"
 #include "fluxPrime.h"
 #include "Framework/Systems/FluxPrimeSystemInitContext.h"
 #include "Generics/Systems/Animation/FluxPrimeBaseAnimationNotifySystem.h"
@@ -19,6 +20,7 @@ public:
 	void Initialized(const FFluxPrimeNotifyInitContext& Context)
 	{
 		NotifyExecutors.Reset();
+		BlockedNotifyIDs.Reset();
 		FailedNotifyInitCount = 0;
 
 		if (!Context.DataStores)
@@ -31,16 +33,35 @@ public:
 		IsAllDataValid = true;
 		NotifyExecutors.Reserve(NotifyFragments.Num());
 
+		const bool bAuthority = Context.bHasAuthority && (!Context.World || Context.World->GetNetMode() != NM_Client);
+
 		for (int32 FragmentIndex = 0; FragmentIndex < NotifyFragments.Num(); ++FragmentIndex)
 		{
 			FInstancedStruct& Fragment = NotifyFragments[FragmentIndex];
-			const int32 ExecutorIndex = RegisterNotifyGeneric(Fragment);
-			if (ExecutorIndex == INDEX_NONE)
+			const FFluxPrimeNotifyBase* NotifyPreview = Fragment.GetPtr<FFluxPrimeNotifyBase>();
+			if (!NotifyPreview)
 			{
 				UE_LOG(LogFluxPrime, Warning,
 					TEXT("ANIMATION NOTIFY SYSTEM :: skipped fragment at index %d: struct '%s' does not derive from FFluxPrimeNotifyBase."),
 					FragmentIndex,
 					Fragment.GetScriptStruct() ? *Fragment.GetScriptStruct()->GetName() : TEXT("null"));
+				continue;
+			}
+
+			if (!bAuthority && NotifyPreview->GetAnimationAuthorityPolicy() == EFluxPrimeAnimationAuthorityPolicy::Gameplay)
+			{
+				const int32 BlockedID = FFluxPrimeGlobalNotifyTable::FindNotifyID(
+					Context.GlobalNotifyTags, NotifyPreview->GetNotifyTag());
+				if (BlockedID != INDEX_NONE)
+				{
+					BlockedNotifyIDs.AddUnique(BlockedID);
+				}
+				continue;
+			}
+
+			const int32 ExecutorIndex = RegisterNotifyGeneric(Fragment);
+			if (ExecutorIndex == INDEX_NONE)
+			{
 				continue;
 			}
 
@@ -66,7 +87,36 @@ public:
 		NotifyContext.World = Context.World;
 		NotifyContext.DataStores = Context.DataStores;
 		NotifyContext.GlobalNotifyTags = Context.GlobalNotifyTags;
+		NotifyContext.bHasAuthority = Context.bHasAuthority;
 		Initialized(NotifyContext);
+	}
+
+	virtual void ExecuteSystem(float DeltaTime, TArray<FFluxPrimeArchetypeDataStore>& DataStores) override
+	{
+		if (IsAllDataValid && !BlockedNotifyIDs.IsEmpty())
+		{
+			for (int32 StoreIndex = 0; StoreIndex < DataStores.Num(); ++StoreIndex)
+			{
+				FFluxPrimeArchetypeDataStore& DataStore = DataStores[StoreIndex];
+				FFluxPrimeWrapperInt32* SharedRequests =
+					const_cast<FFluxPrimeWrapperInt32*>(ResolveSharedRequestNotify(DataStore, StoreIndex));
+				if (!SharedRequests)
+				{
+					continue;
+				}
+
+				const int32 ActiveCount = DataStore.GetActiveEntityCount();
+				for (int32 Row = 0; Row < ActiveCount; ++Row)
+				{
+					if (BlockedNotifyIDs.Contains(SharedRequests[Row].ValueInt32))
+					{
+						SharedRequests[Row].ValueInt32 = INDEX_NONE;
+					}
+				}
+			}
+		}
+
+		FFluxPrimeBaseAnimationNotifySystem::ExecuteSystem(DeltaTime, DataStores);
 	}
 
 	virtual void GetConfigurationFacts(FFluxPrimeSystemFacts& Out) const override
@@ -74,19 +124,52 @@ public:
 		Out.bServer = AvailableOnLocalServer;
 		Out.bClient = AvailableOnLocalClient;
 
-		for (const FInstancedStruct& NotifyFragment : NotifyFragments)
+		for (int32 Index = 0; Index < NotifyFragments.Num(); ++Index)
 		{
+			const FInstancedStruct& NotifyFragment = NotifyFragments[Index];
 			const FFluxPrimeNotifyBase* Notify = NotifyFragment.GetPtr<FFluxPrimeNotifyBase>();
 			if (!Notify)
 			{
 				continue;
 			}
 
-			FFluxPrimeTagFact Fact;
-			Fact.Tag = Notify->GetNotifyTag();
-			Fact.Owner = NotifyFragment.GetScriptStruct() ? NotifyFragment.GetScriptStruct()->GetName() : FString();
-			Fact.Field = TEXT("NotifyFragments");
-			Out.ConsumedNotifyTags.Add(MoveTemp(Fact));
+			const FGameplayTag Tag = Notify->GetNotifyTag();
+			const FString Owner = NotifyFragment.GetScriptStruct() ? NotifyFragment.GetScriptStruct()->GetName() : FString();
+
+			FFluxPrimeTagFact ConsumedFact;
+			ConsumedFact.Tag = Tag;
+			ConsumedFact.Owner = Owner;
+			ConsumedFact.Field = TEXT("NotifyFragments");
+			Out.ConsumedNotifyTags.Add(MoveTemp(ConsumedFact));
+
+			const EFluxPrimeAnimationAuthorityPolicy Policy = Notify->GetAnimationAuthorityPolicy();
+			if (Policy == EFluxPrimeAnimationAuthorityPolicy::Unknown || !Tag.IsValid())
+			{
+				continue;
+			}
+
+			const bool bGameplay = Policy == EFluxPrimeAnimationAuthorityPolicy::Gameplay;
+			const FString PolicyField = FString::Printf(TEXT("NotifyFragments[%d].NotifyTag"), Index);
+
+			if (Out.bServer)
+			{
+				FFluxPrimeTagFact ServerFact;
+				ServerFact.Tag = Tag;
+				ServerFact.Owner = Owner;
+				ServerFact.Field = PolicyField;
+				ServerFact.Role = EFluxPrimeConfigRole::Server;
+				(bGameplay ? Out.GameplayNotifyTags : Out.CosmeticNotifyTags).Add(MoveTemp(ServerFact));
+			}
+
+			if (Out.bClient && !bGameplay)
+			{
+				FFluxPrimeTagFact ClientFact;
+				ClientFact.Tag = Tag;
+				ClientFact.Owner = Owner;
+				ClientFact.Field = PolicyField;
+				ClientFact.Role = EFluxPrimeConfigRole::Client;
+				Out.CosmeticNotifyTags.Add(MoveTemp(ClientFact));
+			}
 		}
 	}
 
@@ -107,5 +190,6 @@ public:
 	bool HasFailedNotifyInit() const { return FailedNotifyInitCount > 0; }
 
 private:
+	TArray<int32> BlockedNotifyIDs;
 	int32 FailedNotifyInitCount = 0;
 };

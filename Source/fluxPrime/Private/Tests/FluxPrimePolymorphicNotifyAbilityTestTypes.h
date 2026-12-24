@@ -27,6 +27,7 @@ public:
 	{
 		++InitCallCount;
 		bSawWorld = (Context.World != nullptr);
+		bSawAuthority = Context.bHasAuthority;
 		IsAllDataValid = true;
 		NotifyID = INDEX_NONE;
 		RequestNotifyDataIDs.Reset();
@@ -91,6 +92,11 @@ public:
 		Requests[IndexMember].ValueInt32 = INDEX_NONE;
 	}
 
+	virtual EFluxPrimeAnimationAuthorityPolicy GetAnimationAuthorityPolicy() const override
+	{
+		return PolicyOverride;
+	}
+
 	virtual void GetDataConsumers(TArray<FFluxPrimeDataConsumer>& Out) const override
 	{
 		if (DeclaredConsumerTag.IsValid())
@@ -125,10 +131,12 @@ public:
 	bool bExposeRequestDataID = true;
 	bool bEmitTestDiagnostic = false;
 
+	EFluxPrimeAnimationAuthorityPolicy PolicyOverride = EFluxPrimeAnimationAuthorityPolicy::Unknown;
 	int32 InitCallCount = 0;
 	int32 ExecuteCallCount = 0;
 	int32 MatchedCallCount = 0;
 	bool bSawWorld = false;
+	bool bSawAuthority = false;
 
 private:
 	TArray<int16> RequestNotifyDataIDs;

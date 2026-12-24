@@ -591,4 +591,179 @@ bool FFluxPrimePolymorphicAbilityAndSystemsModuleTest::RunTest(const FString& Pa
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimePolymorphicNotifyPolicyAndAuthorityTest,
+	"FluxPrime.Core.PolymorphicNotify.AuthorityPolicyFactsAndSuppression",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimePolymorphicNotifyPolicyAndAuthorityTest::RunTest(const FString& Parameters)
+{
+	// 1. Default FFluxPrimeNotifyBase fails closed with Unknown; SystemInitContext defaults are zero/false.
+	{
+		FFluxPrimeNotifyBase BaseNotify;
+		TestTrue(TEXT("Base notify policy defaults to Unknown"),
+			BaseNotify.GetAnimationAuthorityPolicy() == EFluxPrimeAnimationAuthorityPolicy::Unknown);
+
+		FFluxPrimeSystemInitContext DefaultSysContext;
+		TestFalse(TEXT("SystemInitContext.bHasAuthority defaults false"), DefaultSysContext.bHasAuthority);
+		TestFalse(TEXT("SystemInitContext.bNetworked defaults false"), DefaultSysContext.bNetworked);
+		TestFalse(TEXT("SystemInitContext.bReplicatedPlayback defaults false"), DefaultSysContext.bReplicatedPlayback);
+		TestEqual(TEXT("SystemInitContext.SessionSeed defaults 0"), DefaultSysContext.SessionSeed, 0u);
+		TestTrue(TEXT("SystemInitContext.NotifyFacts starts empty"),
+			DefaultSysContext.NotifyFacts.GameplayNotifyTags.IsEmpty()
+			&& DefaultSysContext.NotifyFacts.CosmeticNotifyTags.IsEmpty());
+	}
+
+	// 2. GetConfigurationFacts emits neutral GameplayNotifyTags / CosmeticNotifyTags by role; Unknown emits neither.
+	{
+		FFluxPrimeAnimationNotifySystem NotifySystem;
+		NotifySystem.AvailableOnLocalServer = true;
+		NotifySystem.AvailableOnLocalClient = true;
+
+		auto MakeNotifyFrag = [](FGameplayTag Tag, EFluxPrimeAnimationAuthorityPolicy Policy)
+		{
+			FInstancedStruct Frag;
+			Frag.InitializeAs<FFluxPrimeTestCustomNotify>();
+			auto& Notify = Frag.GetMutable<FFluxPrimeTestCustomNotify>();
+			Notify.SetNotifyTagForTest(Tag);
+			Notify.PolicyOverride = Policy;
+			Notify.RequestNotifyConfig = MakePolyNADataConfig(TagPolyNARequestNotify, FFluxPrimeWrapperInt32::StaticStruct());
+			Notify.CounterConfig = MakePolyNADataConfig(TagPolyNACounterA, FFluxPrimeWrapperInt32::StaticStruct());
+			return Frag;
+		};
+
+		NotifySystem.AddNotifyFragment(MakeNotifyFrag(TagPolyNANotifyUnregistered, EFluxPrimeAnimationAuthorityPolicy::Unknown));
+		NotifySystem.AddNotifyFragment(MakeNotifyFrag(TagPolyNANotifyAlpha, EFluxPrimeAnimationAuthorityPolicy::Cosmetic));
+		NotifySystem.AddNotifyFragment(MakeNotifyFrag(TagPolyNANotifyBeta, EFluxPrimeAnimationAuthorityPolicy::Gameplay));
+
+		FFluxPrimeSystemFacts Facts;
+		NotifySystem.GetConfigurationFacts(Facts);
+
+		TestEqual(TEXT("All 3 notifies reported as ConsumedNotifyTags"), Facts.ConsumedNotifyTags.Num(), 3);
+		if (TestEqual(TEXT("Only Gameplay notify emits 1 server GameplayNotifyTag"), Facts.GameplayNotifyTags.Num(), 1))
+		{
+			TestEqual(TEXT("Gameplay tag matches Beta"), Facts.GameplayNotifyTags[0].Tag, TagPolyNANotifyBeta.GetTag());
+			TestTrue(TEXT("Gameplay fact role is Server"), Facts.GameplayNotifyTags[0].Role == EFluxPrimeConfigRole::Server);
+			TestEqual(TEXT("Gameplay fact field points to index 2"),
+				Facts.GameplayNotifyTags[0].Field, FString(TEXT("NotifyFragments[2].NotifyTag")));
+		}
+		if (TestEqual(TEXT("Cosmetic notify emits Server + Client CosmeticNotifyTags"), Facts.CosmeticNotifyTags.Num(), 2))
+		{
+			TestEqual(TEXT("Server cosmetic tag matches Alpha"), Facts.CosmeticNotifyTags[0].Tag, TagPolyNANotifyAlpha.GetTag());
+			TestTrue(TEXT("First cosmetic role is Server"), Facts.CosmeticNotifyTags[0].Role == EFluxPrimeConfigRole::Server);
+			TestEqual(TEXT("Client cosmetic tag matches Alpha"), Facts.CosmeticNotifyTags[1].Tag, TagPolyNANotifyAlpha.GetTag());
+			TestTrue(TEXT("Second cosmetic role is Client"), Facts.CosmeticNotifyTags[1].Role == EFluxPrimeConfigRole::Client);
+			TestEqual(TEXT("Cosmetic fact field points to index 1"),
+				Facts.CosmeticNotifyTags[0].Field, FString(TEXT("NotifyFragments[1].NotifyTag")));
+		}
+
+		// Client-only system omits server gameplay facts and emits only Client cosmetic facts.
+		NotifySystem.AvailableOnLocalServer = false;
+		NotifySystem.AvailableOnLocalClient = true;
+		FFluxPrimeSystemFacts ClientFacts;
+		NotifySystem.GetConfigurationFacts(ClientFacts);
+		TestEqual(TEXT("Client-only system emits 0 GameplayNotifyTags"), ClientFacts.GameplayNotifyTags.Num(), 0);
+		if (TestEqual(TEXT("Client-only system emits 1 Client CosmeticNotifyTag"), ClientFacts.CosmeticNotifyTags.Num(), 1))
+		{
+			TestTrue(TEXT("Client-only cosmetic fact role is Client"),
+				ClientFacts.CosmeticNotifyTags[0].Role == EFluxPrimeConfigRole::Client);
+		}
+	}
+
+	// 3. InitializeSystem forwards bHasAuthority and suppresses Gameplay Tier-2 notifies when !bHasAuthority.
+	UWorld* TestWorld = CreatePolyNATestWorld();
+	TestNotNull(TEXT("Test world created"), TestWorld);
+
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	Stores.SetNum(1);
+	Stores[0].SetTotalEntityCount(2);
+	Stores[0].SetActiveEntityCount(2);
+	auto* Req = AddPolyNABuffer<FFluxPrimeWrapperInt32>(Stores[0], TagPolyNARequestNotify, FFluxPrimeWrapperInt32::StaticStruct(), 2);
+	auto* CounterA = AddPolyNABuffer<FFluxPrimeWrapperInt32>(Stores[0], TagPolyNACounterA, FFluxPrimeWrapperInt32::StaticStruct(), 2);
+	auto* CounterB = AddPolyNABuffer<FFluxPrimeWrapperInt32>(Stores[0], TagPolyNACounterB, FFluxPrimeWrapperInt32::StaticStruct(), 2);
+
+	FFluxPrimeGlobalNotifyTable NotifyTable;
+	const int32 CosmeticID = NotifyTable.RegisterNotify(TagPolyNANotifyAlpha);
+	const int32 GameplayID = NotifyTable.RegisterNotify(TagPolyNANotifyBeta);
+
+	auto BuildNotifySystem = []()
+	{
+		FFluxPrimeAnimationNotifySystem Sys;
+		FInstancedStruct CosmeticFrag;
+		CosmeticFrag.InitializeAs<FFluxPrimeTestCustomNotify>();
+		auto& Cosmetic = CosmeticFrag.GetMutable<FFluxPrimeTestCustomNotify>();
+		Cosmetic.SetNotifyTagForTest(TagPolyNANotifyAlpha);
+		Cosmetic.PolicyOverride = EFluxPrimeAnimationAuthorityPolicy::Cosmetic;
+		Cosmetic.RequestNotifyConfig = MakePolyNADataConfig(TagPolyNARequestNotify, FFluxPrimeWrapperInt32::StaticStruct());
+		Cosmetic.CounterConfig = MakePolyNADataConfig(TagPolyNACounterA, FFluxPrimeWrapperInt32::StaticStruct());
+		Cosmetic.IncrementAmount = 2;
+
+		FInstancedStruct GameplayFrag;
+		GameplayFrag.InitializeAs<FFluxPrimeTestCustomNotify>();
+		auto& Gameplay = GameplayFrag.GetMutable<FFluxPrimeTestCustomNotify>();
+		Gameplay.SetNotifyTagForTest(TagPolyNANotifyBeta);
+		Gameplay.PolicyOverride = EFluxPrimeAnimationAuthorityPolicy::Gameplay;
+		Gameplay.RequestNotifyConfig = MakePolyNADataConfig(TagPolyNARequestNotify, FFluxPrimeWrapperInt32::StaticStruct());
+		Gameplay.CounterConfig = MakePolyNADataConfig(TagPolyNACounterB, FFluxPrimeWrapperInt32::StaticStruct());
+		Gameplay.IncrementAmount = 9;
+
+		Sys.AddNotifyFragment(MoveTemp(CosmeticFrag));
+		Sys.AddNotifyFragment(MoveTemp(GameplayFrag));
+		return Sys;
+	};
+
+	// 3a. Authoritative init: both Cosmetic and Gameplay execute and observe bHasAuthority == true.
+	{
+		FFluxPrimeAnimationNotifySystem AuthSys = BuildNotifySystem();
+		FFluxPrimeSystemInitContext SysContext;
+		SysContext.World = TestWorld;
+		SysContext.DataStores = &Stores;
+		SysContext.GlobalNotifyTags = NotifyTable.View();
+		SysContext.bHasAuthority = true;
+		AuthSys.InitializeSystem(SysContext);
+
+		TestEqual(TEXT("Authoritative system registers both notifies"), AuthSys.GetRegisteredNotifyCount(), 2);
+		const auto* CosmeticPtr = AuthSys.GetNotifyFragments()[0].GetPtr<FFluxPrimeTestCustomNotify>();
+		const auto* GameplayPtr = AuthSys.GetNotifyFragments()[1].GetPtr<FFluxPrimeTestCustomNotify>();
+		TestTrue(TEXT("Cosmetic saw bHasAuthority == true"), CosmeticPtr && CosmeticPtr->bSawAuthority);
+		TestTrue(TEXT("Gameplay saw bHasAuthority == true"), GameplayPtr && GameplayPtr->bSawAuthority);
+
+		Req[0].ValueInt32 = CosmeticID;
+		Req[1].ValueInt32 = GameplayID;
+		CounterA[0].ValueInt32 = 0;
+		CounterB[1].ValueInt32 = 0;
+		AuthSys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Authoritative cosmetic executed"), CounterA[0].ValueInt32, 2);
+		TestEqual(TEXT("Authoritative gameplay executed"), CounterB[1].ValueInt32, 9);
+	}
+
+	// 3b. Non-authoritative init: Gameplay notify is skipped and blocked request is cleared; Cosmetic still executes.
+	{
+		FFluxPrimeAnimationNotifySystem ClientSys = BuildNotifySystem();
+		FFluxPrimeSystemInitContext SysContext;
+		SysContext.World = TestWorld;
+		SysContext.DataStores = &Stores;
+		SysContext.GlobalNotifyTags = NotifyTable.View();
+		SysContext.bHasAuthority = false;
+		ClientSys.InitializeSystem(SysContext);
+
+		TestEqual(TEXT("Non-authoritative system registers only Cosmetic notify"), ClientSys.GetRegisteredNotifyCount(), 1);
+		const auto* CosmeticPtr = ClientSys.GetNotifyFragments()[0].GetPtr<FFluxPrimeTestCustomNotify>();
+		const auto* GameplayPtr = ClientSys.GetNotifyFragments()[1].GetPtr<FFluxPrimeTestCustomNotify>();
+		TestFalse(TEXT("Cosmetic saw bHasAuthority == false"), CosmeticPtr && CosmeticPtr->bSawAuthority);
+		TestEqual(TEXT("Suppressed Gameplay notify was never initialized"), GameplayPtr ? GameplayPtr->InitCallCount : -1, 0);
+
+		Req[0].ValueInt32 = CosmeticID;
+		Req[1].ValueInt32 = GameplayID;
+		CounterA[0].ValueInt32 = 0;
+		CounterB[1].ValueInt32 = 0;
+		ClientSys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Client cosmetic executed"), CounterA[0].ValueInt32, 2);
+		TestEqual(TEXT("Client gameplay suppressed"), CounterB[1].ValueInt32, 0);
+		TestEqual(TEXT("Blocked gameplay request cleared on client"), Req[1].ValueInt32, static_cast<int32>(INDEX_NONE));
+	}
+
+	DestroyPolyNATestWorld(TestWorld);
+	return true;
+}
+
 #endif

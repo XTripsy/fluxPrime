@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Containers/ArrayView.h"
 #include "GameplayTagContainer.h"
+#include "Framework/Capabilities/FluxPrimeCapabilities.h"
 #include "Framework/Data/FluxPrimeIdentityData.h"
 #include "Framework/Systems/FluxPrimeSnapshotSystem.h"
 
@@ -29,4 +30,8 @@ struct FLUXPRIME_API FFluxPrimeSystemInitContext
 	TConstArrayView<FGameplayTag> GlobalStateTags;
 	TConstArrayView<FGameplayTag> GlobalNotifyTags;
 	bool bHasAuthority = false;
+	bool bNetworked = false;
+	bool bReplicatedPlayback = false;
+	uint32 SessionSeed = 0;
+	FFluxPrimeSystemFacts NotifyFacts;
 };

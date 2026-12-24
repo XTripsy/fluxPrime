@@ -21,6 +21,7 @@ struct FLUXPRIME_API FFluxPrimeNotifyInitContext
 	UWorld* World = nullptr;
 	TArray<FFluxPrimeArchetypeDataStore>* DataStores = nullptr;
 	TConstArrayView<FGameplayTag> GlobalNotifyTags;
+	bool bHasAuthority = false;
 };
 
 USTRUCT(BlueprintType)
