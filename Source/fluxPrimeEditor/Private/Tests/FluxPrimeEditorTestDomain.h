@@ -105,6 +105,13 @@ USTRUCT()
 struct FFluxPrimeEditorTestTransitionA : public FFluxPrimeBaseTransition
 {
 	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, Category = "Tag Config")
+	FFluxPrimeDataConfig TestTransitionDataConfig;
+
+	UPROPERTY(EditAnywhere, Category = "Transition")
+	float TestThreshold = 100.0f;
 };
 
 USTRUCT()

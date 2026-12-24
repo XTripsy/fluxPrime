@@ -8,6 +8,8 @@
 #include "Editor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Configurations/FluxPrimeDebugConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
 #include "IDetailsView.h"
@@ -129,6 +131,29 @@ bool FFluxPrimeStateGraphEdgeHitTest::RunTest(const FString& Parameters)
 			const FFluxPrimeGraphEdgeId DirectHit = FFluxPrimeStateGraphGeometry::HitTestEdges(Mid, Edges);
 			TestTrue(FString::Printf(TEXT("Edge %d midpoint hits exact id at zoom %.2f"), Idx, Zoom),
 				DirectHit == Edge.Id);
+
+			// Arrowhead geometry: non-degenerate triangle, tip on P3, base points back along incoming tangent,
+			// CurveEnd pulled back behind tip, and screen-space arrow length within [MinArrowLengthPx, MaxArrowLengthPx].
+			TestTrue(FString::Printf(TEXT("Edge %d arrow tip equals P3 at zoom %.2f"), Idx, Zoom),
+				Edge.ArrowTip.Equals(Edge.P3, 0.01));
+			const FVector2D BaseCenter = (Edge.ArrowBaseLeft + Edge.ArrowBaseRight) * 0.5;
+			const FVector2D ArrowAxis = Edge.ArrowTip - BaseCenter;
+			const double ArrowLen = ArrowAxis.Size();
+			TestTrue(FString::Printf(TEXT("Edge %d arrow length %.2f within readable bounds at zoom %.2f"), Idx, ArrowLen, Zoom),
+				ArrowLen >= FFluxPrimeStateGraphGeometry::MinArrowLengthPx - 0.05 &&
+				ArrowLen <= FFluxPrimeStateGraphGeometry::MaxArrowLengthPx + 0.05);
+			const double TwiceArea = FMath::Abs(
+				(Edge.ArrowBaseLeft.X - Edge.ArrowTip.X) * (Edge.ArrowBaseRight.Y - Edge.ArrowTip.Y) -
+				(Edge.ArrowBaseLeft.Y - Edge.ArrowTip.Y) * (Edge.ArrowBaseRight.X - Edge.ArrowTip.X));
+			TestTrue(FString::Printf(TEXT("Edge %d arrowhead triangle is non-degenerate at zoom %.2f"), Idx, Zoom),
+				TwiceArea > 4.0);
+			FVector2D EndTan = FFluxPrimeStateGraphGeometry::EvaluateCubicBezierTangent(
+				Edge.P0, Edge.P1, Edge.P2, Edge.P3, 1.0f).GetSafeNormal();
+			if (EndTan.IsNearlyZero()) EndTan = (Edge.P3 - Edge.P0).GetSafeNormal();
+			TestTrue(FString::Printf(TEXT("Edge %d arrowhead points along incoming tangent at zoom %.2f"), Idx, Zoom),
+				FVector2D::DotProduct(ArrowAxis.GetSafeNormal(), EndTan) > 0.99);
+			TestTrue(FString::Printf(TEXT("Edge %d CurveEnd pulled back behind ArrowTip at zoom %.2f"), Idx, Zoom),
+				FVector2D::DotProduct(Edge.ArrowTip - Edge.CurveEnd, EndTan) > 0.0);
 
 			// Arrowhead centroid hit test.
 			const FVector2D ArrowCentroid = (Edge.ArrowTip + Edge.ArrowBaseLeft + Edge.ArrowBaseRight) / 3.0;
@@ -388,12 +413,81 @@ bool FFluxPrimeStateGraphInspectorCustomizationTest::RunTest(const FString& Para
 			TestTrue(TEXT("IdentityState reapplied to Dead after Redo"), StateConfig->StateData[0].IdentityState == Dead);
 		}
 
-		// 2. Test Bind-from-schema style edit (inside an active FScopedTransaction) on a selected edge.
+		// 2. Test focused transition edge inspection binds the ACTUAL inner TransitionFragment struct
+		//    (NOT FInstancedStruct::StaticStruct() which has zero UPROPERTY children) with FFluxPrimeDataConfig fields.
 		Pkg->SetDirtyFlag(false);
 		bBroadcastReceived = false;
 		Panel->SelectEdge(FFluxPrimeGraphEdgeId{ 0, 0 });
 		TestEqual(TEXT("Edge selection active"), Panel->GetSelectedFragmentIndex(), 0);
 
+		const UScriptStruct* InspectedEdgeStruct = Panel->GetInspectedScriptStruct();
+		TestEqual(TEXT("Edge inspector binds inner transition struct, not FInstancedStruct"),
+			InspectedEdgeStruct,
+			static_cast<const UScriptStruct*>(FFluxPrimeEditorTestTransitionA::StaticStruct()));
+		TestTrue(TEXT("Edge inspector is not bound to empty FInstancedStruct wrapper"),
+			InspectedEdgeStruct != TBaseStructure<FInstancedStruct>::Get());
+
+		if (InspectedEdgeStruct)
+		{
+			const FStructProperty* DataConfigProp = FindFProperty<FStructProperty>(
+				InspectedEdgeStruct, GET_MEMBER_NAME_CHECKED(FFluxPrimeEditorTestTransitionA, TestTransitionDataConfig));
+			TestNotNull(TEXT("Focused transition struct exposes FFluxPrimeDataConfig child property"), DataConfigProp);
+			if (DataConfigProp)
+			{
+				TestEqual(TEXT("Child property type is FFluxPrimeDataConfig"),
+					DataConfigProp->Struct.Get(), FFluxPrimeDataConfig::StaticStruct());
+			}
+		}
+
+		// Edit a scalar field on the focused transition fragment -> verify Undo/Redo, dirty, and selection preservation.
+		FFluxPrimeBaseStateTransition* MutableWrapper = const_cast<FFluxPrimeBaseStateTransition*>(Model.GetTransitionWrapper(0));
+		FInstancedStruct* MutableFrag = MutableWrapper ? MutableWrapper->GetMutableTransitionFragment(0) : nullptr;
+		FFluxPrimeEditorTestTransitionA* TransitionData = MutableFrag ? MutableFrag->GetMutablePtr<FFluxPrimeEditorTestTransitionA>() : nullptr;
+		TestNotNull(TEXT("Mutable transition fragment resolves"), TransitionData);
+		FProperty* ThresholdProp = FindFProperty<FProperty>(
+			FFluxPrimeEditorTestTransitionA::StaticStruct(),
+			GET_MEMBER_NAME_CHECKED(FFluxPrimeEditorTestTransitionA, TestThreshold));
+
+		if (Hook && TransitionData && ThresholdProp)
+		{
+			const float OldThreshold = TransitionData->TestThreshold;
+			Hook->NotifyPreChange(ThresholdProp);
+			TransitionData->TestThreshold = 250.0f;
+			FPropertyChangedEvent ThresholdEvent(ThresholdProp, EPropertyChangeType::ValueSet);
+			Hook->NotifyPostChange(ThresholdEvent, ThresholdProp);
+
+			TestTrue(TEXT("Focused edge edit marks StateConfig package dirty"), Pkg->IsDirty());
+			TestTrue(TEXT("Focused edge edit broadcasts OnObjectPropertyChanged"), bBroadcastReceived);
+
+			// Simulate SWorkbench::Tick 0.25s debounce calling SetIdentity with the same asset -> must keep SelectedEdge!
+			Panel->SetIdentity(StateConfig, FluxPrimeEditorTest::EditorTestDomainName);
+			TestEqual(TEXT("Same-asset SetIdentity preserves SelectedState after edge edit"), Panel->GetSelectedStateIndex(), 0);
+			TestEqual(TEXT("Same-asset SetIdentity preserves SelectedFragment after edge edit"), Panel->GetSelectedFragmentIndex(), 0);
+			TestEqual(TEXT("Inspector remains bound to inner transition struct"),
+				Panel->GetInspectedScriptStruct(),
+				static_cast<const UScriptStruct*>(FFluxPrimeEditorTestTransitionA::StaticStruct()));
+
+			if (GEditor && GEditor->Trans)
+			{
+				TestTrue(TEXT("Undo restores focused edge property"), GEditor->UndoTransaction(/*bCanRedo=*/true));
+				const FFluxPrimeTransitionFragment* AfterUndo = Model.GetTransition(0, 0);
+				const FFluxPrimeEditorTestTransitionA* UndoData = AfterUndo
+					? AfterUndo->TransitionFragment.GetPtr<FFluxPrimeEditorTestTransitionA>() : nullptr;
+				TestTrue(TEXT("Transition threshold reverted on Undo"),
+					UndoData && FMath::IsNearlyEqual(UndoData->TestThreshold, OldThreshold));
+
+				TestTrue(TEXT("Redo reapplies focused edge property"), GEditor->RedoTransaction());
+				const FFluxPrimeTransitionFragment* AfterRedo = Model.GetTransition(0, 0);
+				const FFluxPrimeEditorTestTransitionA* RedoData = AfterRedo
+					? AfterRedo->TransitionFragment.GetPtr<FFluxPrimeEditorTestTransitionA>() : nullptr;
+				TestTrue(TEXT("Transition threshold reapplied on Redo"),
+					RedoData && FMath::IsNearlyEqual(RedoData->TestThreshold, 250.0f));
+			}
+		}
+
+		// 3. Test Bind-from-schema style edit (inside an active FScopedTransaction) on the selected edge.
+		Pkg->SetDirtyFlag(false);
+		bBroadcastReceived = false;
 		if (Hook)
 		{
 			FScopedTransaction BindTx(FText::FromString(TEXT("Test Bind From Schema")));
@@ -404,8 +498,132 @@ bool FFluxPrimeStateGraphInspectorCustomizationTest::RunTest(const FString& Para
 
 		TestTrue(TEXT("Bind-from-schema path marks StateConfig package dirty"), Pkg->IsDirty());
 		TestTrue(TEXT("Bind-from-schema path broadcasts OnObjectPropertyChanged"), bBroadcastReceived);
+
+		// 4. Test "Back to State" restores FFluxPrimeStateDataEditor binding, and empty transition fragment degrades cleanly.
+		Panel->SelectStateAt(0);
+		TestEqual(TEXT("Back to State binds FFluxPrimeStateDataEditor"),
+			Panel->GetInspectedScriptStruct(),
+			static_cast<const UScriptStruct*>(FFluxPrimeStateDataEditor::StaticStruct()));
+
+		// Re-fetch after Undo/Redo because transaction serialization reallocates StateData.
+		FFluxPrimeBaseStateTransition* PostRedoWrapper =
+			const_cast<FFluxPrimeBaseStateTransition*>(Model.GetTransitionWrapper(0));
+		FInstancedStruct* PostRedoFrag = PostRedoWrapper ? PostRedoWrapper->GetMutableTransitionFragment(0) : nullptr;
+		if (PostRedoFrag)
+		{
+			PostRedoFrag->Reset();
+			Panel->SelectEdge(FFluxPrimeGraphEdgeId{ 0, 0 });
+			TestNull(TEXT("Empty transition fragment binds null structure safely"), Panel->GetInspectedScriptStruct());
+		}
 	}
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeWorkspaceConfigSlotsTest,
+	"FluxPrime.Editor.Session.WorkspaceConfigSlots",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeWorkspaceConfigSlotsTest::RunTest(const FString& Parameters)
+{
+	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
+	FluxPrimeEditorTest::ConfigureValidManager(Fixture);
+
+	UPackage* CleanPkg = MakeDirtyTestablePackage(TEXT("WorkspaceConfigSlotsTest"));
+	ON_SCOPE_EXIT
+	{
+		CleanPkg->SetDirtyFlag(false);
+	};
+
+	UFluxPrimeDataStoreConfiguration* OverrideDataStore = NewObject<UFluxPrimeDataStoreConfiguration>(CleanPkg);
+	UFluxPrimeSystemsConfiguration* OverrideSystems = NewObject<UFluxPrimeSystemsConfiguration>(CleanPkg);
+	UFluxPrimeDebugConfiguration* DebugConfig = NewObject<UFluxPrimeDebugConfiguration>(CleanPkg);
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(CleanPkg);
+	UFluxPrimeEditorTestIdentity* Identity = NewObject<UFluxPrimeEditorTestIdentity>(CleanPkg);
+	FFluxPrimeArchetypeEntityCatalog CatalogEntry;
+	CatalogEntry.EntityIdentity = Identity;
+	CatalogEntry.TotalEntityOnPool = 4;
+	Catalog->ArchetypeEntityCatalog.Add(CatalogEntry);
+	CleanPkg->SetDirtyFlag(false);
+
+	FFluxPrimeWorkbenchSession Session;
+	int32 ChangeCount = 0;
+	Session.OnSessionChanged.AddLambda([&ChangeCount] { ++ChangeCount; });
+
+	// Verify AllowedClass mapping for all 5 slots.
+	TestEqual(TEXT("Module allowed class"),
+		FFluxPrimeWorkbenchSession::GetAllowedClassForConfigSlot(EFluxPrimeConfigSlot::Module),
+		UFluxPrimeModuleConfiguration::StaticClass());
+	TestEqual(TEXT("DataStore allowed class"),
+		FFluxPrimeWorkbenchSession::GetAllowedClassForConfigSlot(EFluxPrimeConfigSlot::DataStore),
+		UFluxPrimeDataStoreConfiguration::StaticClass());
+	TestEqual(TEXT("Systems allowed class"),
+		FFluxPrimeWorkbenchSession::GetAllowedClassForConfigSlot(EFluxPrimeConfigSlot::Systems),
+		UFluxPrimeSystemsConfiguration::StaticClass());
+	TestEqual(TEXT("Debug allowed class"),
+		FFluxPrimeWorkbenchSession::GetAllowedClassForConfigSlot(EFluxPrimeConfigSlot::Debug),
+		UFluxPrimeDebugConfiguration::StaticClass());
+	TestEqual(TEXT("Catalog allowed class"),
+		FFluxPrimeWorkbenchSession::GetAllowedClassForConfigSlot(EFluxPrimeConfigSlot::Catalog),
+		UFluxPrimeEntityCatalogConfiguration::StaticClass());
+
+	// Wrong-class assignment is rejected cleanly.
+	TestFalse(TEXT("Wrong class rejected for Module slot"),
+		Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::Module, DebugConfig));
+	TestEqual(TEXT("Rejected assignment does not broadcast"), ChangeCount, 0);
+
+	// Setting Module inherits DataStore and Systems automatically.
+	TestTrue(TEXT("Assigning Module succeeds"),
+		Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::Module, Fixture.Manager));
+	TestEqual(TEXT("Effective DataStore inherited from Module"),
+		Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::DataStore),
+		static_cast<UObject*>(Fixture.DataStore));
+	TestTrue(TEXT("DataStore marked inherited"), Session.IsConfigSlotInherited(EFluxPrimeConfigSlot::DataStore));
+	TestNull(TEXT("DataStore has no explicit override"), Session.GetExplicitConfigSlotAsset(EFluxPrimeConfigSlot::DataStore));
+	TestEqual(TEXT("Effective Systems inherited from Module"),
+		Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::Systems),
+		static_cast<UObject*>(Fixture.Systems));
+	TestTrue(TEXT("Systems marked inherited"), Session.IsConfigSlotInherited(EFluxPrimeConfigSlot::Systems));
+
+	// Explicit override wins over Module, and clearing falls back cleanly to Module.
+	TestTrue(TEXT("Assigning DataStore override succeeds"),
+		Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::DataStore, OverrideDataStore));
+	TestEqual(TEXT("Explicit DataStore override wins"),
+		Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::DataStore),
+		static_cast<UObject*>(OverrideDataStore));
+	TestFalse(TEXT("Overridden DataStore is not inherited"), Session.IsConfigSlotInherited(EFluxPrimeConfigSlot::DataStore));
+	TestTrue(TEXT("Clearing DataStore override succeeds"),
+		Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::DataStore, nullptr));
+	TestEqual(TEXT("Clearing override falls back to Module DataStore"),
+		Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::DataStore),
+		static_cast<UObject*>(Fixture.DataStore));
+	TestTrue(TEXT("Fallback DataStore marked inherited again"), Session.IsConfigSlotInherited(EFluxPrimeConfigSlot::DataStore));
+
+	// Clearing Module drops inherited DataStore while preserving explicit Systems override.
+	TestTrue(TEXT("Assigning Systems override succeeds"),
+		Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::Systems, OverrideSystems));
+	TestTrue(TEXT("Clearing Module succeeds"),
+		Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::Module, nullptr));
+	TestNull(TEXT("Inherited DataStore clears when Module clears"),
+		Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::DataStore));
+	TestEqual(TEXT("Explicit Systems override survives Module clear"),
+		Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::Systems),
+		static_cast<UObject*>(OverrideSystems));
+
+	// Debug and Catalog slots assign/clear identically to drag-and-drop (Catalog imports identities).
+	TestTrue(TEXT("Assigning Debug succeeds"), Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::Debug, DebugConfig));
+	TestEqual(TEXT("Debug slot effective"), Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::Debug), static_cast<UObject*>(DebugConfig));
+	TestTrue(TEXT("Clearing Debug succeeds"), Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::Debug, nullptr));
+	TestNull(TEXT("Debug slot cleared"), Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::Debug));
+
+	TestTrue(TEXT("Assigning Catalog succeeds"), Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::Catalog, Catalog));
+	TestEqual(TEXT("Catalog slot effective"), Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::Catalog), static_cast<UObject*>(Catalog));
+	TestEqual(TEXT("Catalog picker assignment imports identities like drag-and-drop"), Session.WorkspaceIdentities.Num(), 1);
+	TestTrue(TEXT("Clearing Catalog succeeds"), Session.SetConfigSlotAsset(EFluxPrimeConfigSlot::Catalog, nullptr));
+	TestNull(TEXT("Catalog slot cleared"), Session.GetEffectiveConfigSlotAsset(EFluxPrimeConfigSlot::Catalog));
+
+	TestFalse(TEXT("Slot assignments and clears never dirty asset packages"), CleanPkg->IsDirty());
+	TestFalse(TEXT("Fixture package stays clean"), Fixture.Package->IsDirty());
 	return true;
 }
 
