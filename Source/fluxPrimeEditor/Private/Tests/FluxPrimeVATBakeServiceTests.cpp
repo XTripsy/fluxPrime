@@ -168,6 +168,7 @@ bool FFluxPrimeVATBakeSyncDataAnimationsTest::RunTest(const FString& Parameters)
 	};
 
 	UFluxPrimeAnimationData* DataAsset = NewObject<UFluxPrimeAnimationData>(TransientPkg, TEXT("DA_SyncTest"));
+	DataAsset->NumFrames = 75;
 
 	FAnimToTextureAnimInfo Clip0;
 	Clip0.StartFrame = 0;
@@ -181,11 +182,19 @@ bool FFluxPrimeVATBakeSyncDataAnimationsTest::RunTest(const FString& Parameters)
 	Def0.AnimationIndex = 0;
 	Def0.AnimationStartFrame = 99;
 	Def0.AnimationEndFrame = 99;
+	FFluxPrimeAnimationVariant& Def0Variant = Def0.Variants.AddDefaulted_GetRef();
+	Def0Variant.AnimationIndex = 0;
+	Def0Variant.AnimationStartFrame = 99;
+	Def0Variant.AnimationEndFrame = 99;
 
 	FFluxPrimeAnimationDefinition Def1;
 	Def1.AnimationIndex = 1;
 	Def1.AnimationStartFrame = 0;
 	Def1.AnimationEndFrame = 0;
+	FFluxPrimeAnimationVariant& Def1Variant = Def1.Variants.AddDefaulted_GetRef();
+	Def1Variant.AnimationIndex = 1;
+	Def1Variant.AnimationStartFrame = 0;
+	Def1Variant.AnimationEndFrame = 0;
 
 	FFluxPrimeAnimationDefinition DefOutOfBoundsHigh;
 	DefOutOfBoundsHigh.AnimationIndex = 5;
@@ -204,13 +213,17 @@ bool FFluxPrimeVATBakeSyncDataAnimationsTest::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("Entry 0 start synced from Clip 0"), DataAsset->DataAnimations[0].AnimationStartFrame, 0);
 	TestEqual(TEXT("Entry 0 end synced from Clip 0"), DataAsset->DataAnimations[0].AnimationEndFrame, 29);
+	TestEqual(TEXT("Entry 0 Variant 0 start synced from Clip 0"), DataAsset->DataAnimations[0].Variants[0].AnimationStartFrame, 0);
+	TestEqual(TEXT("Entry 0 Variant 0 end synced from Clip 0"), DataAsset->DataAnimations[0].Variants[0].AnimationEndFrame, 29);
 	TestEqual(TEXT("Entry 1 start synced from Clip 1"), DataAsset->DataAnimations[1].AnimationStartFrame, 30);
 	TestEqual(TEXT("Entry 1 end synced from Clip 1"), DataAsset->DataAnimations[1].AnimationEndFrame, 74);
+	TestEqual(TEXT("Entry 1 Variant 0 start synced from Clip 1"), DataAsset->DataAnimations[1].Variants[0].AnimationStartFrame, 30);
+	TestEqual(TEXT("Entry 1 Variant 0 end synced from Clip 1"), DataAsset->DataAnimations[1].Variants[0].AnimationEndFrame, 74);
 
-	TestEqual(TEXT("Out-of-range high start zeroed"), DataAsset->DataAnimations[2].AnimationStartFrame, 0);
-	TestEqual(TEXT("Out-of-range high end zeroed"), DataAsset->DataAnimations[2].AnimationEndFrame, 0);
-	TestEqual(TEXT("Out-of-range negative start zeroed"), DataAsset->DataAnimations[3].AnimationStartFrame, 0);
-	TestEqual(TEXT("Out-of-range negative end zeroed"), DataAsset->DataAnimations[3].AnimationEndFrame, 0);
+	TestEqual(TEXT("Out-of-range high start retained for diagnosis"), DataAsset->DataAnimations[2].AnimationStartFrame, 12);
+	TestEqual(TEXT("Out-of-range high end retained for diagnosis"), DataAsset->DataAnimations[2].AnimationEndFrame, 24);
+	TestEqual(TEXT("Out-of-range negative start retained for diagnosis"), DataAsset->DataAnimations[3].AnimationStartFrame, 7);
+	TestEqual(TEXT("Out-of-range negative end retained for diagnosis"), DataAsset->DataAnimations[3].AnimationEndFrame, 14);
 
 	TestEqual(TEXT("OutOfRangeEntries reset and populated with 2 invalid indices"), OutOfRangeEntries.Num(), 2);
 	if (OutOfRangeEntries.Num() == 2)

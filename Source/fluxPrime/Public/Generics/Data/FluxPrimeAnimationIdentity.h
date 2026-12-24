@@ -64,11 +64,24 @@ class FLUXPRIME_API UFluxPrimeAnimationData : public UAnimToTextureDataAsset
 	GENERATED_BODY()
 
 public:
+	virtual void Serialize(FArchive& Ar) override;
+	virtual void PostLoad() override;
+
+	/** PostLoad materializes legacy clips once. An empty view always means missing clips. */
+	static TConstArrayView<FFluxPrimeAnimationVariant> GetEffectiveVariants(const FFluxPrimeAnimationDefinition& Definition)
+	{
+		return Definition.Variants;
+	}
+
 #if WITH_EDITOR
+	/** Refresh cached bake ranges without moving absolute notify frames. */
+	UFUNCTION(CallInEditor, Category = "Animation")
+	void RefreshAnimationBounds();
+
 	/**
-	 * Re-syncs DataAnimations[i].AnimationStartFrame/EndFrame from baked Animations[AnimationIndex].
-	 * Shared by PostEditChangeProperty and FFluxPrimeVATBakeService.
-	 * Optionally records DataAnimations indices whose AnimationIndex falls outside Animations.
+	 * Re-syncs DataAnimations[i] legacy scalar bounds and Variants[j] bounds from baked Animations[AnimationIndex].
+	 * Shared by PostEditChangeProperty, RefreshAnimationBounds, FFluxPrimeVATBakeService, and FFluxPrimeVATLODService.
+	 * Retains cached bounds on invalid bake/index and optionally records deduplicated DataAnimations indices in OutOutOfRangeEntries.
 	 */
 	void SyncDataAnimationsFromClips(TArray<int32>* OutOutOfRangeEntries = nullptr);
 #endif
@@ -110,4 +123,7 @@ protected:
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
+
+private:
+	bool bNeedsVariantMigration = false;
 };
