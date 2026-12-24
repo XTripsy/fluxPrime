@@ -1,41 +1,54 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 #include "Workbench/FluxPrimeStateGraphPanel.h"
 
+#include "Details/FluxPrimeDataConfigCustomization.h"
 #include "Editor.h"
-#include "Framework/Data/FluxPrimeStateData.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
+#include "Framework/Data/FluxPrimeStateData.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Systems/StateMachine/FluxPrimeBaseStateTransition.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
+#include "IDetailsView.h"
 #include "IStructureDetailsView.h"
+#include "Layout/Clipping.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "Rendering/DrawElements.h"
+#include "Rendering/SlateRenderer.h"
+#include "SGameplayTagCombo.h"
+#include "Settings/FluxPrimeEditorSettings.h"
 #include "Settings/FluxPrimeWorkbenchUserSettings.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
 #include "UObject/StructOnScope.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
-#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSplitter.h"
+#include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Workbench/FluxPrimeWorkbenchSession.h"
 
 #define LOCTEXT_NAMESPACE "FluxPrimeStateGraphPanel"
 
 namespace
 {
-/** Node size in graph units; zoom scales it at paint time. */
-constexpr float NodeWidth = 170.0f;
-constexpr float NodeHeight = 58.0f;
-constexpr float ColumnSpacing = 230.0f;
-constexpr float RowSpacing = 150.0f;
-
 const FLinearColor EdgeColor(0.55f, 0.60f, 0.70f, 1.0f);
+const FLinearColor HoveredEdgeColor(0.45f, 0.78f, 1.0f, 1.0f);
 const FLinearColor NodeColor(0.13f, 0.14f, 0.16f, 1.0f);
+const FLinearColor HoveredNodeColor(0.18f, 0.21f, 0.26f, 1.0f);
 const FLinearColor SelectedColor(0.10f, 0.42f, 0.80f, 1.0f);
+const FLinearColor BadgeFillColor(0.07f, 0.08f, 0.10f, 0.92f);
+const FLinearColor BadgeSelectedFillColor(0.08f, 0.32f, 0.62f, 0.96f);
+const FLinearColor BadgeHoveredFillColor(0.14f, 0.26f, 0.40f, 0.96f);
 const FLinearColor NodeText(0.92f, 0.93f, 0.95f, 1.0f);
-const FLinearColor SubtleText(0.62f, 0.64f, 0.68f, 1.0f);
+const FLinearColor SubtleText(0.66f, 0.69f, 0.74f, 1.0f);
 
 FString ShortTag(const FGameplayTag& Tag)
 {
@@ -51,9 +64,38 @@ const UScriptStruct* FirstConditionForDomain(const FName DomainName)
 		FFluxPrimeStateMachineRegistry::Get().GetRegisteredTransitionStructs(DomainName);
 	return Conditions.IsEmpty() ? nullptr : Conditions[0];
 }
+
+FSlateFontInfo MakeTitleFont()
+{
+	return FCoreStyle::GetDefaultFontStyle("Bold", 10);
 }
 
-/** Paints edges and owns canvas input: pan, zoom, and node drags. */
+FSlateFontInfo MakeSubtitleFont()
+{
+	return FCoreStyle::GetDefaultFontStyle("Regular", 9);
+}
+
+FSlateFontInfo MakeBadgeFont()
+{
+	return FCoreStyle::GetDefaultFontStyle("Bold", 8);
+}
+
+FVector2D MeasureTextSafe(const FString& Text, const FSlateFontInfo& Font)
+{
+	if (FSlateApplication::IsInitialized())
+	{
+		if (const FSlateRenderer* Renderer = FSlateApplication::Get().GetRenderer())
+		{
+			return Renderer->GetFontMeasureService()->Measure(Text, Font);
+		}
+	}
+	return FVector2D(
+		static_cast<double>(Text.Len()) * static_cast<double>(Font.Size) * 0.65,
+		static_cast<double>(Font.Size) * 1.4);
+}
+}
+
+/** Paints edges/nodes and owns canvas input: pan, zoom, node drags, hover, and edge picking. */
 class SFluxPrimeGraphCanvas : public SCompoundWidget
 {
 public:
@@ -65,6 +107,15 @@ public:
 	{
 		SetCanTick(false);
 		Owner = InArgs._Owner;
+
+		SetToolTipText(TAttribute<FText>::CreateLambda([WeakOwner = Owner]() -> FText
+		{
+			if (const TSharedPtr<SFluxPrimeStateGraphPanel> Pinned = WeakOwner.Pin())
+			{
+				return Pinned->GetCanvasToolTipText();
+			}
+			return FText::GetEmpty();
+		}));
 	}
 
 	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
@@ -76,7 +127,7 @@ public:
 		if (const TSharedPtr<SFluxPrimeStateGraphPanel> Pinned = Owner.Pin())
 		{
 			Pinned->PaintCanvas(AllottedGeometry, OutDrawElements, OwnLayer + 1);
-			return OwnLayer + 2;
+			return OwnLayer + 6;
 		}
 		return OwnLayer;
 	}
@@ -112,6 +163,15 @@ public:
 		return FReply::Handled().ReleaseMouseCapture();
 	}
 
+	virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override
+	{
+		SCompoundWidget::OnMouseLeave(MouseEvent);
+		if (const TSharedPtr<SFluxPrimeStateGraphPanel> Pinned = Owner.Pin())
+		{
+			Pinned->OnCanvasMouseLeave();
+		}
+	}
+
 	virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
 	{
 		if (const TSharedPtr<SFluxPrimeStateGraphPanel> Pinned = Owner.Pin())
@@ -125,8 +185,11 @@ public:
 
 	virtual FCursorReply OnCursorQuery(const FGeometry&, const FPointerEvent&) const override
 	{
-		const TSharedPtr<SFluxPrimeStateGraphPanel> Pinned = Owner.Pin();
-		if (Pinned && Pinned->IsDraggingNode()) return FCursorReply::Cursor(EMouseCursor::CardinalCross);
+		if (const TSharedPtr<SFluxPrimeStateGraphPanel> Pinned = Owner.Pin())
+		{
+			if (Pinned->IsDraggingNode()) return FCursorReply::Cursor(EMouseCursor::CardinalCross);
+			if (Pinned->IsHoveringEdge()) return FCursorReply::Cursor(EMouseCursor::Hand);
+		}
 		return FCursorReply::Cursor(EMouseCursor::Default);
 	}
 
@@ -136,11 +199,13 @@ private:
 
 void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 {
+	WeakSession = InArgs._Session;
 	Model = MakeUnique<FFluxPrimeStateGraphModel>(nullptr, NAME_None);
 
 	FDetailsViewArgs DetailsArgs;
 	DetailsArgs.bAllowSearch = false;
 	DetailsArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
+	DetailsArgs.NotifyHook = this;
 	FStructureDetailsViewArgs StructureArgs;
 	StructureArgs.bShowObjects = true;
 	StructureArgs.bShowAssets = true;
@@ -149,6 +214,29 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 
 	Inspector = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"))
 		.CreateStructureDetailView(DetailsArgs, StructureArgs, nullptr);
+
+	if (IDetailsView* DetailsView = Inspector->GetDetailsView())
+	{
+		TWeakPtr<FFluxPrimeWorkbenchSession> CapturedSession = WeakSession;
+		DetailsView->RegisterInstancedCustomPropertyTypeLayout(
+			FFluxPrimeDataConfig::StaticStruct()->GetFName(),
+			FOnGetPropertyTypeCustomizationInstance::CreateLambda([CapturedSession]
+			{
+				return FFluxPrimeDataConfigCustomization::MakeInstance(CapturedSession);
+			}));
+		DetailsView->SetIsPropertyEditingEnabledDelegate(
+			FIsPropertyEditingEnabled::CreateLambda([] { return !IsPIE(); }));
+	}
+
+	Inspector->GetOnFinishedChangingPropertiesDelegate().AddSP(
+		this, &SFluxPrimeStateGraphPanel::OnInspectorFinishedChangingProperties);
+
+	if (GEditor)
+	{
+		GEditor->RegisterForUndo(this);
+	}
+
+	const FString RootFilter = GetDefault<UFluxPrimeEditorSettings>()->StateTagRootFilter;
 
 	const TWeakPtr<SFluxPrimeStateGraphPanel> WeakSelf =
 		TWeakPtr<SFluxPrimeStateGraphPanel>(StaticCastSharedRef<SFluxPrimeStateGraphPanel>(AsShared()));
@@ -161,17 +249,25 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(2.0f, 0.0f)
 			[SNew(STextBlock).Text(LOCTEXT("StateTag", "State tag"))]
-			+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(2.0f, 0.0f)
 			[
-				SAssignNew(TagInput, SEditableTextBox)
-				.HintText(LOCTEXT("StateTagHint", "fluxPrime.States.Idle"))
-				.MinDesiredWidth(190.0f)
+				SNew(SBox)
+				.MinDesiredWidth(200.0f)
+				.IsEnabled(this, &SFluxPrimeStateGraphPanel::CanEditGraph)
+				[
+					SAssignNew(TagPicker, SGameplayTagCombo)
+					.Filter(RootFilter)
+					.SettingsName(TEXT("FluxPrimeStateGraphNewStateTag"))
+					.Tag_Lambda([this] { return SelectedNewStateTag; })
+					.OnTagChanged_Lambda([this](const FGameplayTag NewTag) { SelectedNewStateTag = NewTag; })
+				]
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
 			[
 				SNew(SComboButton)
 				.ButtonContent()[SNew(STextBlock).Text(LOCTEXT("AddState", "+ Add State"))]
 				.OnGetMenuContent(this, &SFluxPrimeStateGraphPanel::MakeStateTypeMenu)
+				.IsEnabled(this, &SFluxPrimeStateGraphPanel::CanEditGraph)
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
 			[
@@ -202,12 +298,13 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
 			[
 				SNew(SButton).Text(LOCTEXT("Delete", "Delete"))
-				.IsEnabled_Lambda([this] { return SelectedState != INDEX_NONE; })
+				.IsEnabled(this, &SFluxPrimeStateGraphPanel::HasSelectedState)
 				.OnClicked_Lambda([this] { DeleteSelection(); return FReply::Handled(); })
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(2.0f, 0.0f)
 			[
 				SNew(SButton).Text(LOCTEXT("AutoArrange", "Auto-Arrange"))
+				.IsEnabled(this, &SFluxPrimeStateGraphPanel::HasAnyStates)
 				.OnClicked_Lambda([this] { AutoArrange(); return FReply::Handled(); })
 			]
 		]
@@ -230,7 +327,40 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 				+ SSplitter::Slot().Value(0.42f)
 				[SAssignNew(TransitionList, SScrollBox)]
 				+ SSplitter::Slot().Value(0.58f)
-				[Inspector->GetWidget().ToSharedRef()]
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(2.0f, 2.0f, 2.0f, 0.0f)
+					[
+						SNew(SBorder)
+						.Visibility(this, &SFluxPrimeStateGraphPanel::GetTransitionHeaderVisibility)
+						.BorderImage(FAppStyle::GetBrush(TEXT("ToolPanel.DarkGroupBorder")))
+						.Padding(FMargin(6.0f, 4.0f))
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+							[
+								SNew(STextBlock)
+								.Text(this, &SFluxPrimeStateGraphPanel::GetTransitionHeaderText)
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+								.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6.0f, 0.0f, 0.0f, 0.0f)
+							[
+								SNew(SButton)
+								.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
+								.Text(LOCTEXT("BackToState", "Back to State"))
+								.ToolTipText(LOCTEXT("BackToStateTooltip", "Inspect the owning state instead of this transition."))
+								.OnClicked_Lambda([this]
+								{
+									SelectStateAt(SelectedState);
+									return FReply::Handled();
+								})
+							]
+						]
+					]
+					+ SVerticalBox::Slot().FillHeight(1.0f)
+					[Inspector->GetWidget().ToSharedRef()]
+				]
 			]
 		]
 	];
@@ -238,39 +368,265 @@ void SFluxPrimeStateGraphPanel::Construct(const FArguments& InArgs)
 	Refresh();
 }
 
+SFluxPrimeStateGraphPanel::~SFluxPrimeStateGraphPanel()
+{
+	EndFallbackTransactionIfActive();
+	if (GEditor)
+	{
+		GEditor->UnregisterForUndo(this);
+	}
+}
+
+bool SFluxPrimeStateGraphPanel::IsPIE()
+{
+	return GEditor && GEditor->PlayWorld != nullptr;
+}
+
+bool SFluxPrimeStateGraphPanel::CanEditGraph() const
+{
+	return !IsPIE() && Model && Model->GetIdentity() != nullptr;
+}
+
 void SFluxPrimeStateGraphPanel::SetIdentity(UFluxPrimeStateConfiguration* InIdentity, FName InDomainName)
 {
+	const bool bSameTarget = Model.IsValid()
+		&& Model->GetIdentity() == InIdentity
+		&& Model->GetDomainName() == InDomainName;
+
+	if (bSameTarget)
+	{
+		Refresh();
+		return;
+	}
+
 	Model = MakeUnique<FFluxPrimeStateGraphModel>(InIdentity, InDomainName);
 	SelectedState = INDEX_NONE;
 	SelectedFragment = INDEX_NONE;
+	HoveredNode = INDEX_NONE;
+	HoveredEdge = FFluxPrimeGraphEdgeId();
 	Positions.Reset();
+	CachedNodes.Reset();
+	CachedEdges.Reset();
+	bGeometryDirty = true;
 	bDirty = true;
 	Refresh();
+}
+
+void SFluxPrimeStateGraphPanel::ForceRefreshInspector()
+{
+	if (Inspector.IsValid())
+	{
+		if (IDetailsView* DetailsView = Inspector->GetDetailsView())
+		{
+			DetailsView->ForceRefresh();
+		}
+	}
+}
+
+void SFluxPrimeStateGraphPanel::PostUndo(bool bSuccess)
+{
+	if (!bSuccess) return;
+	bGeometryDirty = true;
+	Refresh();
+}
+
+void SFluxPrimeStateGraphPanel::PostRedo(bool bSuccess)
+{
+	if (!bSuccess) return;
+	bGeometryDirty = true;
+	Refresh();
+}
+
+void SFluxPrimeStateGraphPanel::NotifyPreChange(FProperty* PropertyAboutToChange)
+{
+	HandleInspectorPreChange();
+}
+
+void SFluxPrimeStateGraphPanel::NotifyPreChange(FEditPropertyChain* PropertyAboutToChange)
+{
+	HandleInspectorPreChange();
+}
+
+void SFluxPrimeStateGraphPanel::NotifyPostChange(const FPropertyChangedEvent& PropertyChangedEvent, FProperty* PropertyThatChanged)
+{
+	HandleInspectorPostChange(PropertyChangedEvent);
+}
+
+void SFluxPrimeStateGraphPanel::NotifyPostChange(const FPropertyChangedEvent& PropertyChangedEvent, FEditPropertyChain* PropertyThatChanged)
+{
+	HandleInspectorPostChange(PropertyChangedEvent);
+}
+
+void SFluxPrimeStateGraphPanel::HandleInspectorPreChange()
+{
+	UFluxPrimeStateConfiguration* Identity = Model ? Model->GetIdentity() : nullptr;
+	if (!Identity || IsPIE())
+	{
+		return;
+	}
+
+	PreEditStateIndex = SelectedState;
+	PreEditIdentityStateTag = FGameplayTag();
+	if (const FFluxPrimeStateDataEditor* State = Model->GetState(SelectedState))
+	{
+		PreEditIdentityStateTag = State->IdentityState;
+	}
+
+	if (!GUndo && GEditor && GEditor->Trans && ActiveFallbackTransactionIndex == INDEX_NONE)
+	{
+		ActiveFallbackTransactionIndex = GEditor->BeginTransaction(
+			LOCTEXT("EditStateGraphProperty", "Edit State Machine Property"));
+	}
+
+	Identity->Modify();
+}
+
+void SFluxPrimeStateGraphPanel::HandleInspectorPostChange(const FPropertyChangedEvent& PropertyChangedEvent)
+{
+	UFluxPrimeStateConfiguration* Identity = Model ? Model->GetIdentity() : nullptr;
+	if (!Identity)
+	{
+		EndFallbackTransactionIfActive();
+		PreEditStateIndex = INDEX_NONE;
+		PreEditIdentityStateTag = FGameplayTag();
+		return;
+	}
+
+	if (PreEditStateIndex != INDEX_NONE && PreEditIdentityStateTag.IsValid())
+	{
+		if (const FFluxPrimeStateDataEditor* State = Model->GetState(PreEditStateIndex))
+		{
+			if (State->IdentityState.IsValid() && State->IdentityState != PreEditIdentityStateTag)
+			{
+				MigrateNodePositionTag(PreEditIdentityStateTag, State->IdentityState);
+			}
+		}
+	}
+	PreEditStateIndex = INDEX_NONE;
+	PreEditIdentityStateTag = FGameplayTag();
+
+	Identity->MarkPackageDirty();
+	EndFallbackTransactionIfActive();
+
+	if (!bBroadcastingPropertyChange)
+	{
+		TGuardValue<bool> BroadcastGuard(bBroadcastingPropertyChange, true);
+		FPropertyChangedEvent MutableEvent = PropertyChangedEvent;
+		FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(Identity, MutableEvent);
+	}
+
+	bGeometryDirty = true;
+	bDirty = true;
+	LastStateCount = Model->NumStates();
+	LastGraphSignature = ComputeGraphSignature();
+
+	if (PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)
+	{
+		ValidateSelection();
+		RebuildTransitionList();
+		const FString Validation = ValidateCurrentGraph();
+		SetStatus(Validation.IsEmpty()
+			? FString::Printf(TEXT("%d states. Left-drag nodes, click edges to inspect, right-drag to pan, wheel to zoom."), Model->NumStates())
+			: Validation);
+	}
+}
+
+void SFluxPrimeStateGraphPanel::OnInspectorFinishedChangingProperties(const FPropertyChangedEvent& PropertyChangedEvent)
+{
+	if (!Model || !Model->GetIdentity()) return;
+	bGeometryDirty = true;
+	bDirty = true;
+	if (PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)
+	{
+		ValidateSelection();
+		RebuildTransitionList();
+	}
+}
+
+void SFluxPrimeStateGraphPanel::EndFallbackTransactionIfActive()
+{
+	if (ActiveFallbackTransactionIndex != INDEX_NONE)
+	{
+		if (GEditor)
+		{
+			GEditor->EndTransaction();
+		}
+		ActiveFallbackTransactionIndex = INDEX_NONE;
+	}
+}
+
+void SFluxPrimeStateGraphPanel::ValidateSelection()
+{
+	if (!Model)
+	{
+		SelectedState = INDEX_NONE;
+		SelectedFragment = INDEX_NONE;
+		HoveredNode = INDEX_NONE;
+		HoveredEdge = FFluxPrimeGraphEdgeId();
+		return;
+	}
+
+	const int32 NumStates = Model->NumStates();
+	FFluxPrimeStateGraphGeometry::SanitizeSelection(
+		NumStates,
+		[this](int32 StateIdx) { return Model->NumTransitions(StateIdx); },
+		SelectedState,
+		SelectedFragment,
+		HoveredEdge);
+
+	if (HoveredNode < 0 || HoveredNode >= NumStates)
+	{
+		HoveredNode = INDEX_NONE;
+	}
+}
+
+uint32 SFluxPrimeStateGraphPanel::ComputeGraphSignature() const
+{
+	if (!Model || !Model->GetIdentity()) return 0;
+
+	uint32 Hash = GetTypeHash(Model->NumStates());
+	for (int32 StateIdx = 0; StateIdx < Model->NumStates(); ++StateIdx)
+	{
+		const FFluxPrimeStateDataEditor* State = Model->GetState(StateIdx);
+		if (!State) continue;
+		Hash = HashCombine(Hash, GetTypeHash(State->IdentityState));
+		Hash = HashCombine(Hash, PointerHash(State->State.GetScriptStruct()));
+		Hash = HashCombine(Hash, PointerHash(State->Transition.GetScriptStruct()));
+
+		const int32 NumTransitions = Model->NumTransitions(StateIdx);
+		Hash = HashCombine(Hash, GetTypeHash(NumTransitions));
+		for (int32 FragIdx = 0; FragIdx < NumTransitions; ++FragIdx)
+		{
+			if (const FFluxPrimeTransitionFragment* Frag = Model->GetTransition(StateIdx, FragIdx))
+			{
+				Hash = HashCombine(Hash, GetTypeHash(Frag->FromStateTag));
+				Hash = HashCombine(Hash, GetTypeHash(Frag->ToStateTag));
+				Hash = HashCombine(Hash, PointerHash(Frag->TransitionFragment.GetScriptStruct()));
+			}
+		}
+	}
+	return Hash;
 }
 
 void SFluxPrimeStateGraphPanel::Refresh()
 {
 	if (!Model) return;
 
-	Model->SetReadOnly(GEditor && GEditor->PlayWorld != nullptr);
+	Model->SetReadOnly(IsPIE());
 	ResolvePositions();
 
 	LastStateCount = Model->NumStates();
+	LastGraphSignature = ComputeGraphSignature();
+	bGeometryDirty = true;
 	bDirty = true;
 
-	if (SelectedState >= Model->NumStates()) SelectedState = INDEX_NONE;
-	if (SelectedState != INDEX_NONE)
-	{
-		const int32 NumFragments = Model->NumTransitions(SelectedState);
-		if (SelectedFragment >= NumFragments) SelectedFragment = INDEX_NONE;
-	}
-
+	ValidateSelection();
 	RebuildTransitionList();
 	RefreshInspector();
 
 	const FString Validation = ValidateCurrentGraph();
 	SetStatus(Validation.IsEmpty()
-		? FString::Printf(TEXT("%d states. Left-drag nodes, right-drag to pan, wheel to zoom."), Model->NumStates())
+		? FString::Printf(TEXT("%d states. Left-drag nodes, click edges to inspect, right-drag to pan, wheel to zoom."), Model->NumStates())
 		: Validation);
 }
 
@@ -280,20 +636,24 @@ void SFluxPrimeStateGraphPanel::Tick(const FGeometry& AllottedGeometry, const do
 
 	if (!Model) return;
 
-	// PIE can start while the tab is open; pick the guard up without a rebuild.
-	const bool bWantsReadOnly = GEditor && GEditor->PlayWorld != nullptr;
-	if (bWantsReadOnly) Model->SetReadOnly(true);
+	// Sync PIE read-only guard both when PIE starts and when PIE stops.
+	Model->SetReadOnly(IsPIE());
 
-	if (Model->NumStates() != LastStateCount)
+	const int32 CurrentStateCount = Model->NumStates();
+	const uint32 CurrentSignature = ComputeGraphSignature();
+	if (CurrentStateCount != LastStateCount || CurrentSignature != LastGraphSignature)
 	{
-		if (Model->NumStates() > LastStateCount) AutoArrange();
+		if (CurrentStateCount > LastStateCount) AutoArrange();
 		Refresh();
 	}
 
 	if (bDirty)
 	{
 		bDirty = false;
-		Canvas->Invalidate(EInvalidateWidgetReason::Paint);
+		if (Canvas.IsValid())
+		{
+			Canvas->Invalidate(EInvalidateWidgetReason::Paint);
+		}
 	}
 }
 
@@ -303,6 +663,20 @@ void SFluxPrimeStateGraphPanel::ResolvePositions()
 	if (!Model || !Model->GetIdentity()) return;
 
 	const UFluxPrimeWorkbenchUserSettings* Settings = GetDefault<UFluxPrimeWorkbenchUserSettings>();
+
+	TArray<FVector2D> MeasuredSizes;
+	MeasuredSizes.Reserve(Model->NumStates());
+	const FSlateFontInfo TitleFont = MakeTitleFont();
+	const FSlateFontInfo SubtitleFont = MakeSubtitleFont();
+	for (int32 Index = 0; Index < Model->NumStates(); ++Index)
+	{
+		const float TitleW = static_cast<float>(MeasureTextSafe(NodeTitle(Index), TitleFont).X);
+		const float SubW = static_cast<float>(MeasureTextSafe(NodeSubtitle(Index), SubtitleFont).X);
+		MeasuredSizes.Add(FVector2D(
+			FFluxPrimeStateGraphGeometry::ComputeNodeWidth(TitleW, SubW),
+			FFluxPrimeStateGraphGeometry::NodeHeight));
+	}
+	const FVector2D Spacing = FFluxPrimeStateGraphGeometry::ComputeAutoArrangeSpacing(MeasuredSizes);
 
 	for (int32 Index = 0; Index < Model->NumStates(); ++Index)
 	{
@@ -317,8 +691,9 @@ void SFluxPrimeStateGraphPanel::ResolvePositions()
 		}
 
 		const int32 Columns = FMath::Max(1, FMath::CeilToInt(FMath::Sqrt(static_cast<double>(Model->NumStates()))));
-		const FVector2D Generated(static_cast<float>(Index % Columns) * ColumnSpacing,
-			static_cast<float>(Index / Columns) * RowSpacing);
+		const FVector2D Generated(
+			static_cast<double>(Index % Columns) * Spacing.X,
+			static_cast<double>(Index / Columns) * Spacing.Y);
 		Positions.Add(State->IdentityState, Generated);
 	}
 }
@@ -327,18 +702,34 @@ void SFluxPrimeStateGraphPanel::AutoArrange()
 {
 	if (!Model || !Model->GetIdentity()) return;
 
+	TArray<FVector2D> NodeSizes;
+	NodeSizes.Reserve(Model->NumStates());
+	const FSlateFontInfo TitleFont = MakeTitleFont();
+	const FSlateFontInfo SubtitleFont = MakeSubtitleFont();
+	for (int32 Index = 0; Index < Model->NumStates(); ++Index)
+	{
+		const float TitleW = static_cast<float>(MeasureTextSafe(NodeTitle(Index), TitleFont).X);
+		const float SubW = static_cast<float>(MeasureTextSafe(NodeSubtitle(Index), SubtitleFont).X);
+		NodeSizes.Add(FVector2D(
+			FFluxPrimeStateGraphGeometry::ComputeNodeWidth(TitleW, SubW),
+			FFluxPrimeStateGraphGeometry::NodeHeight));
+	}
+	const FVector2D Spacing = FFluxPrimeStateGraphGeometry::ComputeAutoArrangeSpacing(NodeSizes);
+
 	const int32 Columns = FMath::Max(1, FMath::CeilToInt(FMath::Sqrt(static_cast<double>(FMath::Max(1, Model->NumStates())))));
 	for (int32 Index = 0; Index < Model->NumStates(); ++Index)
 	{
 		const FFluxPrimeStateDataEditor* State = Model->GetState(Index);
 		if (!State) continue;
-		Positions.Add(State->IdentityState, FVector2D(static_cast<float>(Index % Columns) * ColumnSpacing,
-			static_cast<float>(Index / Columns) * RowSpacing));
+		Positions.Add(State->IdentityState, FVector2D(
+			static_cast<double>(Index % Columns) * Spacing.X,
+			static_cast<double>(Index / Columns) * Spacing.Y));
 	}
 
 	SavePositions();
 	Pan = FVector2D(60.0, 60.0);
 	Zoom = 1.0f;
+	bGeometryDirty = true;
 	bDirty = true;
 }
 
@@ -355,13 +746,59 @@ void SFluxPrimeStateGraphPanel::SavePositions()
 	Settings->SaveConfig();
 }
 
+void SFluxPrimeStateGraphPanel::MigrateNodePositionTag(const FGameplayTag& OldTag, const FGameplayTag& NewTag)
+{
+	if (!Model || !Model->GetIdentity() || !OldTag.IsValid() || !NewTag.IsValid() || OldTag == NewTag)
+	{
+		return;
+	}
+
+	FVector2D PreservedPosition;
+	const bool bHadLocal = Positions.RemoveAndCopyValue(OldTag, PreservedPosition);
+
+	UFluxPrimeWorkbenchUserSettings* Settings = GetMutableDefault<UFluxPrimeWorkbenchUserSettings>();
+	const FString OldKey = UFluxPrimeWorkbenchUserSettings::MakeNodePositionKey(Model->GetIdentity(), OldTag);
+	const FString NewKey = UFluxPrimeWorkbenchUserSettings::MakeNodePositionKey(Model->GetIdentity(), NewTag);
+
+	if (!bHadLocal)
+	{
+		if (const FVector2D* Stored = Settings->FindStateNodePosition(OldKey))
+		{
+			PreservedPosition = *Stored;
+			Positions.Add(NewTag, PreservedPosition);
+		}
+	}
+	else
+	{
+		Positions.Add(NewTag, PreservedPosition);
+	}
+
+	Settings->StateNodePositions.Remove(OldKey);
+	if (const FVector2D* Migrated = Positions.Find(NewTag))
+	{
+		Settings->SetStateNodePosition(NewKey, *Migrated);
+	}
+	Settings->SaveConfig();
+}
+
 FString SFluxPrimeStateGraphPanel::ValidateCurrentGraph() const
 {
 	if (!Model || !Model->GetIdentity()) return TEXT("Drop a State Identity into the session to author states.");
 
 	TArray<FString> Problems;
-	TSet<FGameplayTag> Seen;
+	TSet<FGameplayTag> AllAuthoredTags;
+	for (int32 Index = 0; Index < Model->NumStates(); ++Index)
+	{
+		if (const FFluxPrimeStateDataEditor* State = Model->GetState(Index))
+		{
+			if (State->IdentityState.IsValid())
+			{
+				AllAuthoredTags.Add(State->IdentityState);
+			}
+		}
+	}
 
+	TSet<FGameplayTag> Seen;
 	for (int32 Index = 0; Index < Model->NumStates(); ++Index)
 	{
 		const FFluxPrimeStateDataEditor* State = Model->GetState(Index);
@@ -395,6 +832,11 @@ FString SFluxPrimeStateGraphPanel::ValidateCurrentGraph() const
 				Problems.Add(FString::Printf(TEXT("Transition stored under '%s' starts at '%s'; it only fires after a chained arrow."),
 					*State->IdentityState.ToString(), *Fragment.FromStateTag.ToString()));
 			}
+			if (!Fragment.ToStateTag.IsValid() || !AllAuthoredTags.Contains(Fragment.ToStateTag))
+			{
+				Problems.Add(FString::Printf(TEXT("Warning: Transition '%s -> %s' targets a state tag not authored on this identity."),
+					*Fragment.FromStateTag.ToString(), *Fragment.ToStateTag.ToString()));
+			}
 		}
 	}
 
@@ -416,25 +858,120 @@ FVector2D SFluxPrimeStateGraphPanel::LocalToGraph(const FVector2D& LocalPosition
 	return (LocalPosition - Pan) / Zoom;
 }
 
-int32 SFluxPrimeStateGraphPanel::HitTestNode(const FVector2D& GraphPosition) const
+void SFluxPrimeStateGraphPanel::RebuildCanvasGeometry() const
 {
-	if (!Model) return INDEX_NONE;
-	for (int32 Index = Model->NumStates() - 1; Index >= 0; --Index)
+	CachedNodes.Reset();
+	CachedEdges.Reset();
+	bGeometryDirty = false;
+
+	if (!Model || !Model->GetIdentity()) return;
+
+	const FSlateFontInfo TitleFont = MakeTitleFont();
+	const FSlateFontInfo SubtitleFont = MakeSubtitleFont();
+	const FSlateFontInfo BadgeFont = MakeBadgeFont();
+
+	TMap<FGameplayTag, int32> TagToNodeArrayIndex;
+	CachedNodes.Reserve(Model->NumStates());
+
+	for (int32 StateIndex = 0; StateIndex < Model->NumStates(); ++StateIndex)
 	{
-		const FFluxPrimeStateDataEditor* State = Model->GetState(Index);
+		const FFluxPrimeStateDataEditor* State = Model->GetState(StateIndex);
 		if (!State) continue;
 		const FVector2D* Position = Positions.Find(State->IdentityState);
 		if (!Position) continue;
 
-		const FBox2D Bounds(*Position, *Position + FVector2D(NodeWidth, NodeHeight));
-		if (Bounds.IsInside(GraphPosition)) return Index;
+		const float TitleW = static_cast<float>(MeasureTextSafe(NodeTitle(StateIndex), TitleFont).X);
+		const float SubW = static_cast<float>(MeasureTextSafe(NodeSubtitle(StateIndex), SubtitleFont).X);
+		const float Width = FFluxPrimeStateGraphGeometry::ComputeNodeWidth(TitleW, SubW);
+
+		FFluxPrimeGraphNodeRect Rect;
+		Rect.StateIndex = StateIndex;
+		Rect.StateTag = State->IdentityState;
+		Rect.Position = *Position;
+		Rect.Size = FVector2D(Width, FFluxPrimeStateGraphGeometry::NodeHeight);
+
+		const int32 ArrayIndex = CachedNodes.Add(MoveTemp(Rect));
+		TagToNodeArrayIndex.Add(State->IdentityState, ArrayIndex);
+	}
+
+	TArray<FFluxPrimeGraphEdgeInput> EdgeInputs;
+	for (int32 NodeIdx = 0; NodeIdx < CachedNodes.Num(); ++NodeIdx)
+	{
+		const int32 StateIndex = CachedNodes[NodeIdx].StateIndex;
+		const FFluxPrimeBaseStateTransition* Wrapper = Model->GetTransitionWrapper(StateIndex);
+		if (!Wrapper) continue;
+
+		const TArray<FFluxPrimeTransitionFragment>& Fragments = Wrapper->GetTransitionFragments();
+		for (int32 FragmentIndex = 0; FragmentIndex < Fragments.Num(); ++FragmentIndex)
+		{
+			const int32* TargetNodeIdx = TagToNodeArrayIndex.Find(Fragments[FragmentIndex].ToStateTag);
+			if (!TargetNodeIdx) continue;
+
+			FFluxPrimeGraphEdgeInput Input;
+			Input.Id = FFluxPrimeGraphEdgeId{ StateIndex, FragmentIndex };
+			Input.SourceNodeIndex = NodeIdx;
+			Input.TargetNodeIndex = *TargetNodeIdx;
+			Input.BadgeText = FString::Printf(TEXT("#%d"), FragmentIndex);
+			EdgeInputs.Add(MoveTemp(Input));
+		}
+	}
+
+	const float BadgeScale = FMath::Clamp(Zoom, 0.75f, 1.35f);
+	CachedEdges = FFluxPrimeStateGraphGeometry::BuildEdgeGeometries(
+		CachedNodes,
+		EdgeInputs,
+		Pan,
+		Zoom,
+		[&BadgeFont, BadgeScale](const FString& Label)
+		{
+			return MeasureTextSafe(Label, BadgeFont) * BadgeScale;
+		});
+}
+
+int32 SFluxPrimeStateGraphPanel::HitTestNode(const FVector2D& GraphPosition) const
+{
+	if (!Model) return INDEX_NONE;
+	if (bGeometryDirty) RebuildCanvasGeometry();
+
+	for (int32 Index = CachedNodes.Num() - 1; Index >= 0; --Index)
+	{
+		const FFluxPrimeGraphNodeRect& Node = CachedNodes[Index];
+		const FBox2D Bounds(Node.Position, Node.Position + Node.Size);
+		if (Bounds.IsInside(GraphPosition)) return Node.StateIndex;
 	}
 	return INDEX_NONE;
+}
+
+FFluxPrimeGraphEdgeId SFluxPrimeStateGraphPanel::HitTestEdge(const FVector2D& LocalPosition) const
+{
+	if (!Model) return FFluxPrimeGraphEdgeId();
+	if (bGeometryDirty) RebuildCanvasGeometry();
+	return FFluxPrimeStateGraphGeometry::HitTestEdges(LocalPosition, CachedEdges);
 }
 
 void SFluxPrimeStateGraphPanel::SelectStateAt(int32 StateIndex)
 {
 	SelectedState = StateIndex;
+	SelectedFragment = INDEX_NONE;
+	ValidateSelection();
+	RebuildTransitionList();
+	RefreshInspector();
+	bDirty = true;
+}
+
+void SFluxPrimeStateGraphPanel::SelectEdge(FFluxPrimeGraphEdgeId Edge)
+{
+	SelectedState = Edge.StateIndex;
+	SelectedFragment = Edge.FragmentIndex;
+	ValidateSelection();
+	RebuildTransitionList();
+	RefreshInspector();
+	bDirty = true;
+}
+
+void SFluxPrimeStateGraphPanel::ClearSelection()
+{
+	SelectedState = INDEX_NONE;
 	SelectedFragment = INDEX_NONE;
 	RebuildTransitionList();
 	RefreshInspector();
@@ -452,22 +989,31 @@ void SFluxPrimeStateGraphPanel::OnCanvasMouseDown(const FVector2D& LocalPosition
 		return;
 	}
 
-	const int32 Hit = HitTestNode(LocalToGraph(LocalPosition));
-	if (Hit == INDEX_NONE)
+	const int32 HitNodeIndex = HitTestNode(LocalToGraph(LocalPosition));
+	if (HitNodeIndex != INDEX_NONE)
 	{
-		SelectStateAt(INDEX_NONE);
+		SelectStateAt(HitNodeIndex);
+		if (const FFluxPrimeStateDataEditor* State = Model->GetState(HitNodeIndex))
+		{
+			if (const FVector2D* Position = Positions.Find(State->IdentityState))
+			{
+				bDraggingNode = true;
+				DragOffset = LocalToGraph(LocalPosition) - *Position;
+			}
+		}
 		return;
 	}
 
-	SelectStateAt(Hit);
-	if (const FFluxPrimeStateDataEditor* State = Model->GetState(Hit))
+	const FFluxPrimeGraphEdgeId HitEdgeId = HitTestEdge(LocalPosition);
+	if (HitEdgeId.IsValid())
 	{
-		if (const FVector2D* Position = Positions.Find(State->IdentityState))
-		{
-			bDraggingNode = true;
-			DragOffset = LocalToGraph(LocalPosition) - *Position;
-		}
+		bDraggingNode = false;
+		bDraggingPan = false;
+		SelectEdge(HitEdgeId);
+		return;
 	}
+
+	ClearSelection();
 }
 
 void SFluxPrimeStateGraphPanel::OnCanvasMouseMove(const FVector2D& LocalPosition)
@@ -476,17 +1022,36 @@ void SFluxPrimeStateGraphPanel::OnCanvasMouseMove(const FVector2D& LocalPosition
 	{
 		Pan += LocalPosition - LastMouseLocal;
 		LastMouseLocal = LocalPosition;
+		bGeometryDirty = true;
 		bDirty = true;
 		return;
 	}
 
-	if (!bDraggingNode || !Model || SelectedState == INDEX_NONE) return;
+	if (bDraggingNode)
+	{
+		if (!Model || SelectedState == INDEX_NONE) return;
+		const FFluxPrimeStateDataEditor* State = Model->GetState(SelectedState);
+		if (!State) return;
 
-	const FFluxPrimeStateDataEditor* State = Model->GetState(SelectedState);
-	if (!State) return;
+		Positions.Add(State->IdentityState, LocalToGraph(LocalPosition) - DragOffset);
+		bGeometryDirty = true;
+		bDirty = true;
+		return;
+	}
 
-	Positions.Add(State->IdentityState, LocalToGraph(LocalPosition) - DragOffset);
-	bDirty = true;
+	if (!Model || !Model->GetIdentity()) return;
+
+	const int32 NewHoveredNode = HitTestNode(LocalToGraph(LocalPosition));
+	const FFluxPrimeGraphEdgeId NewHoveredEdge = (NewHoveredNode == INDEX_NONE)
+		? HitTestEdge(LocalPosition)
+		: FFluxPrimeGraphEdgeId();
+
+	if (NewHoveredNode != HoveredNode || NewHoveredEdge != HoveredEdge)
+	{
+		HoveredNode = NewHoveredNode;
+		HoveredEdge = NewHoveredEdge;
+		bDirty = true;
+	}
 }
 
 void SFluxPrimeStateGraphPanel::OnCanvasMouseUp()
@@ -496,12 +1061,60 @@ void SFluxPrimeStateGraphPanel::OnCanvasMouseUp()
 	bDraggingPan = false;
 }
 
+void SFluxPrimeStateGraphPanel::OnCanvasMouseLeave()
+{
+	if (HoveredNode != INDEX_NONE || HoveredEdge.IsValid())
+	{
+		HoveredNode = INDEX_NONE;
+		HoveredEdge = FFluxPrimeGraphEdgeId();
+		bDirty = true;
+	}
+}
+
 void SFluxPrimeStateGraphPanel::OnCanvasMouseWheel(const FVector2D& LocalPosition, float Delta)
 {
 	const FVector2D Anchored = LocalToGraph(LocalPosition);
-	Zoom = FMath::Clamp(Zoom * (Delta > 0.0f ? 1.1f : 1.0f / 1.1f), 0.3f, 2.5f);
+	Zoom = FMath::Clamp(Zoom * (Delta > 0.0f ? 1.1f : 1.0f / 1.1f),
+		FFluxPrimeStateGraphGeometry::MinZoom,
+		FFluxPrimeStateGraphGeometry::MaxZoom);
 	Pan = LocalPosition - Anchored * Zoom;
+	bGeometryDirty = true;
 	bDirty = true;
+}
+
+FText SFluxPrimeStateGraphPanel::GetCanvasToolTipText() const
+{
+	if (!Model || !Model->GetIdentity()) return FText::GetEmpty();
+
+	if (HoveredNode != INDEX_NONE)
+	{
+		if (const FFluxPrimeStateDataEditor* State = Model->GetState(HoveredNode))
+		{
+			const UScriptStruct* StateType = State->State.GetScriptStruct();
+			const int32 Transitions = Model->NumTransitions(HoveredNode);
+			return FText::FromString(FString::Printf(
+				TEXT("State: %s\nStruct: %s\nOutgoing: %s"),
+				*State->IdentityState.ToString(),
+				StateType ? *StateType->GetName() : TEXT("None"),
+				*FFluxPrimeStateGraphGeometry::FormatArrowCount(Transitions)));
+		}
+	}
+
+	if (HoveredEdge.IsValid())
+	{
+		if (const FFluxPrimeTransitionFragment* Fragment = Model->GetTransition(HoveredEdge.StateIndex, HoveredEdge.FragmentIndex))
+		{
+			const UScriptStruct* Condition = Fragment->TransitionFragment.GetScriptStruct();
+			return FText::FromString(FString::Printf(
+				TEXT("#%d  %s -> %s\nCondition: %s"),
+				HoveredEdge.FragmentIndex,
+				*Fragment->FromStateTag.ToString(),
+				*Fragment->ToStateTag.ToString(),
+				Condition ? *Condition->GetName() : TEXT("None")));
+		}
+	}
+
+	return FText::GetEmpty();
 }
 
 void SFluxPrimeStateGraphPanel::PaintCanvas(const FGeometry& Geometry, FSlateWindowElementList& OutDrawElements,
@@ -509,85 +1122,145 @@ void SFluxPrimeStateGraphPanel::PaintCanvas(const FGeometry& Geometry, FSlateWin
 {
 	if (!Model || !Model->GetIdentity()) return;
 
-	const FSlateFontInfo Font = FCoreStyle::GetDefaultFontStyle("Regular", 9);
 	const FSlateBrush* White = FAppStyle::GetBrush(TEXT("WhiteBrush"));
 	if (!White) return;
 
+	if (bGeometryDirty) RebuildCanvasGeometry();
+
+	const FSlateFontInfo TitleFont = MakeTitleFont();
+	const FSlateFontInfo SubtitleFont = MakeSubtitleFont();
+	const FSlateFontInfo BadgeFont = MakeBadgeFont();
 	const FPaintGeometry FullWidget = Geometry.ToPaintGeometry();
+	const EFluxPrimeGraphZoomLOD ZoomLOD = FFluxPrimeStateGraphGeometry::ResolveZoomLOD(Zoom);
+
+	FSlateRenderer* Renderer = FSlateApplication::IsInitialized() ? FSlateApplication::Get().GetRenderer() : nullptr;
+	const FSlateResourceHandle WhiteHandle = Renderer ? Renderer->GetResourceHandle(*White) : FSlateResourceHandle();
+	const FSlateRenderTransform& RenderTransform = Geometry.GetAccumulatedRenderTransform();
+	const float BadgeScale = FMath::Clamp(Zoom, 0.75f, 1.35f);
 
 	// Edges first, so nodes paint over them.
-	for (int32 StateIndex = 0; StateIndex < Model->NumStates(); ++StateIndex)
+	for (const FFluxPrimeGraphEdgeGeometry& Edge : CachedEdges)
 	{
-		const FFluxPrimeStateDataEditor* State = Model->GetState(StateIndex);
-		const FFluxPrimeBaseStateTransition* Wrapper = Model->GetTransitionWrapper(StateIndex);
-		if (!State || !Wrapper) continue;
+		const bool bSelected = Edge.Id.StateIndex == SelectedState && Edge.Id.FragmentIndex == SelectedFragment;
+		const bool bHovered = !bSelected && Edge.Id == HoveredEdge;
+		const FLinearColor Color = bSelected ? SelectedColor : (bHovered ? HoveredEdgeColor : EdgeColor);
+		const float Thickness = bSelected
+			? FMath::Clamp(3.0f * FMath::Sqrt(Zoom), 2.0f, 4.5f)
+			: (bHovered
+				? FMath::Clamp(2.5f * FMath::Sqrt(Zoom), 1.8f, 3.8f)
+				: FMath::Clamp(1.6f * FMath::Sqrt(Zoom), 1.2f, 2.5f));
 
-		const FVector2D* SourcePosition = Positions.Find(State->IdentityState);
-		if (!SourcePosition) continue;
+		FSlateDrawElement::MakeCubicBezierSpline(
+			OutDrawElements, LayerId, FullWidget,
+			Edge.P0, Edge.P1, Edge.P2, Edge.CurveEnd,
+			Thickness, ESlateDrawEffect::None, Color);
 
-		const TArray<FFluxPrimeTransitionFragment>& Fragments = Wrapper->GetTransitionFragments();
-		for (int32 FragmentIndex = 0; FragmentIndex < Fragments.Num(); ++FragmentIndex)
+		// Solid filled arrowhead triangle aligned with the curve tangent at P3.
+		if (WhiteHandle.IsValid())
 		{
-			const FFluxPrimeTransitionFragment& Fragment = Fragments[FragmentIndex];
-			const FVector2D* TargetPosition = Positions.Find(Fragment.ToStateTag);
-			if (!TargetPosition) continue;
+			const FColor ArrowColor = Color.ToFColor(true);
+			TArray<FSlateVertex> Verts;
+			Verts.Reserve(3);
+			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowTip), FVector2f::ZeroVector, ArrowColor));
+			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowBaseLeft), FVector2f::ZeroVector, ArrowColor));
+			Verts.Add(FSlateVertex::Make(RenderTransform, FVector2f(Edge.ArrowBaseRight), FVector2f::ZeroVector, ArrowColor));
+			const TArray<SlateIndex> Indices = { 0, 1, 2 };
+			FSlateDrawElement::MakeCustomVerts(OutDrawElements, LayerId + 1, WhiteHandle, Verts, Indices, nullptr, 0, 0);
+		}
 
-			FVector2D Start;
-			FVector2D End;
-			FVector2D Control1;
-			FVector2D Control2;
+		// Dark pill background + #index badge (Full LOD only).
+		if (Edge.bHasBadge)
+		{
+			const FVector2D PillSize = Edge.BadgeRect.GetSize();
+			const FLinearColor PillColor = bSelected
+				? BadgeSelectedFillColor
+				: (bHovered ? BadgeHoveredFillColor : BadgeFillColor);
 
-			if (Fragment.ToStateTag == State->IdentityState)
-			{
-				Start = GraphToLocal(*SourcePosition + FVector2D(NodeWidth * 0.75f, 0.0f));
-				End = GraphToLocal(*SourcePosition + FVector2D(NodeWidth * 0.25f, 0.0f));
-				Control1 = Start + FVector2D(0.0f, -70.0f * Zoom);
-				Control2 = End + FVector2D(0.0f, -70.0f * Zoom);
-			}
-			else
-			{
-				Start = GraphToLocal(*SourcePosition + FVector2D(NodeWidth, NodeHeight * 0.5f));
-				End = GraphToLocal(*TargetPosition + FVector2D(0.0f, NodeHeight * 0.5f));
-				const float Reach = FMath::Max(60.0f, FMath::Abs(End.X - Start.X) * 0.4f) * Zoom;
-				Control1 = Start + FVector2D(Reach, 0.0f);
-				Control2 = End - FVector2D(Reach, 0.0f);
-			}
+			FSlateDrawElement::MakeBox(
+				OutDrawElements, LayerId + 2,
+				Geometry.ToPaintGeometry(FVector2f(PillSize), FSlateLayoutTransform(1.0f, FVector2f(Edge.BadgeRect.Min))),
+				White, ESlateDrawEffect::None, PillColor);
 
-			const bool bSelected = StateIndex == SelectedState && FragmentIndex == SelectedFragment;
-			FSlateDrawElement::MakeCubicBezierSpline(OutDrawElements, LayerId, FullWidget, Start, Control1, Control2,
-				End, bSelected ? 3.0f : 1.6f, ESlateDrawEffect::None,
-				bSelected ? SelectedColor : EdgeColor);
-
-			const FVector2D Midpoint = (Start + Control1 * 3.0f + Control2 * 3.0f + End) / 8.0f;
-			FSlateDrawElement::MakeText(OutDrawElements, LayerId + 1,
-				Geometry.ToPaintGeometry(FVector2f(70.0f, 14.0f), FSlateLayoutTransform(FVector2f(Midpoint.X, Midpoint.Y - 14.0f))),
-				FString::Printf(TEXT("#%d"), FragmentIndex), Font, ESlateDrawEffect::None, SubtleText);
+			const FVector2D MeasuredLabel = MeasureTextSafe(Edge.BadgeText, BadgeFont) * BadgeScale;
+			const FVector2D TextPos = Edge.BadgeRect.Min + (PillSize - MeasuredLabel) * 0.5;
+			FSlateDrawElement::MakeText(
+				OutDrawElements, LayerId + 3,
+				Geometry.ToPaintGeometry(
+					FVector2f(PillSize / BadgeScale),
+					FSlateLayoutTransform(BadgeScale, FVector2f(TextPos))),
+				Edge.BadgeText, BadgeFont, ESlateDrawEffect::None,
+				bSelected || bHovered ? NodeText : SubtleText);
 		}
 	}
 
-	// Nodes.
-	for (int32 StateIndex = 0; StateIndex < Model->NumStates(); ++StateIndex)
+	// Nodes with smooth float-scaled layout transforms and strict per-node clipping.
+	for (const FFluxPrimeGraphNodeRect& Node : CachedNodes)
 	{
-		const FFluxPrimeStateDataEditor* State = Model->GetState(StateIndex);
-		if (!State) continue;
-		const FVector2D* Position = Positions.Find(State->IdentityState);
-		if (!Position) continue;
+		const FBox2D LocalBounds = FFluxPrimeStateGraphGeometry::ComputeNodeLocalBounds(
+			Node.Position, Node.Size, Pan, Zoom);
+		const FVector2D Local = LocalBounds.Min;
+		const FVector2D LocalSize = LocalBounds.GetSize();
+		const FPaintGeometry NodePaintGeo = Geometry.ToPaintGeometry(
+			FVector2f(LocalSize), FSlateLayoutTransform(1.0f, FVector2f(Local)));
 
-		const FVector2D Local = GraphToLocal(*Position);
-		const FVector2D Size(NodeWidth * Zoom, NodeHeight * Zoom);
+		const bool bNodeSelected = Node.StateIndex == SelectedState && SelectedFragment == INDEX_NONE;
+		const bool bNodeOwnsSelectedEdge = Node.StateIndex == SelectedState && SelectedFragment != INDEX_NONE;
+		const bool bNodeHovered = Node.StateIndex == HoveredNode;
+		const FLinearColor FillColor = bNodeSelected
+			? SelectedColor
+			: (bNodeOwnsSelectedEdge
+				? FLinearColor(0.14f, 0.25f, 0.42f, 1.0f)
+				: (bNodeHovered ? HoveredNodeColor : NodeColor));
 
-		FSlateDrawElement::MakeBox(OutDrawElements, LayerId + 2,
-			Geometry.ToPaintGeometry(FVector2f(Size.X, Size.Y), FSlateLayoutTransform(1.0f, FVector2f(Local.X, Local.Y))),
-			White, ESlateDrawEffect::None,
-			StateIndex == SelectedState ? SelectedColor : NodeColor);
+		FSlateDrawElement::MakeBox(
+			OutDrawElements, LayerId + 3, NodePaintGeo,
+			White, ESlateDrawEffect::None, FillColor);
 
-		FSlateDrawElement::MakeText(OutDrawElements, LayerId + 3,
-			Geometry.ToPaintGeometry(FVector2f(Size.X - 12.0f * Zoom, 18.0f), FSlateLayoutTransform(FVector2f(Local.X + 8.0f * Zoom, Local.Y + 8.0f * Zoom))),
-			NodeTitle(StateIndex), Font, ESlateDrawEffect::None, NodeText);
+		// Strict per-node hardware clip zone so text can never escape its rectangle at any zoom.
+		OutDrawElements.PushClip(FSlateClippingZone(NodePaintGeo));
 
-		FSlateDrawElement::MakeText(OutDrawElements, LayerId + 3,
-			Geometry.ToPaintGeometry(FVector2f(Size.X - 12.0f * Zoom, 16.0f), FSlateLayoutTransform(FVector2f(Local.X + 8.0f * Zoom, Local.Y + 30.0f * Zoom))),
-			NodeSubtitle(StateIndex), Font, ESlateDrawEffect::None, SubtleText);
+		const float InnerGraphWidth = static_cast<float>(Node.Size.X) - FFluxPrimeStateGraphGeometry::NodeHorizontalPadding;
+		const FString RawTitle = NodeTitle(Node.StateIndex);
+		const FString DisplayTitle = FFluxPrimeStateGraphGeometry::TruncateWithEllipsis(
+			RawTitle, InnerGraphWidth,
+			[&TitleFont](const FString& Candidate) { return static_cast<float>(MeasureTextSafe(Candidate, TitleFont).X); });
+
+		if (ZoomLOD == EFluxPrimeGraphZoomLOD::Full)
+		{
+			const FString RawSubtitle = NodeSubtitle(Node.StateIndex);
+			const FString DisplaySubtitle = FFluxPrimeStateGraphGeometry::TruncateWithEllipsis(
+				RawSubtitle, InnerGraphWidth,
+				[&SubtitleFont](const FString& Candidate) { return static_cast<float>(MeasureTextSafe(Candidate, SubtitleFont).X); });
+
+			FSlateDrawElement::MakeText(
+				OutDrawElements, LayerId + 4,
+				Geometry.ToPaintGeometry(
+					FVector2f(InnerGraphWidth, 20.0f),
+					FSlateLayoutTransform(Zoom, FVector2f(Local.X + 8.0 * Zoom, Local.Y + 8.0 * Zoom))),
+				DisplayTitle, TitleFont, ESlateDrawEffect::None, NodeText);
+
+			FSlateDrawElement::MakeText(
+				OutDrawElements, LayerId + 4,
+				Geometry.ToPaintGeometry(
+					FVector2f(InnerGraphWidth, 18.0f),
+					FSlateLayoutTransform(Zoom, FVector2f(Local.X + 8.0 * Zoom, Local.Y + 31.0 * Zoom))),
+				DisplaySubtitle, SubtitleFont, ESlateDrawEffect::None, SubtleText);
+		}
+		else
+		{
+			// Compact (0.45..0.65) and Overview (<0.45): concise title centered vertically, subtitle hidden.
+			const float TitleHeight = static_cast<float>(MeasureTextSafe(DisplayTitle, TitleFont).Y);
+			const float CenteredY = FMath::Max(4.0f, (static_cast<float>(Node.Size.Y) - TitleHeight) * 0.5f);
+
+			FSlateDrawElement::MakeText(
+				OutDrawElements, LayerId + 4,
+				Geometry.ToPaintGeometry(
+					FVector2f(InnerGraphWidth, 22.0f),
+					FSlateLayoutTransform(Zoom, FVector2f(Local.X + 8.0 * Zoom, Local.Y + CenteredY * Zoom))),
+				DisplayTitle, TitleFont, ESlateDrawEffect::None, NodeText);
+		}
+
+		OutDrawElements.PopClip();
 	}
 }
 
@@ -604,7 +1277,39 @@ FString SFluxPrimeStateGraphPanel::NodeSubtitle(int32 StateIndex) const
 
 	const UScriptStruct* StateType = State->State.GetScriptStruct();
 	const int32 Transitions = Model->NumTransitions(StateIndex);
-	return FString::Printf(TEXT("%s | %d arrows"), StateType ? *StateType->GetName() : TEXT("no logic"), Transitions);
+	return FFluxPrimeStateGraphGeometry::FormatNodeSubtitle(
+		StateType ? StateType->GetName() : FString(), Transitions, Model->GetDomainName());
+}
+
+EVisibility SFluxPrimeStateGraphPanel::GetTransitionHeaderVisibility() const
+{
+	return (Model && SelectedState != INDEX_NONE && SelectedFragment != INDEX_NONE &&
+		Model->GetTransition(SelectedState, SelectedFragment) != nullptr)
+		? EVisibility::Visible
+		: EVisibility::Collapsed;
+}
+
+FText SFluxPrimeStateGraphPanel::GetTransitionHeaderText() const
+{
+	if (!Model || SelectedState == INDEX_NONE || SelectedFragment == INDEX_NONE)
+	{
+		return FText::GetEmpty();
+	}
+
+	const FFluxPrimeTransitionFragment* Fragment = Model->GetTransition(SelectedState, SelectedFragment);
+	if (!Fragment) return FText::GetEmpty();
+
+	const UScriptStruct* Condition = Fragment->TransitionFragment.GetScriptStruct();
+	const FString ConditionLabel = Condition
+		? FFluxPrimeStateGraphGeometry::FormatShortStructName(Condition->GetName(), Model->GetDomainName())
+		: TEXT("none");
+
+	return FText::FromString(FString::Printf(
+		TEXT("#%d  %s -> %s  (%s)"),
+		SelectedFragment,
+		*ShortTag(Fragment->FromStateTag),
+		*ShortTag(Fragment->ToStateTag),
+		*ConditionLabel));
 }
 
 void SFluxPrimeStateGraphPanel::RebuildTransitionList()
@@ -615,7 +1320,7 @@ void SFluxPrimeStateGraphPanel::RebuildTransitionList()
 	if (!Model || SelectedState == INDEX_NONE)
 	{
 		TransitionList->AddSlot().Padding(4.0f)
-		[SNew(STextBlock).AutoWrapText(true).Text(LOCTEXT("PickState", "Select a state to list its outgoing arrows."))];
+		[SNew(STextBlock).AutoWrapText(true).Text(LOCTEXT("PickState", "Select a state or click an edge to inspect outgoing arrows."))];
 		return;
 	}
 
@@ -635,7 +1340,7 @@ void SFluxPrimeStateGraphPanel::RebuildTransitionList()
 		const FLinearColor Tint = Index == SelectedFragment ? SelectedColor : FLinearColor::White;
 		const FString Label = FString::Printf(TEXT("#%d  %s -> %s (%s)"), Index,
 			*ShortTag(Fragment->FromStateTag), *ShortTag(Fragment->ToStateTag),
-			Condition ? *Condition->GetName() : TEXT("none"));
+			Condition ? *FFluxPrimeStateGraphGeometry::FormatShortStructName(Condition->GetName(), Model->GetDomainName()) : TEXT("none"));
 
 		TransitionList->AddSlot().Padding(2.0f)
 		[
@@ -644,10 +1349,7 @@ void SFluxPrimeStateGraphPanel::RebuildTransitionList()
 			.Text(FText::FromString(Label))
 			.OnClicked_Lambda([this, Index]
 			{
-				SelectedFragment = Index;
-				RebuildTransitionList();
-				RefreshInspector();
-				bDirty = true;
+				SelectEdge(FFluxPrimeGraphEdgeId{ SelectedState, Index });
 				return FReply::Handled();
 			})
 		];
@@ -656,7 +1358,12 @@ void SFluxPrimeStateGraphPanel::RebuildTransitionList()
 
 void SFluxPrimeStateGraphPanel::RefreshInspector()
 {
-	if (!Inspector.IsValid() || !Model || !Model->GetIdentity()) return;
+	if (!Inspector.IsValid()) return;
+	if (!Model || !Model->GetIdentity())
+	{
+		Inspector->SetStructureData(nullptr);
+		return;
+	}
 
 	if (SelectedFragment != INDEX_NONE && SelectedState != INDEX_NONE)
 	{
@@ -670,6 +1377,7 @@ void SFluxPrimeStateGraphPanel::RefreshInspector()
 
 		if (Fragment)
 		{
+			Inspector->SetCustomName(LOCTEXT("TransitionConditionInspector", "Transition Condition"));
 			Inspector->SetStructureData(MakeShared<FStructOnScope>(TBaseStructure<FInstancedStruct>::Get(),
 				reinterpret_cast<uint8*>(Fragment)));
 			return;
@@ -678,6 +1386,7 @@ void SFluxPrimeStateGraphPanel::RefreshInspector()
 
 	if (FFluxPrimeStateDataEditor* State = const_cast<FFluxPrimeStateDataEditor*>(Model->GetState(SelectedState)))
 	{
+		Inspector->SetCustomName(LOCTEXT("StatePropertiesInspector", "State Properties"));
 		Inspector->SetStructureData(MakeShared<FStructOnScope>(FFluxPrimeStateDataEditor::StaticStruct(),
 			reinterpret_cast<uint8*>(State)));
 		return;
@@ -760,31 +1469,37 @@ TSharedRef<SWidget> SFluxPrimeStateGraphPanel::MakeConditionMenu()
 
 void SFluxPrimeStateGraphPanel::AddStateOfType(const UScriptStruct* StateType)
 {
-	if (!Model || !TagInput.IsValid()) return;
+	if (!Model) return;
 
-	if (GEditor && GEditor->PlayWorld)
+	if (IsPIE())
 	{
 		SetStatus(TEXT("State editing is disabled while Play In Editor is running."));
 		return;
 	}
 
-	const FName TagName(*TagInput->GetText().ToString().TrimStartAndEnd());
-	const FGameplayTag StateTag = FGameplayTag::RequestGameplayTag(TagName, false);
-	if (!StateTag.IsValid())
+	if (!SelectedNewStateTag.IsValid())
 	{
-		SetStatus(FString::Printf(TEXT("'%s' is not a registered gameplay tag."), *TagName.ToString()));
+		SetStatus(TEXT("Select a gameplay tag from the State tag picker before adding a state."));
 		return;
 	}
 
+	const FGameplayTag StateTag = SelectedNewStateTag;
 	FString Error;
 	const int32 Index = Model->AddState(StateTag, StateType, Error);
-	SetStatus(Error.IsEmpty() ? FString::Printf(TEXT("Added state '%s'."), *ShortTag(StateTag)) : Error);
 	if (Index != INDEX_NONE)
 	{
+		SelectedNewStateTag = FGameplayTag();
 		AutoArrange();
 		SelectStateAt(Index);
+		Refresh();
+		if (ValidateCurrentGraph().IsEmpty())
+		{
+			SetStatus(FString::Printf(TEXT("Added state '%s'."), *ShortTag(StateTag)));
+		}
+		return;
 	}
-	Refresh();
+
+	SetStatus(Error);
 }
 
 void SFluxPrimeStateGraphPanel::AddTransitionTo(const FGameplayTag& TargetTag)
@@ -800,8 +1515,6 @@ void SFluxPrimeStateGraphPanel::AddTransitionTo(const FGameplayTag& TargetTag)
 	if (Index != INDEX_NONE)
 	{
 		SelectedFragment = Index;
-		RebuildTransitionList();
-		RefreshInspector();
 	}
 	Refresh();
 }
@@ -813,8 +1526,6 @@ void SFluxPrimeStateGraphPanel::RetypeSelected(const UScriptStruct* ConditionTyp
 	FString Error;
 	Model->RetypeTransition(SelectedState, SelectedFragment, ConditionType, Error);
 	SetStatus(Error.IsEmpty() ? TEXT("Condition changed.") : Error);
-	RebuildTransitionList();
-	RefreshInspector();
 	Refresh();
 }
 
@@ -834,6 +1545,7 @@ void SFluxPrimeStateGraphPanel::DeleteSelection()
 		SelectedState = INDEX_NONE;
 	}
 
+	HoveredEdge = FFluxPrimeGraphEdgeId();
 	SetStatus(Error.IsEmpty() ? TEXT("Deleted.") : Error);
 	Refresh();
 }
@@ -843,12 +1555,12 @@ void SFluxPrimeStateGraphPanel::MoveSelected(int32 Offset)
 	if (!Model || SelectedState == INDEX_NONE || SelectedFragment == INDEX_NONE) return;
 
 	FString Error;
-	Model->MoveTransitionPriority(SelectedState, SelectedFragment, Offset, Error);
-	if (Error.IsEmpty()) SelectedFragment += Offset;
+	if (Model->MoveTransitionPriority(SelectedState, SelectedFragment, Offset, Error))
+	{
+		SelectedFragment += Offset;
+	}
 
 	SetStatus(Error.IsEmpty() ? TEXT("Priority changed.") : Error);
-	RebuildTransitionList();
-	RefreshInspector();
 	Refresh();
 }
 

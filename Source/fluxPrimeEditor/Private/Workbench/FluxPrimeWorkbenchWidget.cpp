@@ -593,7 +593,8 @@ namespace FluxPrimeWorkbench
 	{
 		if (!GraphPanel.IsValid())
 		{
-			GraphPanel = SNew(SFluxPrimeStateGraphPanel);
+			GraphPanel = SNew(SFluxPrimeStateGraphPanel)
+				.Session(Session);
 		}
 		if (Session->ActiveSelectedIdentity.IsValid())
 		{
@@ -1078,6 +1079,10 @@ namespace FluxPrimeWorkbench
 		AssetDetails->ForceRefresh();
 		Details->ForceRefresh();
 		VATDetails->ForceRefresh();
+		if (GraphPanel.IsValid())
+		{
+			GraphPanel->ForceRefreshInspector();
+		}
 		bStale = true;
 	}
 
