@@ -925,4 +925,188 @@ bool FFluxPrimeGenericSpawnerPlaybackResetTest::RunTest(const FString& Parameter
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FFluxPrimeGenericPlaybackCompactionAndSixFloatRelocationTest,
+	"FluxPrime.Core.GenericModules.PlaybackCompactionAndSixFloatRelocation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeGenericPlaybackCompactionAndSixFloatRelocationTest::RunTest(const FString& Parameters)
+{
+	constexpr int32 NumArchetypes = 2;
+	constexpr int32 PoolSize = 5;
+	constexpr int32 ComponentStride = 7; // 6 core VAT floats + 1 unowned trailing float that core must NOT copy.
+
+	TArray<FFluxPrimeArchetypeDataStore> Stores;
+	Stores.SetNum(NumArchetypes);
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
+	Components.Reserve(NumArchetypes);
+
+	for (int32 Arch = 0; Arch < NumArchetypes; ++Arch)
+	{
+		PopulateFullOptionalStore(Stores[Arch], PoolSize);
+		Stores[Arch].SetActiveEntityCount(PoolSize);
+		Stores[Arch].AddBuffer(TAG_GenericModAnimActiveClip, FFluxPrimeWrapperInt32::StaticStruct(), sizeof(FFluxPrimeWrapperInt32), PoolSize);
+		Stores[Arch].AddBuffer(TAG_GenericModAnimCycle, FFluxPrimeWrapperUint32::StaticStruct(), sizeof(FFluxPrimeWrapperUint32), PoolSize);
+		Stores[Arch].AddBuffer(TAG_GenericModAnimRestartSerial, FFluxPrimeWrapperUint32::StaticStruct(), sizeof(FFluxPrimeWrapperUint32), PoolSize);
+		Stores[Arch].AddBuffer(TAG_GenericModAnimPendingSample, FFluxPrimePendingAnimationSample::StaticStruct(), sizeof(FFluxPrimePendingAnimationSample), PoolSize);
+
+		UInstancedStaticMeshComponent* Comp = NewObject<UInstancedStaticMeshComponent>(GetTransientPackage());
+		Comp->SetNumCustomDataFloats(ComponentStride);
+		for (int32 Row = 0; Row < PoolSize; ++Row)
+		{
+			Comp->AddInstance(FTransform::Identity);
+			for (int32 Field = 0; Field < ComponentStride; ++Field)
+			{
+				Comp->SetCustomDataValue(Row, Field, static_cast<float>(Arch * 10000 + Row * 100 + Field) + 0.5f, false);
+			}
+		}
+		Components.Add(Comp);
+
+		auto* Ids = reinterpret_cast<FFluxPrimeWrapperInt16*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModId)));
+		auto* Alives = reinterpret_cast<FFluxPrimeWrapperBool*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModConditionAlive)));
+		auto* BackToPools = reinterpret_cast<FFluxPrimeWrapperBool*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModRequestBackToPool)));
+		auto* Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModAnimActiveClip)));
+		auto* Cycles = reinterpret_cast<FFluxPrimeWrapperUint32*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModAnimCycle)));
+		auto* Serials = reinterpret_cast<FFluxPrimeWrapperUint32*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModAnimRestartSerial)));
+		auto* Pending = reinterpret_cast<FFluxPrimePendingAnimationSample*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModAnimPendingSample)));
+
+		for (int32 Row = 0; Row < PoolSize; ++Row)
+		{
+			Ids[Row].ValueInt16 = static_cast<int16>(Row);
+			Alives[Row].ValueBool = true;
+			BackToPools[Row].ValueBool = false;
+			Clips[Row].ValueInt32 = Arch * 100 + Row;
+			Cycles[Row].ValueUint32 = static_cast<uint32>(Arch * 1000 + Row * 10 + 1);
+			Serials[Row].ValueUint32 = static_cast<uint32>(Arch * 2000 + Row * 10 + 2);
+			Pending[Row] = { Arch * 300 + Row, static_cast<uint32>(Arch * 4000 + Row), 0.25f + Row };
+		}
+	}
+
+	auto MarkDead = [&Stores](int32 Arch, int32 Row)
+	{
+		reinterpret_cast<FFluxPrimeWrapperBool*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModConditionAlive)))[Row].ValueBool = false;
+		reinterpret_cast<FFluxPrimeWrapperBool*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModRequestBackToPool)))[Row].ValueBool = true;
+	};
+
+	FFluxPrimeCompactSystem CompactSystem;
+	CompactSystem.DataTagConfig.EntityDataIdConfig = MakeGenericDataConfig(TAG_GenericModId, FFluxPrimeWrapperInt16::StaticStruct());
+	CompactSystem.DataTagConfig.EntityDataConditionAliveConfig = MakeGenericDataConfig(TAG_GenericModConditionAlive, FFluxPrimeWrapperBool::StaticStruct());
+	CompactSystem.DataTagConfig.EntityDataRequestBackToPoolConfig = MakeGenericDataConfig(TAG_GenericModRequestBackToPool, FFluxPrimeWrapperBool::StaticStruct());
+	FFluxPrimeSystemInitContext InitCtx;
+	InitCtx.DataStores = &Stores;
+	InitCtx.bHasAuthority = true;
+	CompactSystem.InitializeSystem(InitCtx);
+	TestTrue(TEXT("CompactSystem initialized"), CompactSystem.IsAllDataValid);
+
+	TSharedRef<FFluxPrimePresentationRelocatorStats> Stats = MakeShared<FFluxPrimePresentationRelocatorStats>();
+	CompactSystem.BindPresentationRelocator(FFluxPrimeAnimationSystem::CreatePresentationRelocator(&Components, Stats));
+
+	// Multiple swaps + tail removal in Archetype 0 (rows 0, 3, 4 -> survivors: 1, 2) and 1 swap in Archetype 1 (row 1 -> survivors: 0, 4, 2, 3).
+	MarkDead(0, 0);
+	MarkDead(0, 3);
+	MarkDead(0, 4);
+	MarkDead(1, 1);
+
+	const uint32 GenArch0Before = Stores[0].GetCompactionGeneration();
+	const uint32 GenArch1Before = Stores[1].GetCompactionGeneration();
+	CompactSystem.ExecuteSystem(0.016f, Stores);
+
+	TestEqual(TEXT("Archetype 0 compacted to 2 survivors"), Stores[0].GetActiveEntityCount(), 2);
+	TestEqual(TEXT("Archetype 1 compacted to 4 survivors"), Stores[1].GetActiveEntityCount(), 4);
+	TestTrue(TEXT("Archetype 0 CompactionGeneration incremented"), Stores[0].GetCompactionGeneration() > GenArch0Before);
+	TestTrue(TEXT("Archetype 1 CompactionGeneration incremented"), Stores[1].GetCompactionGeneration() > GenArch1Before);
+	TestEqual(TEXT("Batched dirty flush invokes MarkRenderStateDirty once per dirty archetype (2 total)"),
+		Stats->MarkRenderStateDirtyCallCount, static_cast<int64>(2));
+	TestEqual(TEXT("Exactly 1 coalesced batch flush"), Stats->BatchFlushCount, static_cast<int64>(1));
+
+	for (int32 Arch = 0; Arch < NumArchetypes; ++Arch)
+	{
+		const auto* Ids = reinterpret_cast<const FFluxPrimeWrapperInt16*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModId)));
+		const auto* Clips = reinterpret_cast<const FFluxPrimeWrapperInt32*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModAnimActiveClip)));
+		const auto* Cycles = reinterpret_cast<const FFluxPrimeWrapperUint32*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModAnimCycle)));
+		const auto* Serials = reinterpret_cast<const FFluxPrimeWrapperUint32*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModAnimRestartSerial)));
+		const auto* Pending = reinterpret_cast<const FFluxPrimePendingAnimationSample*>(Stores[Arch].GetRawBufferData(Stores[Arch].GetDataID(TAG_GenericModAnimPendingSample)));
+
+		for (int32 Row = 0; Row < Stores[Arch].GetActiveEntityCount(); ++Row)
+		{
+			const int32 OrigId = Ids[Row].ValueInt16;
+			TestEqual(TEXT("Survivor ActiveClipIndex matches original row"), Clips[Row].ValueInt32, Arch * 100 + OrigId);
+			TestEqual(TEXT("Survivor Cycle matches original row"), Cycles[Row].ValueUint32, static_cast<uint32>(Arch * 1000 + OrigId * 10 + 1));
+			TestEqual(TEXT("Survivor RestartSerial matches original row"), Serials[Row].ValueUint32, static_cast<uint32>(Arch * 2000 + OrigId * 10 + 2));
+			TestEqual(TEXT("Survivor PendingSample.ClipIndex matches original row"), Pending[Row].ClipIndex, Arch * 300 + OrigId);
+			TestEqual(TEXT("Survivor PendingSample.RestartSerial matches original row"), Pending[Row].RestartSerial, static_cast<uint32>(Arch * 4000 + OrigId));
+			TestTrue(TEXT("Survivor PendingSample.LocalStartSeconds matches original row"),
+				FMath::IsNearlyEqual(Pending[Row].LocalStartSeconds, 0.25f + OrigId));
+
+			// Core relocator strictly copies 6 VAT floats; float [6] retains the destination row's original value!
+			for (int32 Field = 0; Field < FFluxPrimeAnimationSystem::AnimationCustomDataFloatCount; ++Field)
+			{
+				TestEqual(TEXT("Core 6-float relocator copies VAT float"),
+					Components[Arch]->PerInstanceSMCustomData[Row * ComponentStride + Field],
+					static_cast<float>(Arch * 10000 + OrigId * 100 + Field) + 0.5f);
+			}
+			TestEqual(TEXT("Core 6-float relocator leaves trailing unowned float [6] untouched"),
+				Components[Arch]->PerInstanceSMCustomData[Row * ComponentStride + 6],
+				static_cast<float>(Arch * 10000 + Row * 100 + 6) + 0.5f);
+		}
+	}
+
+	// Tail-only removal (last active row of Archetype 0) bumps generation with 0 relocations and 0 dirty flushes.
+	const int64 RelocatedBeforeTail = Stats->RelocatedRowCount;
+	const int64 DirtyBeforeTail = Stats->MarkRenderStateDirtyCallCount;
+	const uint32 GenBeforeTail = Stores[0].GetCompactionGeneration();
+	MarkDead(0, 1);
+	CompactSystem.ExecuteSystem(0.016f, Stores);
+	TestEqual(TEXT("Tail removal leaves 1 survivor in Archetype 0"), Stores[0].GetActiveEntityCount(), 1);
+	TestTrue(TEXT("Tail removal bumps CompactionGeneration"), Stores[0].GetCompactionGeneration() > GenBeforeTail);
+	TestEqual(TEXT("Tail removal relocates 0 rows"), Stats->RelocatedRowCount, RelocatedBeforeTail);
+	TestEqual(TEXT("Tail removal triggers 0 dirty flushes"), Stats->MarkRenderStateDirtyCallCount, DirtyBeforeTail);
+
+	// Reuse the vacated slot (row 1 of Archetype 0) via FFluxPrimeSpawnerModule -> playback columns cleared, row 0 survivor preserved.
+	UFluxPrimeTestAbilityEntityConfig* Identity = NewObject<UFluxPrimeTestAbilityEntityConfig>(GetTransientPackage());
+	Identity->Identity = FName(TEXT("CoreCompactPedestrian"));
+	TMap<FName, int8> EntityTypes;
+	EntityTypes.Add(Identity->Identity, 0);
+	FFluxPrimeGlobalStateTable StateTable;
+	StateTable.RegisterState(TAG_GenericModStateWalk);
+
+	FFluxPrimeSpawnerModule Spawner;
+	ConfigureFullOptionalSpawnerTags(Spawner);
+	FFluxPrimeAnimationRowConfig ProfileC;
+	ProfileC.ActiveClipIndex.EntityDataTag = TAG_GenericModAnimActiveClip;
+	ProfileC.Cycle.EntityDataTag = TAG_GenericModAnimCycle;
+	ProfileC.RestartSerial.EntityDataTag = TAG_GenericModAnimRestartSerial;
+	ProfileC.PendingSample.EntityDataTag = TAG_GenericModAnimPendingSample;
+	Spawner.DataTagConfig.PlaybackRows.Add(ProfileC);
+	Spawner.Initialized(Stores, true);
+	TestTrue(TEXT("Spawner initialized for reuse check"), Spawner.IsInitializedReady());
+
+	FFluxPrimeSpawnerContext SpawnCtx;
+	SpawnCtx.GlobalStateTags = StateTable.View();
+	SpawnCtx.EntityTypes = &EntityTypes;
+	SpawnCtx.Identity = Identity;
+	SpawnCtx.InitialState = TAG_GenericModStateWalk;
+	SpawnCtx.DataStores = &Stores;
+
+	const int32 SurvivorClipBeforeReuse =
+		reinterpret_cast<const FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimActiveClip)))[0].ValueInt32;
+	int32 ReusedRow = INDEX_NONE;
+	TestTrue(TEXT("SpawnEntity reuses vacated row 1"), Spawner.SpawnEntity(SpawnCtx, &ReusedRow));
+	TestEqual(TEXT("Reused row index is 1"), ReusedRow, 1);
+
+	const auto* Arch0Clips = reinterpret_cast<const FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimActiveClip)));
+	const auto* Arch0Cycles = reinterpret_cast<const FFluxPrimeWrapperUint32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimCycle)));
+	const auto* Arch0Serials = reinterpret_cast<const FFluxPrimeWrapperUint32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimRestartSerial)));
+	const auto* Arch0Pending = reinterpret_cast<const FFluxPrimePendingAnimationSample*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimPendingSample)));
+	const auto* Arch0PrevFrame = reinterpret_cast<const FFluxPrimeWrapperFloat*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_GenericModAnimPrevFrame)));
+	TestEqual(TEXT("Reused row ActiveClipIndex reset to INDEX_NONE"), Arch0Clips[1].ValueInt32, static_cast<int32>(INDEX_NONE));
+	TestEqual(TEXT("Reused row Cycle reset to 0"), Arch0Cycles[1].ValueUint32, 0u);
+	TestEqual(TEXT("Reused row RestartSerial reset to 0"), Arch0Serials[1].ValueUint32, 0u);
+	TestEqual(TEXT("Reused row PendingSample cleared"), Arch0Pending[1].ClipIndex, static_cast<int32>(INDEX_NONE));
+	TestTrue(TEXT("Reused row PreviousAnimationFrame reset to -1"), FMath::IsNearlyEqual(Arch0PrevFrame[1].ValueFloat, -1.0f));
+	TestEqual(TEXT("Existing survivor row 0 clip preserved across reuse"), Arch0Clips[0].ValueInt32, SurvivorClipBeforeReuse);
+
+	return true;
+}
+
 #endif
