@@ -105,6 +105,8 @@ struct FLUXPRIMECROWDS_API FFluxPrimeInFlightProjectile
 	float Damage = 0.0f;
 	int32 ShotId = INDEX_NONE;
 	TEnumAsByte<ECollisionChannel> CollisionChannel = ECC_Pawn;
+	uint64 ImpactVFXListenerId = 0;
+	bool bImpactVFXOnExpiry = false;
 };
 
 /** One projectile sample handed from Niagara to game code after the simulation tick. */
@@ -259,4 +261,8 @@ struct FLUXPRIMECROWDS_API FFluxPrimeProjectileBatchConfig
 	/** Defaults to Carnifall's GroundHeight trace channel. */
 	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning")
 	TEnumAsByte<ECollisionChannel> WarningGroundTraceChannel = ECC_GameTraceChannel1;
+
+	/** Runtime presentation settings resolved by the ability at initialization. */
+	uint64 ImpactVFXListenerId = 0;
+	bool bImpactVFXOnExpiry = false;
 };

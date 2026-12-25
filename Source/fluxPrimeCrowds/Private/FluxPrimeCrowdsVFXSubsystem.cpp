@@ -36,6 +36,10 @@ namespace
 	const FName HitVFXPositionName(TEXT("Position"));
 	const FName HitVFXDirectionName(TEXT("Direction"));
 	const FName HitVFXImpulseSpeedName(TEXT("ImpulseSpeed"));
+	const FName AbilityPositionName(TEXT("Position"));
+	const FName MeleeDirectionName(TEXT("Direction"));
+	const FName ImpactNormalName(TEXT("Normal"));
+	const FName ImpactHitTypeName(TEXT("HitType"));
 	const FString NotifyWriteSource(TEXT("FluxPrime.NotifySpawnVFX"));
 	const FString SpawnWriteSource(TEXT("FluxPrime.SpawnVFX"));
 
@@ -86,6 +90,28 @@ namespace
 		return IsValid(World) && !World->bIsTearingDown && !IsRunningDedicatedServer()
 			&& World->GetNetMode() != NM_DedicatedServer;
 	}
+
+	bool HasAbilityVFXSchema(UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel,
+		EFluxPrimeCrowdsAbilityVFX Kind)
+	{
+		if (Kind == EFluxPrimeCrowdsAbilityVFX::None
+			|| !UFluxPrimeCrowdsVFXSubsystem::IsConfigurationValid(System, Channel, AbilityPositionName)) return false;
+
+		const bool bImpact = Kind == EFluxPrimeCrowdsAbilityVFX::ProjectileImpact;
+		const auto Variables = Channel->Get()->GetVariables();
+		if (Variables.Num() != (bImpact ? 3 : 2)) return false;
+
+		const auto HasVariable = [&Variables](FName Name, const FNiagaraTypeDefinition& Type)
+		{
+			return Variables.ContainsByPredicate([Name, &Type](const FNiagaraDataChannelVariable& Variable)
+			{
+				return Variable.GetName() == Name && Variable.GetType() == Type;
+			});
+		};
+		return HasVariable(bImpact ? ImpactNormalName : MeleeDirectionName,
+			FNiagaraDataChannelVariable::ToDataChannelType(FNiagaraTypeDefinition::GetVec3Def()))
+			&& (!bImpact || HasVariable(ImpactHitTypeName, FNiagaraTypeDefinition::GetIntDef()));
+	}
 }
 
 void UFluxPrimeCrowdsVFXSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -127,7 +153,8 @@ FFluxPrimeCrowdsVFXListener* UFluxPrimeCrowdsVFXSubsystem::FindListenerEntry(con
 }
 
 UNiagaraComponent* UFluxPrimeCrowdsVFXSubsystem::EnsureListener(UNiagaraSystem* System,
-	UNiagaraDataChannelAsset* Channel, FName PositionVariable, bool bSpawnChannel, ESpawnReason* OutReason)
+	UNiagaraDataChannelAsset* Channel, FName PositionVariable, bool bSpawnChannel, ESpawnReason* OutReason,
+	EFluxPrimeCrowdsAbilityVFX AbilityKind)
 {
 	check(IsInGameThread());
 	const auto Reject = [&](ESpawnReason Reason, const TCHAR* Detail = TEXT("")) -> UNiagaraComponent*
@@ -146,7 +173,7 @@ UNiagaraComponent* UFluxPrimeCrowdsVFXSubsystem::EnsureListener(UNiagaraSystem* 
 	}
 
 	FFluxPrimeCrowdsVFXListener* Entry = FindListenerEntry(Channel);
-	if (Entry && Entry->bSpawnChannel != bSpawnChannel)
+	if (Entry && (Entry->bSpawnChannel != bSpawnChannel || Entry->AbilityVFXKind != AbilityKind))
 	{
 		if (!bSpawnChannel) return nullptr;
 		return Reject(ESpawnReason::ListenerKindMismatch, *FString::Printf(
@@ -183,6 +210,7 @@ UNiagaraComponent* UFluxPrimeCrowdsVFXSubsystem::EnsureListener(UNiagaraSystem* 
 			Entry = &Listeners.AddDefaulted_GetRef();
 			Entry->Channel = Channel;
 			Entry->bSpawnChannel = bSpawnChannel;
+			Entry->AbilityVFXKind = AbilityKind;
 		}
 		Entry->Component = Component;
 		Entry->PositionVariable = PositionVariable;
@@ -499,12 +527,136 @@ void UFluxPrimeCrowdsVFXSubsystem::DiscardPendingDeathVFX(const UNiagaraDataChan
 	if (auto* Entry = FindListenerEntry(Channel)) Entry->PendingDeathPositions.Reset();
 }
 
+bool UFluxPrimeCrowdsVFXSubsystem::CanUseAbilityVFX() const
+{
+	const UWorld* World = GetWorld();
+	if (bShuttingDown || !CanUseLocalVFX(World) || World->GetNetMode() == NM_Client) return false;
+#if WITH_DEV_AUTOMATION_TESTS
+	if (AbilityVFXTestWriter) return true;
+#endif
+	return FApp::CanEverRender();
+}
+
+uint64 UFluxPrimeCrowdsVFXSubsystem::PreWarmAbilityVFX(UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel,
+	EFluxPrimeCrowdsAbilityVFX Kind, int32 MaxRecordsPerTick)
+{
+	check(IsInGameThread());
+	if (!CanUseAbilityVFX() || (!System && !Channel)) return 0;
+	FFluxPrimeCrowdsVFXListener* Entry = FindListenerEntry(Channel);
+	if (Entry && (Entry->AbilityVFXKind != Kind || Entry->AbilitySystem != System))
+	{
+		UE_LOG(LogFluxPrime, Warning, TEXT("Crowd ability VFX channel %s is already bound to another event or system."), *GetPathNameSafe(Channel));
+		return 0;
+	}
+	if (MaxRecordsPerTick <= 0 || !HasAbilityVFXSchema(System, Channel, Kind))
+	{
+		UE_LOG(LogFluxPrime, Warning, TEXT("Invalid crowd ability VFX schema, system, or capacity for %s."), *GetPathNameSafe(Channel));
+		return 0;
+	}
+	// Initialize the channel handler before combat without publishing a seed record.
+	Channel->Get()->GetLayoutInfo();
+	if (!UNiagaraDataChannelLibrary::GetNiagaraDataChannel(GetWorld(), Channel)) return 0;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	if (AbilityVFXTestWriter)
+	{
+		if (!Entry)
+		{
+			Entry = &Listeners.AddDefaulted_GetRef();
+			Entry->Channel = Channel;
+			Entry->AbilityVFXKind = Kind;
+		}
+	}
+	else
+#endif
+	{
+		if (!EnsureListener(System, Channel, AbilityPositionName, false, nullptr, Kind)) return 0;
+		Entry = FindListenerEntry(Channel);
+	}
+
+	if (Entry->AbilityListenerId == 0)
+	{
+		Entry->AbilitySystem = System;
+		Entry->AbilityListenerId = NextAbilityListenerId++;
+		Entry->MaxAbilityRecordsPerTick = MaxRecordsPerTick;
+	}
+	else
+	{
+		// All fragments sharing a channel respect its tightest configured budget.
+		Entry->MaxAbilityRecordsPerTick = FMath::Min(Entry->MaxAbilityRecordsPerTick, MaxRecordsPerTick);
+	}
+	return Entry->AbilityListenerId;
+}
+
+bool UFluxPrimeCrowdsVFXSubsystem::IsAbilityListenerReady(const FFluxPrimeCrowdsVFXListener& Entry) const
+{
+#if WITH_DEV_AUTOMATION_TESTS
+	if (AbilityVFXTestWriter) return true;
+#endif
+	return IsValid(Entry.Component) && Entry.Component->IsRegistered() && !Entry.Component->IsPaused()
+		&& !Entry.Component->IsComplete();
+}
+
+bool UFluxPrimeCrowdsVFXSubsystem::QueueAbilityVFX(uint64 ListenerId, EFluxPrimeCrowdsAbilityVFX Kind,
+	const FFluxPrimeCrowdsAbilityVFXRecord& Record)
+{
+	check(IsInGameThread());
+	if (ListenerId == 0 || !CanUseAbilityVFX() || UFluxPrimePauseWorldSubsystem::IsWorldPaused(GetWorld())
+		|| Record.Position.ContainsNaN() || Record.Axis.ContainsNaN()) return false;
+
+	const FVector Axis = Record.Axis.GetSafeNormal();
+	if (Axis.IsNearlyZero()) return false;
+	FFluxPrimeCrowdsVFXListener* Entry = Listeners.FindByPredicate([ListenerId](const FFluxPrimeCrowdsVFXListener& Listener)
+	{
+		return Listener.AbilityListenerId == ListenerId;
+	});
+	if (!Entry || Entry->AbilityVFXKind != Kind || !IsAbilityListenerReady(*Entry)
+		|| Entry->PendingAbilityVFX.Num() >= Entry->MaxAbilityRecordsPerTick) return false;
+
+	Entry->PendingAbilityVFX.Add({Record.Position, Axis, Record.HitType});
+	return true;
+}
+
+void UFluxPrimeCrowdsVFXSubsystem::FlushAbilityVFX(UWorld* World, FFluxPrimeCrowdsVFXListener& Entry)
+{
+	const auto& Records = Entry.PendingAbilityVFX;
+	if (Records.IsEmpty()) return;
+	ON_SCOPE_EXIT { Entry.PendingAbilityVFX.Reset(); };
+	if (!CanUseAbilityVFX() || UFluxPrimePauseWorldSubsystem::IsWorldPaused(World) || !IsAbilityListenerReady(Entry)
+		|| !HasAbilityVFXSchema(Entry.AbilitySystem, Entry.Channel, Entry.AbilityVFXKind)) return;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	if (AbilityVFXTestWriter && !AbilityVFXTestWriter(Entry.Channel, Records)) return;
+#endif
+
+	const bool bImpact = Entry.AbilityVFXKind == EFluxPrimeCrowdsAbilityVFX::ProjectileImpact;
+	auto* Writer = UNiagaraDataChannelLibrary::WriteToNiagaraDataChannel(World, Entry.Channel,
+		FNiagaraDataChannelSearchParameters(Records[0].Position), Records.Num(), false, true, false,
+		bImpact ? TEXT("FluxPrime.ProjectileImpact") : TEXT("FluxPrime.MeleeExecution"));
+	if (!Writer)
+	{
+		UE_LOG(LogFluxPrime, Verbose, TEXT("Crowd ability VFX write failed for %s. Dropped %d records."),
+			*GetPathNameSafe(Entry.Channel.Get()), Records.Num());
+		return;
+	}
+
+	for (int32 Index = 0; Index < Records.Num(); ++Index)
+	{
+		const auto& Record = Records[Index];
+		Writer->WritePosition(AbilityPositionName, Index, Record.Position);
+		Writer->WriteVector(bImpact ? ImpactNormalName : MeleeDirectionName, Index, Record.Axis);
+		if (bImpact) Writer->WriteInt(ImpactHitTypeName, Index, static_cast<int32>(Record.HitType));
+	}
+	PublishCount += Records.Num();
+}
+
 void UFluxPrimeCrowdsVFXSubsystem::OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaSeconds)
 {
 	if (World != GetWorld() || (!World->bIsTearingDown && !UFluxPrimePauseWorldSubsystem::IsWorldPaused(World))) return;
 
 	for (auto& Entry : Listeners)
 	{
+		Entry.PendingAbilityVFX.Reset();
 		Entry.PendingHitVFX.Reset();
 		Entry.PendingDeathPositions.Reset();
 		DiscardSpawnBatch(Entry, World->bIsTearingDown ? TEXT("WorldTeardown") : TEXT("PausedTick"));
@@ -517,6 +669,11 @@ void UFluxPrimeCrowdsVFXSubsystem::OnWorldPreActorTick(UWorld* World, ELevelTick
 
 	for (auto& Entry : Listeners)
 	{
+		if (Entry.AbilityVFXKind != EFluxPrimeCrowdsAbilityVFX::None)
+		{
+			FlushAbilityVFX(World, Entry);
+			continue;
+		}
 		if (Entry.bSpawnChannel)
 		{
 			FlushSpawnVFX(World, Entry);

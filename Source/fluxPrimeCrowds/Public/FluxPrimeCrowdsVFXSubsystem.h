@@ -30,6 +30,29 @@ struct FFluxPrimeCrowdsHitVFXRecord
 	double ImpulseSpeed;
 };
 
+enum class EFluxPrimeCrowdsAbilityVFX : uint8
+{
+	None,
+	MeleeExecution,
+	ProjectileImpact
+};
+
+enum class EFluxPrimeCrowdsProjectileHitType : int32
+{
+	Pawn = 0,
+	Ground = 1,
+	OtherBlocking = 2,
+	Expiry = 3
+};
+
+struct FFluxPrimeCrowdsAbilityVFXRecord
+{
+	FVector Position;
+	/** Travel direction for melee, surface normal for projectile impacts. */
+	FVector Axis;
+	EFluxPrimeCrowdsProjectileHitType HitType = EFluxPrimeCrowdsProjectileHitType::OtherBlocking;
+};
+
 USTRUCT()
 struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsVFXListener
 {
@@ -47,6 +70,12 @@ struct FLUXPRIMECROWDS_API FFluxPrimeCrowdsVFXListener
 	TObjectPtr<UNiagaraComponent> Component = nullptr;
 	UPROPERTY(Transient)
 	FName PositionVariable;
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> AbilitySystem = nullptr;
+	EFluxPrimeCrowdsAbilityVFX AbilityVFXKind = EFluxPrimeCrowdsAbilityVFX::None;
+	uint64 AbilityListenerId = 0;
+	int32 MaxAbilityRecordsPerTick = 0;
+	TArray<FFluxPrimeCrowdsAbilityVFXRecord> PendingAbilityVFX;
 	bool bHitVFXChannel = false;
 	bool bSpawnChannel = false;
 	TArray<FFluxPrimeCrowdsHitVFXRecord> PendingHitVFX;
@@ -76,6 +105,10 @@ public:
 	void DiscardPendingHitVFX(const UNiagaraDataChannelAsset* Channel);
 	bool QueueDeathVFX(UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel, FName PositionVariable, const FVector& Position);
 	void DiscardPendingDeathVFX(const UNiagaraDataChannelAsset* Channel);
+	/** Returns a world-local listener ID, or zero if this cosmetic is unavailable. */
+	uint64 PreWarmAbilityVFX(UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel,
+		EFluxPrimeCrowdsAbilityVFX Kind, int32 MaxRecordsPerTick);
+	bool QueueAbilityVFX(uint64 ListenerId, EFluxPrimeCrowdsAbilityVFX Kind, const FFluxPrimeCrowdsAbilityVFXRecord& Record);
 	UNiagaraComponent* FindListener(const UNiagaraDataChannelAsset* Channel) const;
 	int32 GetListenerCount() const { return Listeners.Num(); }
 	uint64 GetPublishCount() const { return PublishCount; }
@@ -85,8 +118,12 @@ public:
 
 private:
 	UNiagaraComponent* EnsureListener(UNiagaraSystem* System, UNiagaraDataChannelAsset* Channel,
-		FName PositionVariable, bool bSpawnChannel = false, EFluxPrimeSpawnVFXReason* OutReason = nullptr);
+		FName PositionVariable, bool bSpawnChannel = false, EFluxPrimeSpawnVFXReason* OutReason = nullptr,
+		EFluxPrimeCrowdsAbilityVFX AbilityKind = EFluxPrimeCrowdsAbilityVFX::None);
 	FFluxPrimeCrowdsVFXListener* FindListenerEntry(const UNiagaraDataChannelAsset* Channel);
+	bool CanUseAbilityVFX() const;
+	bool IsAbilityListenerReady(const FFluxPrimeCrowdsVFXListener& Entry) const;
+	void FlushAbilityVFX(UWorld* World, FFluxPrimeCrowdsVFXListener& Entry);
 	EFluxPrimeSpawnVFXReason GetSpawnVFXWorldRejection(const UWorld* World) const;
 	void FlushSpawnVFX(UWorld* World, FFluxPrimeCrowdsVFXListener& Entry);
 	EFluxPrimeSpawnVFXReason WriteSpawnBatch(UWorld* World, const FFluxPrimeCrowdsVFXListener& Entry);
@@ -103,6 +140,9 @@ private:
 	friend class FFluxPrimeCrowdsCosmeticClientTest;
 	friend class FFluxPrimeCrowdsSpawnVFXActivationTest;
 	friend class FFluxPrimeCrowdsSpawnVFXBatchTest;
+	friend class FFluxPrimeCrowdsAbilityVFXTest;
+	friend class FFluxPrimeProjectileImpactVFXTest;
+	TFunction<bool(const UNiagaraDataChannelAsset*, TConstArrayView<FFluxPrimeCrowdsAbilityVFXRecord>)> AbilityVFXTestWriter;
 	uint64 HitVFXWriteAttempts = 0;
 	bool bFailNextHitVFXWrite = false;
 	TOptional<bool> SpawnRenderingOverride;
@@ -115,5 +155,6 @@ private:
 	TMap<FObjectKey, uint64> SpawnLoggedReasons;
 	TSet<FObjectKey> SpawnLoggedListeners;
 	uint64 PublishCount = 0;
+	uint64 NextAbilityListenerId = 1;
 	bool bShuttingDown = false;
 };

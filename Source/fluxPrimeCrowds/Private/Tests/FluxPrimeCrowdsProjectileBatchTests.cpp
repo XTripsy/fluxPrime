@@ -3,6 +3,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "FluxPrimeCrowdsProjectileBatchSubsystem.h"
+#include "FluxPrimeCrowdsVFXSubsystem.h"
 #include "Niagara/FluxPrimeCrowdsBallisticMath.h"
 #include "Niagara/FluxPrimeCrowdsProjectileDamageHandler.h"
 #include "Niagara/FluxPrimeCrowdsProjectileTypes.h"
@@ -14,6 +15,7 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerState.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/WorldSettings.h"
 #include "Framework/Data/Wrapper/FluxPrimeWrapperBool.h"
 #include "Misc/App.h"
@@ -114,6 +116,41 @@ UNiagaraDataChannelAsset* MakeWarningTestChannel(bool bIncludeNormal = true, boo
 	Add(TEXT("FlightTime"), FNiagaraTypeDefinition::GetFloatDef());
 	if (bIncludeNormal) Add(TEXT("Normal"), FNiagaraTypeDefinition::GetVec3Def());
 	return Asset;
+}
+
+UNiagaraDataChannelAsset* MakeAbilityVFXTestChannel(bool bImpact)
+{
+	UNiagaraDataChannelAsset* Asset = NewObject<UNiagaraDataChannelAsset>();
+	auto* Channel = NewObject<UNiagaraDataChannel_Global>(Asset);
+	FindFieldChecked<FObjectPropertyBase>(Asset->GetClass(), TEXT("DataChannel"))->SetObjectPropertyValue_InContainer(Asset, Channel);
+	FindFieldChecked<FBoolProperty>(Channel->GetClass(), TEXT("bKeepPreviousFrameData"))->SetPropertyValue_InContainer(Channel, false);
+	FindFieldChecked<FBoolProperty>(Channel->GetClass(), TEXT("bEnforceTickGroupReadWriteOrder"))->SetPropertyValue_InContainer(Channel, true);
+	FindFieldChecked<FByteProperty>(Channel->GetClass(), TEXT("FinalWriteTickGroup"))->SetPropertyValue_InContainer(Channel, TG_PostUpdateWork);
+	auto& Variables = *FindFieldChecked<FArrayProperty>(Channel->GetClass(), TEXT("ChannelVariables"))
+		->ContainerPtrToValuePtr<TArray<FNiagaraDataChannelVariable>>(Channel);
+	const auto Add = [&Variables](FName Name, const FNiagaraTypeDefinition& Type)
+	{
+		auto& Variable = Variables.AddDefaulted_GetRef();
+		Variable.SetName(Name);
+		Variable.SetType(FNiagaraDataChannelVariable::ToDataChannelType(Type));
+	};
+	Add(TEXT("Position"), FNiagaraTypeDefinition::GetPositionDef());
+	Add(bImpact ? TEXT("Normal") : TEXT("Direction"), FNiagaraTypeDefinition::GetVec3Def());
+	if (bImpact) Add(TEXT("HitType"), FNiagaraTypeDefinition::GetIntDef());
+	return Asset;
+}
+
+void AddAbilityTestBlockingBox(AActor* Actor, const FVector& Center, const FVector& Extent, ECollisionChannel ObjectType)
+{
+	auto* Box = NewObject<UBoxComponent>(Actor);
+	Actor->SetRootComponent(Box);
+	Box->SetBoxExtent(Extent);
+	Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Box->SetCollisionObjectType(ObjectType);
+	Box->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Box->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	Box->SetWorldLocation(Center);
+	Box->RegisterComponent();
 }
 
 FFluxPrimeProjectileBatchConfig MakeWarningTestConfig(UNiagaraSystem* ProjectileSystem)
@@ -1915,6 +1952,299 @@ bool FFluxPrimeProjectileWarningGroundSnapTest::RunTest(const FString& Parameter
 	const FVector SurfacePoint = Record.Position - Record.Normal * Config.WarningHeightOffset;
 	TestTrue(TEXT("Slope position retains the solved XY after removing normal offset"), FVector::DistSquared2D(SurfacePoint, Arc.TargetLocation) < 0.01);
 	TestEqual(TEXT("Ground snap preserves the solved lifetime"), Record.FlightTime, Solution.FlightTime);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeProjectileImpactVFXTest, "FluxPrime.Medium.ProjectileBatch.ImpactVFX",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeProjectileImpactVFXTest::RunTest(const FString& Parameters)
+{
+	using EHitType = EFluxPrimeCrowdsProjectileHitType;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Isolated impact world"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Batch = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>();
+	auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
+	if (!TestNotNull(TEXT("Projectile batch subsystem"), Batch) || !TestNotNull(TEXT("Ability VFX subsystem"), VFX)) return false;
+
+	FFluxPrimeCrowdsProjectileAbility Ability;
+	Ability.BatchedProjectileSystem = NewObject<UNiagaraSystem>();
+	Ability.ProjectileSpawnChannel = MakeProjectileTestChannel();
+	Ability.ImpactVFXSystem = NewObject<UNiagaraSystem>();
+	Ability.ImpactVFXDataChannel = MakeAbilityVFXTestChannel(true);
+	Ability.Trajectory.StraightSpeed = 1000.0f;
+	Ability.Trajectory.MaxRange = 250.0f;
+	Ability.Trajectory.HitRadius = 5.0f;
+	Ability.MaxImpactVFXPerTick = 8;
+	FFluxPrimeCrowdsProjectileAbilitySystemsContext Context;
+	Context.world = World;
+
+	TArray<FFluxPrimeCrowdsAbilityVFXRecord> Rows;
+	int32 WriteAttempts = 0;
+	bool bFailWrite = false;
+	VFX->AbilityVFXTestWriter = [&](const UNiagaraDataChannelAsset* Channel, TConstArrayView<FFluxPrimeCrowdsAbilityVFXRecord> BatchRows)
+	{
+		TestTrue(TEXT("Only the impact channel is written"), Channel == Ability.ImpactVFXDataChannel);
+		Rows.Append(BatchRows.GetData(), BatchRows.Num());
+		++WriteAttempts;
+		return !bFailWrite;
+	};
+	Ability.InitializedProjectileAbilitySystems(Context);
+	TestEqual(TEXT("Impact listener pre-warms once"), VFX->GetListenerCount(), 1);
+	TestEqual(TEXT("Pre-warm writes no seed rows"), WriteAttempts, 0);
+
+	const FVector Origin(16000.0, 16000.0, 100.0);
+	const double Lane = 1000.0;
+	const FVector ContactOrigin = Origin + FVector(0.0, 2 * Lane, 0.0);
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	auto* Pawn = World->SpawnActor<APawn>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+	auto* Ground = World->SpawnActor<AActor>();
+	auto* Target = World->SpawnActor<AFluxPrimeCrowdsProjectileTestTarget>(
+		ContactOrigin + FVector(150.0, 0.0, 0.0), FRotator::ZeroRotator, SpawnParams);
+	auto* Overlap = World->SpawnActor<AActor>();
+	if (!TestTrue(TEXT("Impact collision fixtures spawned"), Pawn && Ground && Target && Overlap)) return false;
+	AddAbilityTestBlockingBox(Pawn, Origin + FVector(150.0, 0.0, 0.0), FVector(20.0), ECC_Pawn);
+	AddAbilityTestBlockingBox(Ground, Origin + FVector(150.0, Lane, -100.0), FVector(100.0, 100.0, 10.0), ECC_WorldStatic);
+	const FVector OverlapStart = Origin + FVector(3.0, 3 * Lane, 0.0);
+	AddAbilityTestBlockingBox(Overlap, OverlapStart - FVector(3.0, 0.0, 0.0), FVector(15.0), ECC_WorldStatic);
+
+	const FVector MuzzleOffset = FVector::UpVector * 75.0;
+	const auto Fire = [&](const FVector& Start)
+	{
+		// The ability adds its authored muzzle height before solving the shot.
+		return Ability.ExecuteWithTarget(Start - MuzzleOffset, FRotator::ZeroRotator, FVector::ZeroVector, false, 19.0f);
+	};
+	const FVector ExpiryOffStart = Origin + FVector(0.0, 4 * Lane, 0.0);
+	const FVector ExpiryOnStart = Origin + FVector(0.0, 5 * Lane, 0.0);
+	TestTrue(TEXT("Pawn lane launches"), Fire(Origin));
+	Ability.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::BallisticArc;
+	TestTrue(TEXT("Ground lane launches an arc into the floor"), Ability.ExecuteWithTarget(
+		Origin + FVector(0.0, Lane, 0.0) - MuzzleOffset, FRotator::ZeroRotator,
+		Origin + FVector(160.0, Lane, -100.0), true, 19.0f));
+	Ability.Trajectory.Mode = EFluxPrimeProjectileTrajectoryMode::Straight;
+	TestTrue(TEXT("World blocker lane launches"), Fire(ContactOrigin));
+	TestTrue(TEXT("Initial penetration lane launches"), Fire(OverlapStart));
+	TestTrue(TEXT("Default expiry lane launches"), Fire(ExpiryOffStart));
+	Ability.bImpactVFXOnExpiry = true;
+	TestTrue(TEXT("Opt-in expiry lane launches"), Fire(ExpiryOnStart));
+
+	Batch->BeginFrameBatch();
+	TestTrue(TEXT("Rejected launch first stages"), Fire(Origin + FVector(0.0, 6 * Lane, 0.0)));
+	Batch->SetForceNextWriteFailureForTests(true);
+	TestFalse(TEXT("Launch publication fails and rolls back"), Batch->FlushPendingShots());
+	TestEqual(TEXT("Only accepted projectiles enter flight"), Batch->GetInFlightShotCount(), 6);
+
+	FHitResult ContactHits[4];
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(ContactHits); ++Index)
+	{
+		const auto* Shot = Batch->GetInFlightShotData(Index);
+		if (!TestNotNull(TEXT("Accepted shot for contact fixture"), Shot)) return false;
+		const FVector End = FluxPrimeBallisticMath::EvaluatePosition(
+			Shot->StartPosition, Shot->LaunchVelocity, Shot->Gravity, Shot->FlightTime);
+		const FCollisionQueryParams Query(SCENE_QUERY_STAT(FluxPrimeImpactVFXContactFixture), false);
+		if (!TestTrue(FString::Printf(TEXT("Lane %d supplies an engine contact"), Index),
+			World->SweepSingleByChannel(ContactHits[Index], Shot->StartPosition, End, FQuat::Identity,
+				Shot->CollisionChannel, FCollisionShape::MakeSphere(Shot->HitRadius), Query))) return false;
+		TestEqual(TEXT("Only the initial overlap lane starts penetrating"), bool(ContactHits[Index].bStartPenetrating), Index == 3);
+	}
+
+	Target->OnTestDamage = [&]()
+	{
+		TestEqual(TEXT("The hit projectile is removed before the damage callback"), Batch->GetInFlightShotCount(), 2);
+		Batch->StepInFlightProjectiles(1.0f);
+		TestEqual(TEXT("The damage callback cannot step the batch again"), Batch->GetInFlightShotCount(), 2);
+	};
+	// The tick reaches the end of every flight, including the shots whose sweep hits a blocker.
+	Batch->StepInFlightProjectiles(1.0f);
+	Batch->StepInFlightProjectiles(1.0f);
+	Target->OnTestDamage = nullptr;
+	TestEqual(TEXT("All accepted shots resolved"), Batch->GetInFlightShotCount(), 0);
+	TestEqual(TEXT("World blocker gets one damage event"), Target->GetDamageEventCount(), 1);
+	TestEqual(TEXT("Resolution only queues records"), WriteAttempts, 0);
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+	TestEqual(TEXT("One write for all impacts and no replay"), WriteAttempts, 1);
+	if (!TestEqual(TEXT("Four contacts and one opted-in expiry"), Rows.Num(), 5)) return false;
+	const auto CheckRow = [&](int32 LaneIndex, EHitType Type, const FVector& Position, const FVector& Normal)
+	{
+		const auto* Row = Rows.FindByPredicate([&](const FFluxPrimeCrowdsAbilityVFXRecord& Record)
+		{
+			return FMath::Abs(Record.Position.Y - (Origin.Y + LaneIndex * Lane)) < 1.0;
+		});
+		if (!TestNotNull(TEXT("Expected lane has a terminal record"), Row)) return;
+		TestEqual(TEXT("Impact classification"), static_cast<int32>(Row->HitType), static_cast<int32>(Type));
+		TestTrue(FString::Printf(TEXT("Lane %d uses the swept ImpactPoint or analytic expiry endpoint"), LaneIndex),
+			Row->Position.Equals(Position, 0.1));
+		TestTrue(TEXT("Impact normal or fallback is normalized"), Row->Axis.Equals(Normal, 0.01));
+	};
+	CheckRow(0, EHitType::Pawn, ContactHits[0].ImpactPoint, -FVector::ForwardVector);
+	CheckRow(1, EHitType::Ground, ContactHits[1].ImpactPoint, FVector::UpVector);
+	CheckRow(2, EHitType::OtherBlocking, ContactHits[2].ImpactPoint, -FVector::ForwardVector);
+	CheckRow(3, EHitType::OtherBlocking, ContactHits[3].ImpactPoint, FVector::UpVector);
+	CheckRow(5, EHitType::Expiry, ExpiryOnStart + FVector(250.0, 0.0, 0.0), FVector::UpVector);
+
+	auto* Handler = UNiagaraDataChannelLibrary::GetNiagaraDataChannel(World, Ability.ImpactVFXDataChannel);
+	if (!TestNotNull(TEXT("Real impact NDC handler"), Handler)) return false;
+	const auto Data = Handler->FindData(FNiagaraDataChannelSearchParameters(), ENiagaraResourceAccess::ReadOnly);
+	if (!TestTrue(TEXT("Real impact channel data"), Data.IsValid())) return false;
+	Data->ConsumePublishRequests(Handler, TG_PostUpdateWork);
+	const auto Buffer = Data->GetCPUData(false);
+	if (!TestTrue(TEXT("Five impact rows published to the actual current CPU buffer"), Buffer && Buffer->GetNumInstances() == 5)) return false;
+	const auto Layout = Ability.ImpactVFXDataChannel->Get()->GetLayoutInfo();
+	const auto* HitType = Layout->GetDataSetCompiledData().FindVariableLayoutInfo({FNiagaraTypeDefinition::GetIntDef(), TEXT("HitType")});
+	if (!TestNotNull(TEXT("Impact buffer has the integer classification field"), HitType)) return false;
+	for (int32 Index = 0; Index < Rows.Num(); ++Index)
+	{
+		TestEqual(TEXT("Impact classification reached the CPU buffer"),
+			*Buffer->GetInstancePtrInt32(HitType->GetInt32ComponentStart(), Index), static_cast<int32>(Rows[Index].HitType));
+	}
+
+	bFailWrite = true;
+	TestTrue(TEXT("Second world blocker shot accepted"), Fire(ContactOrigin));
+	Batch->StepInFlightProjectiles(1.0f);
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+	TestEqual(TEXT("Failed cosmetic batch attempted once"), WriteAttempts, 2);
+	TestEqual(TEXT("Previously published rows unaffected by failure"), VFX->GetPublishCount(), uint64(5));
+	TestEqual(TEXT("Damage retained after cosmetic write failure"), Target->GetTotalDamage(), 38.0f);
+	TestEqual(TEXT("Exactly two accepted shots damaged the blocker"), Target->GetDamageEventCount(), 2);
+
+	Ability.bImpactVFXOnExpiry = false;
+	TestTrue(TEXT("Earlier entry staged for reset test"), Fire(ExpiryOffStart));
+	TestTrue(TEXT("Later blocker hit staged for reset test"), Fire(ContactOrigin));
+	Target->OnTestDamage = [&]()
+	{
+		Batch->ShutdownBatch();
+		TestTrue(TEXT("Callback can rebuild the batch and accept its own shot"), Fire(ExpiryOffStart));
+	};
+	Batch->StepInFlightProjectiles(1.0f);
+	Target->OnTestDamage = nullptr;
+	if (const auto* Replacement = Batch->GetInFlightShotData(0))
+	{
+		TestEqual(TEXT("Reset aborts the old step before processing the new batch"), Replacement->ElapsedTime, 0.0f);
+	}
+	TestEqual(TEXT("Only the replacement shot survives"), Batch->GetInFlightShotCount(), 1);
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+	TestEqual(TEXT("A reset does not publish stale terminal data"), WriteAttempts, 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeCrowdsAbilityVFXTest, "FluxPrime.Crowds.AbilityVFX.MeleeAndListenerLifecycle",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeCrowdsAbilityVFXTest::RunTest(const FString& Parameters)
+{
+	using EKind = EFluxPrimeCrowdsAbilityVFX;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Isolated melee world"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>();
+	if (!TestNotNull(TEXT("VFX subsystem"), VFX)) return false;
+	auto* System = NewObject<UNiagaraSystem>();
+	auto* MeleeChannel = MakeAbilityVFXTestChannel(false);
+	auto* ImpactChannel = MakeAbilityVFXTestChannel(true);
+	if (!FApp::CanEverRender())
+	{
+		TestEqual(TEXT("Headless production melee listener suppressed"), VFX->PreWarmAbilityVFX(System, MeleeChannel, EKind::MeleeExecution, 2), uint64(0));
+		TestEqual(TEXT("Headless production impact listener suppressed"), VFX->PreWarmAbilityVFX(System, ImpactChannel, EKind::ProjectileImpact, 2), uint64(0));
+		TestEqual(TEXT("Headless production has no listeners"), VFX->GetListenerCount(), 0);
+		TestEqual(TEXT("Headless production has no writes"), VFX->GetPublishCount(), uint64(0));
+	}
+
+	int32 WriteAttempts = 0;
+	TArray<FFluxPrimeCrowdsAbilityVFXRecord> Rows;
+	VFX->AbilityVFXTestWriter = [&](const UNiagaraDataChannelAsset* Channel, TConstArrayView<FFluxPrimeCrowdsAbilityVFXRecord> BatchRows)
+	{
+		TestTrue(TEXT("Melee uses its dedicated channel"), Channel == MeleeChannel);
+		Rows.Append(BatchRows.GetData(), BatchRows.Num());
+		++WriteAttempts;
+		return true;
+	};
+#if WITH_EDITOR
+	{
+		TGuardValue<TEnumAsByte<EWorldType::Type>> WorldTypeGuard(World->WorldType, EWorldType::PIE);
+		for (const ENetMode Mode : {NM_DedicatedServer, NM_Client})
+		{
+			World->SetPlayInEditorInitialNetMode(Mode);
+			TestEqual(TEXT("Configured PIE net mode takes effect"), World->GetNetMode(), Mode);
+			TestEqual(TEXT("Non-rendering net role cannot pre-warm melee"), VFX->PreWarmAbilityVFX(System, MeleeChannel, EKind::MeleeExecution, 2), uint64(0));
+			TestEqual(TEXT("Non-rendering net role cannot pre-warm impact"), VFX->PreWarmAbilityVFX(System, ImpactChannel, EKind::ProjectileImpact, 2), uint64(0));
+			VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+		}
+		World->SetPlayInEditorInitialNetMode(NM_Standalone);
+	}
+#endif
+	TestEqual(TEXT("Suppressed roles make no listener entries"), VFX->GetListenerCount(), 0);
+	TestEqual(TEXT("Suppressed roles make no writes"), WriteAttempts, 0);
+
+	const uint64 ListenerId = VFX->PreWarmAbilityVFX(System, MeleeChannel, EKind::MeleeExecution, 2);
+	if (!TestTrue(TEXT("Melee pre-warm creates a listener ID"), ListenerId != 0)) return false;
+	TestEqual(TEXT("Identical channel, system and kind reuse the listener"),
+		VFX->PreWarmAbilityVFX(System, MeleeChannel, EKind::MeleeExecution, 4), ListenerId);
+	AddExpectedError(TEXT("already bound to another event or system"), EAutomationExpectedErrorFlags::Contains, 2);
+	TestEqual(TEXT("Same asset with different system is rejected"),
+		VFX->PreWarmAbilityVFX(NewObject<UNiagaraSystem>(), MeleeChannel, EKind::MeleeExecution, 2), uint64(0));
+	TestEqual(TEXT("Same asset with a different event kind is rejected"),
+		VFX->PreWarmAbilityVFX(System, MeleeChannel, EKind::ProjectileImpact, 2), uint64(0));
+	TestFalse(TEXT("Existing generic listener cannot alias the melee channel"), VFX->PreWarmListener(System, MeleeChannel, TEXT("Position")));
+	TestEqual(TEXT("Aliasing adds no listeners"), VFX->GetListenerCount(), 1);
+	TestEqual(TEXT("Pre-warming injects no records"), WriteAttempts, 0);
+
+	FFluxPrimeCrowdsMeleeAbility Melee;
+	Melee.MeleeVFXSystem = System;
+	Melee.MeleeVFXDataChannel = MeleeChannel;
+	Melee.MeleeVFXForwardOffset = 30.0f;
+	Melee.MaxMeleeVFXPerTick = 2;
+	FFluxPrimeCrowdsMeleeAbilitySystemsContext Context;
+	Context.world = World;
+	Melee.InitializedMeleeAbilitySystems(Context);
+	FFluxPrimeCrowdsMeleeAbility SameListener = Melee;
+	SameListener.InitializedMeleeAbilitySystems(Context);
+	TestEqual(TEXT("Both fragments share one listener"), VFX->GetListenerCount(), 1);
+
+	const FVector Origin(17000.0, 17000.0, 100.0);
+	auto* Target = World->SpawnActor<AFluxPrimeCrowdsProjectileTestTarget>(Origin + FVector(120.0, 0.0, Melee.TraceHeightOffset), {});
+	if (!TestNotNull(TEXT("Melee test target"), Target)) return false;
+	Melee.Execute(Origin, FRotator::ZeroRotator, 10.0f);
+	SameListener.Execute(Origin, FRotator(0.0, 90.0, 0.0), 10.0f);
+	Melee.Execute(Origin, FRotator::ZeroRotator, 10.0f);
+	TestEqual(TEXT("Melee cap does not affect either damage event"), Target->GetDamageEventCount(), 2);
+	TestFalse(TEXT("Reject non-finite position"), VFX->QueueAbilityVFX(ListenerId, EKind::MeleeExecution,
+		{FVector(std::numeric_limits<double>::infinity(), 0.0, 0.0), FVector::ForwardVector}));
+	TestFalse(TEXT("Reject non-finite direction"), VFX->QueueAbilityVFX(ListenerId, EKind::MeleeExecution,
+		{Origin, FVector(0.0, std::numeric_limits<double>::infinity(), 0.0)}));
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+	TestEqual(TEXT("Hit and miss share one write"), WriteAttempts, 1);
+	TestEqual(TEXT("Both melee rows reach the real CPU writer"), VFX->GetPublishCount(), uint64(2));
+	if (!TestEqual(TEXT("Burst cap leaves two rows"), Rows.Num(), 2)) return false;
+	const FVector TraceStart = Origin + FVector::UpVector * Melee.TraceHeightOffset;
+	TestTrue(TEXT("Hit row uses execution origin and forward"), Rows[0].Position.Equals(TraceStart + FVector(30.0, 0.0, 0.0))
+		&& Rows[0].Axis.Equals(FVector::ForwardVector));
+	TestTrue(TEXT("Miss row uses its own travel direction"), Rows[1].Position.Equals(TraceStart + FVector(0.0, 30.0, 0.0))
+		&& Rows[1].Axis.Equals(FVector::RightVector));
+
+	Melee.Execute(Origin, FRotator(0.0, 90.0, 0.0), 10.0f);
+	auto* Pauser = World->SpawnActor<APlayerState>();
+	if (!TestNotNull(TEXT("Pause test player state"), Pauser)) return false;
+	World->GetWorldSettings()->SetPauserPlayerState(Pauser);
+	VFX->OnWorldTickStart(World, LEVELTICK_PauseTick, 0.0f);
+	TestFalse(TEXT("New cosmetics suppressed during pause"),
+		VFX->QueueAbilityVFX(ListenerId, EKind::MeleeExecution, {Origin, FVector::ForwardVector}));
+	World->GetWorldSettings()->SetPauserPlayerState(nullptr);
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+	TestEqual(TEXT("Rows queued before pause are discarded"), WriteAttempts, 1);
+
+	Melee.Execute(Origin, FRotator(0.0, 90.0, 0.0), 10.0f);
+	VFX->ShutdownListeners();
+	VFX->OnWorldPreActorTick(World, LEVELTICK_All, 0.0f);
+	TestEqual(TEXT("Listener teardown discards queued rows"), WriteAttempts, 1);
+	TestEqual(TEXT("Listener teardown removes both queues and identity"), VFX->GetListenerCount(), 0);
+	TestNotEqual(TEXT("Recreated listener cannot reuse a stale ID"),
+		VFX->PreWarmAbilityVFX(System, MeleeChannel, EKind::MeleeExecution, 2), ListenerId);
+	TestFalse(TEXT("Old ability ID cannot queue on a replacement listener"),
+		VFX->QueueAbilityVFX(ListenerId, EKind::MeleeExecution, {Origin, FVector::ForwardVector}));
 	return true;
 }
 

@@ -5,6 +5,7 @@
 #include "Generics/Systems/Ability/FluxPrimeBaseAbility.h"
 #include "Niagara/FluxPrimeCrowdsProjectileDiagnostics.h"
 #include "FluxPrimeCrowdsProjectileBatchSubsystem.h"
+#include "FluxPrimeCrowdsVFXSubsystem.h"
 #include "Niagara/FluxPrimeCrowdsProjectileTypes.h"
 #include "Engine/World.h"
 #include "Framework/Core/FluxPrimePauseWorldSubsystem.h"
@@ -30,9 +31,18 @@ public:
 		check(context.world);
 
 		World = context.world;
+		ImpactVFXListenerId = 0;
 
 		if (bUseBatchedProjectiles && IsValid(World))
 		{
+			if (bUseAnalyticSimulation)
+			{
+				if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
+				{
+					ImpactVFXListenerId = VFX->PreWarmAbilityVFX(ImpactVFXSystem, ImpactVFXDataChannel,
+						EFluxPrimeCrowdsAbilityVFX::ProjectileImpact, MaxImpactVFXPerTick);
+				}
+			}
 			if (UFluxPrimeCrowdsProjectileBatchSubsystem* Batch = World->GetSubsystem<UFluxPrimeCrowdsProjectileBatchSubsystem>())
 			{
 				Batch->PreWarm(BuildBatchConfig());
@@ -125,6 +135,15 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Projectile|Landing Warning", meta = (EditCondition = "bSpawnLandingWarning && bSnapWarningToGround"))
 	TEnumAsByte<ECollisionChannel> WarningGroundTraceChannel = ECC_GameTraceChannel1;
 
+	UPROPERTY(EditAnywhere, Category = "Projectile|Impact VFX")
+	TObjectPtr<UNiagaraSystem> ImpactVFXSystem = nullptr;
+	UPROPERTY(EditAnywhere, Category = "Projectile|Impact VFX")
+	TObjectPtr<UNiagaraDataChannelAsset> ImpactVFXDataChannel = nullptr;
+	UPROPERTY(EditAnywhere, Category = "Projectile|Impact VFX", meta = (ClampMin = "1"))
+	int32 MaxImpactVFXPerTick = 256;
+	UPROPERTY(EditAnywhere, Category = "Projectile|Impact VFX")
+	bool bImpactVFXOnExpiry = false;
+
 private:
 	FFluxPrimeProjectileBatchConfig BuildBatchConfig() const
 	{
@@ -143,6 +162,8 @@ private:
 		Config.WarningHeightOffset = WarningHeightOffset;
 		Config.bSnapWarningToGround = bSnapWarningToGround;
 		Config.WarningGroundTraceChannel = WarningGroundTraceChannel;
+		Config.ImpactVFXListenerId = ImpactVFXListenerId;
+		Config.bImpactVFXOnExpiry = bImpactVFXOnExpiry;
 		return Config;
 	}
 
@@ -191,4 +212,5 @@ private:
 
 	UPROPERTY(EditAnywhere, Category = "Projectile", meta = (Units = "cm"))
 	float TraceHeightOffset = 75.0f;
+	uint64 ImpactVFXListenerId = 0;
 };

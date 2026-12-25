@@ -133,6 +133,8 @@ private:
 	EFluxPrimeProjectileRejection LastRejection = EFluxPrimeProjectileRejection::None;
 	int32 NextShotId = 0;
 	int32 FrameBatchDepth = 0;
+	uint64 BatchGeneration = 0;
+	bool bSteppingInFlightProjectiles = false;
 	bool bActiveChannelSchemaValid = false;
 	bool bActiveVisibleToGPU = false;
 	bool bActiveAnalyticSimulation = true;

@@ -1,4 +1,6 @@
 #include "FluxPrimeCrowdsProjectileBatchSubsystem.h"
+#include "FluxPrimeCrowdsVFXSubsystem.h"
+#include "GameFramework/Pawn.h"
 
 #include "Niagara/FluxPrimeCrowdsBallisticMath.h"
 #include "Niagara/FluxPrimeCrowdsProjectileDamageHandler.h"
@@ -343,6 +345,8 @@ bool UFluxPrimeCrowdsProjectileBatchSubsystem::SubmitShot(const FFluxPrimeProjec
 		Projectile.Damage = Shot.Damage;
 		Projectile.ShotId = ReservedShotId;
 		Projectile.CollisionChannel = Shot.Trajectory.CollisionChannel;
+		Projectile.ImpactVFXListenerId = Config.ImpactVFXListenerId;
+		Projectile.bImpactVFXOnExpiry = Config.bImpactVFXOnExpiry;
 		return Projectile;
 	};
 
@@ -578,7 +582,7 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::StepInFlightProjectiles(float Del
 {
 	check(IsInGameThread());
 	UWorld* World = GetWorld();
-	if (bShuttingDown || DeltaTime <= 0.0f || !FMath::IsFinite(DeltaTime)
+	if (bShuttingDown || bSteppingInFlightProjectiles || DeltaTime <= 0.0f || !FMath::IsFinite(DeltaTime)
 		|| !IsValid(World) || World->bIsTearingDown || IsEngineExitRequested()
 		|| UFluxPrimePauseWorldSubsystem::IsWorldPaused(World))
 	{
@@ -591,11 +595,11 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::StepInFlightProjectiles(float Del
 	}
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FluxPrime_Projectile_StepAnalytic);
+	TGuardValue<bool> SteppingGuard(bSteppingInFlightProjectiles, true);
+	const uint64 StepGeneration = BatchGeneration;
 
 	const bool bApplyHits = (World->GetNetMode() != NM_Client);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(FluxPrimeAnalyticProjectileSweep), false);
-	FHitResult Hit;
-
 	for (int32 Index = InFlightProjectiles.Num() - 1; Index >= 0; --Index)
 	{
 		FFluxPrimeInFlightProjectile& Proj = InFlightProjectiles[Index];
@@ -606,37 +610,46 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::StepInFlightProjectiles(float Del
 			Proj.StartPosition, Proj.LaunchVelocity, Proj.Gravity, NextTime);
 		Proj.ElapsedTime = NextTime;
 
-		if (bApplyHits)
-		{
-			const float SweepRadius = FMath::Max(Proj.HitRadius, 0.1f);
-			const bool bHit = World->SweepSingleByChannel(
-				Hit,
-				PrevPos,
-				NextPos,
-				FQuat::Identity,
-				Proj.CollisionChannel,
-				FCollisionShape::MakeSphere(SweepRadius),
-				Params);
+		FHitResult Hit;
+		const bool bHit = bApplyHits && World->SweepSingleByChannel(Hit, PrevPos, NextPos, FQuat::Identity,
+			Proj.CollisionChannel, FCollisionShape::MakeSphere(FMath::Max(Proj.HitRadius, 0.1f)), Params);
+		if (!bHit && NextTime < Proj.FlightTime) continue;
 
+		AActor* HitActor = bHit ? Hit.GetActor() : nullptr;
+		const float Damage = Proj.Damage;
+		const uint64 ImpactListenerId = bApplyHits && (bHit || Proj.bImpactVFXOnExpiry) ? Proj.ImpactVFXListenerId : 0;
+		FFluxPrimeCrowdsAbilityVFXRecord Impact;
+		if (ImpactListenerId != 0)
+		{
+			using EHitType = EFluxPrimeCrowdsProjectileHitType;
+			const FVector SurfaceNormal = Hit.IsValidBlockingHit() && !Hit.ImpactNormal.ContainsNaN()
+				? Hit.ImpactNormal.GetSafeNormal() : FVector::ZeroVector;
+			Impact.Position = bHit ? FVector(Hit.ImpactPoint) : NextPos;
+			Impact.Axis = SurfaceNormal.IsNearlyZero() ? FVector::UpVector : SurfaceNormal;
+			Impact.HitType = EHitType::Expiry;
 			if (bHit)
 			{
-				if (AActor* HitActor = Hit.GetActor(); IsValid(HitActor))
-				{
-					FFluxPrimeCrowdsProjectileDiagnostics::RecordDamage();
-					UGameplayStatics::ApplyDamage(HitActor, Proj.Damage, nullptr, nullptr, nullptr);
-				}
-				if (bShuttingDown || !IsValid(World) || !InFlightProjectiles.IsValidIndex(Index))
-				{
-					return;
-				}
-				InFlightProjectiles.RemoveAtSwap(Index, EAllowShrinking::No);
-				continue;
+				Impact.HitType = Cast<APawn>(HitActor) ? EHitType::Pawn
+					: (SurfaceNormal.Z >= 0.7 ? EHitType::Ground : EHitType::OtherBlocking);
 			}
 		}
 
-		if (NextTime >= Proj.FlightTime)
+		// Damage callbacks can re-enter the subsystem or shut down and rebuild the batch.
+		InFlightProjectiles.RemoveAtSwap(Index, EAllowShrinking::No);
+		if (IsValid(HitActor))
 		{
-			InFlightProjectiles.RemoveAtSwap(Index, EAllowShrinking::No);
+			FFluxPrimeCrowdsProjectileDiagnostics::RecordDamage();
+			UGameplayStatics::ApplyDamage(HitActor, Damage, nullptr, nullptr, nullptr);
+			if (StepGeneration != BatchGeneration || bShuttingDown || !IsValid(World) || World->bIsTearingDown
+				|| UFluxPrimePauseWorldSubsystem::IsWorldPaused(World)) return;
+		}
+
+		if (ImpactListenerId != 0)
+		{
+			if (auto* VFX = World->GetSubsystem<UFluxPrimeCrowdsVFXSubsystem>())
+			{
+				VFX->QueueAbilityVFX(ImpactListenerId, EFluxPrimeCrowdsAbilityVFX::ProjectileImpact, Impact);
+			}
 		}
 	}
 }
@@ -644,6 +657,7 @@ void UFluxPrimeCrowdsProjectileBatchSubsystem::StepInFlightProjectiles(float Del
 void UFluxPrimeCrowdsProjectileBatchSubsystem::ShutdownBatch()
 {
 	check(IsInGameThread());
+	++BatchGeneration;
 	if (IsValid(DamageHandler))
 	{
 		for (const FFluxPrimeProjectileSpawnRecord& Record : PendingRecords)
