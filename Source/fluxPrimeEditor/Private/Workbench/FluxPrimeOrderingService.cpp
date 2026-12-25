@@ -146,20 +146,13 @@ FFluxPrimeOrderPreview FFluxPrimeOrderingService::PreviewSystemOrder(const FFlux
 	Indices.Reserve(Systems.Num());
 	for (int32 Index = 0; Index < Systems.Num(); ++Index) Indices.Add(Index);
 
-	// Stable sort by constraint class: prerequisites, snapshots, neutral, interpolation, render.
+	// Stable sort by canonical EFluxPrimeOrderClass key; invalid fragments are rejected independently below.
 	auto Key = [&Systems](int32 Index)
 	{
-		const FInstancedStruct& Fragment = Systems[Index];
-		const FFluxPrimeBaseSystem* Base = Fragment.GetPtr<FFluxPrimeBaseSystem>();
-		if (!Base) return 5;
-		switch (Base->GetOrderClass())
-		{
-		case EFluxPrimeOrderClass::Prerequisite: return 0;
-		case EFluxPrimeOrderClass::Snapshot: return 1;
-		case EFluxPrimeOrderClass::Interpolation: return 3;
-		case EFluxPrimeOrderClass::Render: return 4;
-		default: return 2;
-		}
+		const FFluxPrimeBaseSystem* Base = Systems[Index].GetPtr<FFluxPrimeBaseSystem>();
+		return Base
+			? FluxPrimeCapabilities::GetOrderClassSortKey(Base->GetOrderClass())
+			: TNumericLimits<int32>::Max();
 	};
 	Algo::StableSortBy(Indices, [&Key](const int32 Index) { return Key(Index); });
 
@@ -168,7 +161,7 @@ FFluxPrimeOrderPreview FFluxPrimeOrderingService::PreviewSystemOrder(const FFlux
 	{
 		const UScriptStruct* Struct = Systems[Index].GetScriptStruct();
 		Preview.Labels.Add(Struct ? Struct->GetName() : TEXT("null"));
-		if (Key(Index) == 5)
+		if (!Systems[Index].GetPtr<FFluxPrimeBaseSystem>())
 		{
 			Preview.Error = FString::Printf(
 				TEXT("SystemFragments[%d] is not a FluxPrime system fragment; remove or replace it before sorting."),

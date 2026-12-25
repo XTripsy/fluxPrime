@@ -196,6 +196,10 @@ namespace FluxPrimeWorkbench
 			{
 				SelectIdentity(Session->ActiveSelectedIdentity.Get());
 			}
+			else if (ActiveAnimationData.IsValid() && VATDetails.IsValid())
+			{
+				VATDetails->SetObject(ActiveAnimationData.Get(), /*bForceRefresh=*/true);
+			}
 		}
 	}
 
@@ -866,7 +870,7 @@ namespace FluxPrimeWorkbench
 			}
 		}
 		ActiveAnimationData = Animation;
-		VATDetails->SetObject(Animation);
+		VATDetails->SetObject(Animation, /*bForceRefresh=*/true);
 
 		if (GraphPanel.IsValid())
 		{
@@ -1200,15 +1204,33 @@ namespace FluxPrimeWorkbench
 		};
 		if (Same(Session->ModuleConfig.Get()) || Same(Session->DataStoreOverride.Get()) ||
 			Same(Session->SystemsConfigOverride.Get()) || Same(Session->DebugConfig.Get()) ||
-			Same(Session->TargetCatalog.Get()))
+			Same(Session->TargetCatalog.Get()) || Same(ActiveAnimationData.Get()) ||
+			Same(Session->ActiveInspectedObject.Get()))
 		{
 			return true;
 		}
+		const FSoftObjectPath ObjectPath(Object);
+		const FName PackageName = Package ? Package->GetFName() : NAME_None;
 		for (const auto& Identity : Session->WorkspaceIdentities)
 		{
-			if (Same(Identity.Get()))
+			const UFluxPrimeBaseEntityConfiguration* IdentityPtr = Identity.Get();
+			if (!IdentityPtr)
+			{
+				continue;
+			}
+			if (Same(IdentityPtr) || Same(IdentityPtr->StateIdentity.Get()))
 			{
 				return true;
+			}
+			TArray<FFluxPrimeConfigReference> References;
+			IdentityPtr->GetConfigurationReferences(References);
+			for (const FFluxPrimeConfigReference& Ref : References)
+			{
+				if (Ref.Asset.IsValid()
+					&& (Ref.Asset == ObjectPath || (PackageName != NAME_None && Ref.Asset.GetLongPackageFName() == PackageName)))
+				{
+					return true;
+				}
 			}
 		}
 		return false;

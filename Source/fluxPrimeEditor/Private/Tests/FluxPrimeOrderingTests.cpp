@@ -11,6 +11,11 @@
 #include "Generics/Systems/FluxPrimeMovementSystem.h"
 #include "Generics/Systems/FluxPrimeRenderSystem.h"
 #include "Generics/Systems/FluxPrimeVisualInterpolationSystem.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationNotifySystem.h"
+#include "Generics/Systems/Ability/FluxPrimeAbilitySystem.h"
+#include "Generics/Systems/FluxPrimeCompactSystem.h"
+#include "Framework/Systems/FluxPrimeSnapshotSystem.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
 #include "UObject/UnrealType.h"
 
@@ -381,6 +386,50 @@ bool FFluxPrimeOrderReadOnlyTargetTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Rejection explains the target"), Error.IsEmpty());
 	TestTrue(TEXT("Rejected apply leaves the engine asset untouched"),
 		EngineSystems->SystemFragments[0].GetPtr<FFluxPrimeRenderSystem>() != nullptr);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeOrderAnimationBeforeSnapshotTest,
+	"FluxPrime.Editor.Ordering.AnimationBeforeSnapshotAndRank5",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeOrderAnimationBeforeSnapshotTest::RunTest(const FString& Parameters)
+{
+	FOrderingFixture Fixture;
+	// Deliberately reverse the full pipeline order, including rank-5 Prerequisite (Movement).
+	Fixture.AddSystem<FFluxPrimeRenderSystem>(false, true);              // 0: Render (13)
+	Fixture.AddSystem<FFluxPrimeVisualInterpolationSystem>(false, true); // 1: Interpolation (12)
+	Fixture.AddSystem<FFluxPrimeSnapshotSystem>(true, true);             // 2: Snapshot (10)
+	Fixture.AddSystem<FFluxPrimeCompactSystem>(true, false);             // 3: Compact (9)
+	Fixture.AddSystem<FFluxPrimeAbilitySystem>(true, false);             // 4: Ability (8)
+	Fixture.AddSystem<FFluxPrimeAnimationNotifySystem>(true, true);      // 5: Notify (7)
+	Fixture.AddSystem<FFluxPrimeAnimationSystem>(true, true);            // 6: Animation (6)
+	Fixture.AddSystem<FFluxPrimeMovementSystem>(true, false);            // 7: Prerequisite (rank 5)
+
+	TestFalse(TEXT("Package starts clean"), Fixture.Base.Package->IsDirty());
+
+	const FFluxPrimeOrderPreview Preview = FFluxPrimeOrderingService::PreviewSystemOrder(Fixture.Context);
+	if (!TestTrue(TEXT("Full pipeline preview succeeds with valid rank 5"), Preview.bSucceeded))
+	{
+		return false;
+	}
+	TestFalse(TEXT("Preview leaves systems package clean"), Fixture.Base.Package->IsDirty());
+
+	const TArray<int32> ExpectedOrder = { 7, 6, 5, 4, 3, 2, 1, 0 };
+	TestEqual(TEXT("Canonical order sorts Prerequisite(5) < Animation(6) < Notify(7) < Ability(8) < Compact(9) < Snapshot(10) < Interpolation(12) < Render(13)"),
+		Preview.Order, ExpectedOrder);
+	TestFalse(TEXT("Server role introduces no new validation errors"), Preview.Server.HasErrors());
+	TestFalse(TEXT("Client role introduces no new validation errors"), Preview.Client.HasErrors());
+
+	FString Error;
+	TestTrue(TEXT("Apply succeeds on valid preview"), FFluxPrimeOrderingService::ApplySystemOrder(Fixture.Context, Preview, Error));
+	TestNotNull(TEXT("Index 0 after apply is Movement (rank 5)"), Fixture.Base.Systems->SystemFragments[0].GetPtr<FFluxPrimeMovementSystem>());
+	TestNotNull(TEXT("Index 1 after apply is Animation (rank 6)"), Fixture.Base.Systems->SystemFragments[1].GetPtr<FFluxPrimeAnimationSystem>());
+	TestNotNull(TEXT("Index 5 after apply is Snapshot (rank 10)"), Fixture.Base.Systems->SystemFragments[5].GetPtr<FFluxPrimeSnapshotSystem>());
+
+	TestTrue(TEXT("Apply is undoable"), GEditor && GEditor->UndoTransaction());
+	TestNotNull(TEXT("Undo restores Render to index 0"), Fixture.Base.Systems->SystemFragments[0].GetPtr<FFluxPrimeRenderSystem>());
+	TestNotNull(TEXT("Undo restores Movement to index 7"), Fixture.Base.Systems->SystemFragments[7].GetPtr<FFluxPrimeMovementSystem>());
 	return true;
 }
 

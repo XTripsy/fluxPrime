@@ -2,6 +2,11 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Workbench/FluxPrimeWorkbenchSession.h"
+#include "Workbench/FluxPrimeWorkbenchWidget.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Configurations/FluxPrimeEntityConfiguration.h"
+#include "Generics/Data/FluxPrimeAnimationData.h"
+#include "Generics/Data/FluxPrimeAnimationIdentity.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
 #include "Tests/FluxPrimeSessionTestIdentity.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
@@ -135,6 +140,46 @@ bool FFluxPrimeSessionGenericValidationTest::RunTest(const FString& Parameters)
 	Session.PopulateFromManagerConfig(Fixture.Manager);
 	TestTrue(TEXT("Explicit Crowds manager rejects incompatible identity"), Session.Validate().Diagnostics.ContainsByPredicate(
 		[](const FFluxPrimeDiagnostic& D) { return D.Code == TEXT("Catalog.IdentityClass"); }));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeWorkbenchLinkedVATRefreshTest,
+	"FluxPrime.Editor.Session.LinkedVATRefreshAndVisibility",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeWorkbenchLinkedVATRefreshTest::RunTest(const FString& Parameters)
+{
+	// 1. Verify bRerollOnLoop & Variants are directly editable (no hidden-property workaround needed).
+	const FProperty* RerollProp = FindFProperty<FProperty>(FFluxPrimeAnimationDefinition::StaticStruct(), TEXT("bRerollOnLoop"));
+	const FProperty* VariantsProp = FindFProperty<FProperty>(FFluxPrimeAnimationDefinition::StaticStruct(), TEXT("Variants"));
+	TestNotNull(TEXT("bRerollOnLoop property exists"), RerollProp);
+	TestNotNull(TEXT("Variants property exists"), VariantsProp);
+	if (RerollProp)
+	{
+		TestTrue(TEXT("bRerollOnLoop has CPF_Edit"), RerollProp->HasAnyPropertyFlags(CPF_Edit));
+	}
+	if (VariantsProp)
+	{
+		TestTrue(TEXT("Variants has CPF_Edit"), VariantsProp->HasAnyPropertyFlags(CPF_Edit));
+	}
+
+	// 2. Verify soft-linked VAT asset edits trigger Workbench refresh cleanly without dirtying unrelated packages.
+	if (FSlateApplication::IsInitialized())
+	{
+		FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
+		UFluxPrimeAnimationData* AnimData = NewObject<UFluxPrimeAnimationData>(Fixture.Package, TEXT("DA_LinkedTestVAT"));
+		UFluxPrimeEntityConfiguration* Entity = NewObject<UFluxPrimeEntityConfiguration>(Fixture.Package, TEXT("DA_LinkedTestEntity"));
+		Entity->Identity = TEXT("LinkedTest");
+		Entity->AnimationData = AnimData;
+
+		TSharedRef<FluxPrimeWorkbench::SWorkbench> Workbench = SNew(FluxPrimeWorkbench::SWorkbench);
+		// Broadcast property change on the soft-linked VAT asset and verify Tick handles refresh cleanly without crashing.
+		FPropertyChangedEvent ChangeEvent(FindFProperty<FProperty>(UFluxPrimeAnimationData::StaticClass(), TEXT("DataAnimations")));
+		FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(AnimData, ChangeEvent);
+		Workbench->Tick(FGeometry(), 1.0, 0.016f);
+		TestFalse(TEXT("Read-only Workbench VAT refresh does not dirty package"), Fixture.Package->IsDirty());
+	}
+
 	return true;
 }
 #endif
