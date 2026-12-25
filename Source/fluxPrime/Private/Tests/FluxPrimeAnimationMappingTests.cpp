@@ -1108,4 +1108,486 @@ bool FFluxPrimeClipSelectionRuntimeAndPolicyTest::RunTest(const FString& Paramet
 	World->DestroyWorld(false);
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeAnimationLoopRerollAndNotifyDispatchTest,
+	"FluxPrime.High.AnimationLoopRerollAndNotifyDispatch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeAnimationLoopRerollAndNotifyDispatchTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("Test world created"), World))
+	{
+		return false;
+	}
+
+	FFluxPrimeGlobalStateTable StateTable;
+	const int32 FixedStateId = StateTable.RegisterState(TAG_AnimationMappingWalk);      // 0: single-clip / fixed loop
+	const int32 RerollStateId = StateTable.RegisterState(TAG_AnimationMappingAttack);   // 1: multi-clip cosmetic reroll
+	const int32 OneFrameStateId = StateTable.RegisterState(TAG_AnimationMappingMissing);// 2: 1-frame clip
+
+	FFluxPrimeGlobalNotifyTable NotifyTable;
+	const int32 TailNotifyId = NotifyTable.RegisterNotify(TAG_AnimationMappingNotify);          // 0 (Cosmetic)
+	const int32 HeadNotifyId = NotifyTable.RegisterNotify(TAG_AnimationMappingNotifyCosmetic);  // 1 (Cosmetic)
+	const int32 GameNotifyId = NotifyTable.RegisterNotify(TAG_AnimationMappingNotifyGameplay);  // 2 (Gameplay)
+
+	FFluxPrimeSystemFacts Facts;
+	Facts.CosmeticNotifyTags.Add({ TAG_AnimationMappingNotify, TEXT("Test"), TEXT("N0"), EFluxPrimeConfigRole::Any });
+	Facts.CosmeticNotifyTags.Add({ TAG_AnimationMappingNotifyCosmetic, TEXT("Test"), TEXT("N1"), EFluxPrimeConfigRole::Any });
+	Facts.GameplayNotifyTags.Add({ TAG_AnimationMappingNotifyGameplay, TEXT("Test"), TEXT("N2"), EFluxPrimeConfigRole::Server });
+
+	auto MakeStore = [](int32 ProfileTier, int32 EntityCount = 1)
+	{
+		TArray<FFluxPrimeArchetypeDataStore> Stores;
+		Stores.SetNum(1);
+		Stores[0].SetTotalEntityCount(EntityCount);
+		Stores[0].SetActiveEntityCount(EntityCount);
+		Stores[0].AddBuffer(TAG_AnimationMappingId, FFluxPrimeWrapperInt16::StaticStruct(), sizeof(FFluxPrimeWrapperInt16), EntityCount);
+		Stores[0].AddBuffer(TAG_AnimationMappingState, FFluxPrimeWrapperInt8::StaticStruct(), sizeof(FFluxPrimeWrapperInt8), EntityCount);
+		Stores[0].AddBuffer(TAG_AnimationMappingAnimState, FFluxPrimeWrapperInt8::StaticStruct(), sizeof(FFluxPrimeWrapperInt8), EntityCount);
+		Stores[0].AddBuffer(TAG_AnimationMappingStart, FFluxPrimeWrapperFloat::StaticStruct(), sizeof(FFluxPrimeWrapperFloat), EntityCount);
+		Stores[0].AddBuffer(TAG_AnimationMappingFrame, FFluxPrimeWrapperFloat::StaticStruct(), sizeof(FFluxPrimeWrapperFloat), EntityCount);
+		Stores[0].AddBuffer(TAG_AnimationMappingCell, FFluxPrimeWrapperInt32::StaticStruct(), sizeof(FFluxPrimeWrapperInt32), EntityCount);
+		Stores[0].AddBuffer(TAG_AnimationMappingTarget, TBaseStructure<FVector>::Get(), sizeof(FVector), EntityCount);
+		Stores[0].AddBuffer(TAG_AnimationMappingRequest, FFluxPrimeWrapperInt32::StaticStruct(), sizeof(FFluxPrimeWrapperInt32), EntityCount);
+		if (ProfileTier >= 1)
+		{
+			Stores[0].AddBuffer(TAG_AnimationMappingActiveClip, FFluxPrimeWrapperInt32::StaticStruct(), sizeof(FFluxPrimeWrapperInt32), EntityCount);
+			auto* Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingActiveClip)));
+			for (int32 i = 0; i < EntityCount; ++i) Clips[i].ValueInt32 = INDEX_NONE;
+		}
+		if (ProfileTier >= 2)
+		{
+			Stores[0].AddBuffer(TAG_AnimationMappingCycle, FFluxPrimeWrapperUint32::StaticStruct(), sizeof(FFluxPrimeWrapperUint32), EntityCount);
+		}
+		if (ProfileTier >= 3)
+		{
+			Stores[0].AddBuffer(TAG_AnimationMappingRestartSerial, FFluxPrimeWrapperUint32::StaticStruct(), sizeof(FFluxPrimeWrapperUint32), EntityCount);
+			Stores[0].AddBuffer(TAG_AnimationMappingPendingSample, FFluxPrimePendingAnimationSample::StaticStruct(), sizeof(FFluxPrimePendingAnimationSample), EntityCount);
+		}
+		return Stores;
+	};
+
+	auto ConfigureSys = [](FFluxPrimeAnimationSystem& Sys, int32 ProfileTier)
+	{
+		auto& Config = *FindFProperty<FStructProperty>(FFluxPrimeAnimationSystem::StaticStruct(), TEXT("DataTagConfig"))
+			->ContainerPtrToValuePtr<FAnimationSystemDataTagConfig>(&Sys);
+		Config.EntityDataIdConfig = { TAG_AnimationMappingId, FFluxPrimeWrapperInt16::StaticStruct() };
+		Config.EntityDataStateConfig = { TAG_AnimationMappingState, FFluxPrimeWrapperInt8::StaticStruct() };
+		Config.EntityDataAnimStateConfig = { TAG_AnimationMappingAnimState, FFluxPrimeWrapperInt8::StaticStruct() };
+		Config.EntityDataStartTimeAnimConfig = { TAG_AnimationMappingStart, FFluxPrimeWrapperFloat::StaticStruct() };
+		Config.EntityDataPreviousFrameAnimConfig = { TAG_AnimationMappingFrame, FFluxPrimeWrapperFloat::StaticStruct() };
+		Config.EntityDataCellIdConfig = { TAG_AnimationMappingCell, FFluxPrimeWrapperInt32::StaticStruct() };
+		Config.EntityDataTargetLocationConfig = { TAG_AnimationMappingTarget, TBaseStructure<FVector>::Get() };
+		Config.EntityDataRequestAnimationNotifyConfig = { TAG_AnimationMappingRequest, FFluxPrimeWrapperInt32::StaticStruct() };
+		if (ProfileTier >= 1)
+		{
+			FFluxPrimeAnimationRowConfig& Row = Config.PlaybackRows.AddDefaulted_GetRef();
+			Row.ActiveClipIndex.EntityDataTag = TAG_AnimationMappingActiveClip;
+			if (ProfileTier >= 2) Row.Cycle.EntityDataTag = TAG_AnimationMappingCycle;
+			if (ProfileTier >= 3)
+			{
+				Row.RestartSerial.EntityDataTag = TAG_AnimationMappingRestartSerial;
+				Row.PendingSample.EntityDataTag = TAG_AnimationMappingPendingSample;
+			}
+		}
+
+		auto& Grid = *FindFProperty<FStructProperty>(FFluxPrimeAnimationSystem::StaticStruct(), TEXT("SpatialGridSystem"))
+			->ContainerPtrToValuePtr<FFluxPrimeSpatialGridSystem>(&Sys);
+		auto& GridConfig = *FindFProperty<FStructProperty>(FFluxPrimeSpatialGridSystem::StaticStruct(), TEXT("DataTagConfig"))
+			->ContainerPtrToValuePtr<FSpatialGridSystemDataTagConfig>(&Grid);
+		GridConfig.EntityDataLocationConfig = { TAG_AnimationMappingTarget, TBaseStructure<FVector>::Get() };
+		GridConfig.EntityDataCellIdConfig = { TAG_AnimationMappingCell, FFluxPrimeWrapperInt32::StaticStruct() };
+	};
+
+	auto MakeComponents = [](int32 Count = 1)
+	{
+		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Comps;
+		Comps.Add(NewObject<UInstancedStaticMeshComponent>(GetTransientPackage()));
+		Comps[0]->SetNumCustomDataFloats(6);
+		for (int32 i = 0; i < Count; ++i)
+		{
+			Comps[0]->AddInstance(FTransform::Identity);
+		}
+		return Comps;
+	};
+
+	auto AddBake = [](UFluxPrimeAnimationData* Anim, int32 S, int32 E)
+	{
+		FAnimToTextureAnimInfo& Info = Anim->Animations.AddDefaulted_GetRef();
+		Info.StartFrame = S;
+		Info.EndFrame = E;
+	};
+
+	// 1. Frame-0 suppression, exact wrap, pause freeze, 1-frame clip, and tail->head overlap in Profile A (no Cycle buffer).
+	{
+		UFluxPrimeAnimationData* Anim = NewObject<UFluxPrimeAnimationData>(GetTransientPackage());
+		Anim->SampleRate = 30.0f;
+		Anim->NumFrames = 40;
+		AddBake(Anim, 10, 19); // 0: 10 frames (10..19)
+		AddBake(Anim, 25, 25); // 1: 1 frame (25..25)
+
+		Anim->DataAnimations.SetNum(2);
+		{
+			FFluxPrimeAnimationDefinition& Def = Anim->DataAnimations[0];
+			Def.StateTag = TAG_AnimationMappingWalk;
+			Def.AnimationForceNotify = true;
+			FFluxPrimeAnimationVariant& V = Def.Variants.AddDefaulted_GetRef();
+			V.AnimationIndex = 0;
+			V.AnimationStartFrame = 10;
+			V.AnimationEndFrame = 19;
+			V.Notifies.Add({ TAG_AnimationMappingNotifyCosmetic, 10 }); // frame-0 of clip
+			V.Notifies.Add({ TAG_AnimationMappingNotify, 19 });         // tail frame of clip
+		}
+		{
+			FFluxPrimeAnimationDefinition& Def = Anim->DataAnimations[1];
+			Def.StateTag = TAG_AnimationMappingMissing;
+			Def.AnimationForceNotify = true;
+			FFluxPrimeAnimationVariant& V = Def.Variants.AddDefaulted_GetRef();
+			V.AnimationIndex = 1;
+			V.AnimationStartFrame = 25;
+			V.AnimationEndFrame = 25;
+			V.Notifies.Add({ TAG_AnimationMappingNotifyCosmetic, 25 }); // 1-frame clip notify
+		}
+
+		TArray<FFluxPrimeArchetypeDataStore> Stores = MakeStore(1); // Profile A (LastGameTime delta path)
+		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Comps = MakeComponents(1);
+		TArray<TObjectPtr<UFluxPrimeAnimationData>> Anims{ Anim };
+		FFluxPrimeAnimationSystem Sys;
+		ConfigureSys(Sys, 1);
+
+		FFluxPrimeAnimationSystemsContext Ctx;
+		Ctx.world = World;
+		Ctx.componentsISMC = &Comps;
+		Ctx.resolvedAnimationData = &Anims;
+		Ctx.dataStores = &Stores;
+		Ctx.GlobalStateTags = StateTable.View();
+		Ctx.GlobalNotifyTags = NotifyTable.View();
+		Ctx.notifyFacts = Facts;
+		Sys.Initialized(Ctx);
+		if (!TestTrue(TEXT("Profile A fixed-clip system initialized"), Sys.IsAllDataValid))
+		{
+			World->DestroyWorld(false);
+			return false;
+		}
+
+		auto* States = reinterpret_cast<FFluxPrimeWrapperInt8*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingState)));
+		auto* AnimStates = reinterpret_cast<FFluxPrimeWrapperInt8*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingAnimState)));
+		auto* Cursors = reinterpret_cast<FFluxPrimeWrapperFloat*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingFrame)));
+		auto* Requests = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingRequest)));
+
+		States[0].ValueInt8 = static_cast<int8>(FixedStateId);
+		AnimStates[0].ValueInt8 = static_cast<int8>(INDEX_NONE);
+		Cursors[0].ValueFloat = -1.0f;
+
+		// Entry suppresses frame-0 notify.
+		World->TimeSeconds = 1.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Frame-0 notify suppressed on first entry"), Requests[0].ValueInt32, static_cast<int32>(INDEX_NONE));
+		TestEqual(TEXT("Entry cursor initialized to clip StartFrame"), Cursors[0].ValueFloat, 10.0f);
+
+		// Pause tick (Now == LastGameTime) freezes cursor and emits nothing.
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Pause preserves cursor"), Cursors[0].ValueFloat, 10.0f);
+		TestEqual(TEXT("Pause emits no notify"), Requests[0].ValueInt32, static_cast<int32>(INDEX_NONE));
+
+		// Advance mid-clip (frame 15): neither frame 10 nor frame 19 fires.
+		World->TimeSeconds = 1.0f + 5.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Mid-clip emits no notify"), Requests[0].ValueInt32, static_cast<int32>(INDEX_NONE));
+
+		// Exact wrap (frame 10 of next cycle): outgoing tail (19) THEN incoming head (10) -> last-write-wins HeadNotifyId + 1 overlap!
+		World->TimeSeconds = 1.0f + 10.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Exact wrap fires tail then head (last-write-wins head)"), Requests[0].ValueInt32, HeadNotifyId);
+		TestEqual(TEXT("Tail + head in one tick increments overlap count once"), Sys.GetNotifyOverlapCount(), int64(1));
+		TestTrue(TEXT("Exact wrap lands cursor at StartFrame 10"), FMath::IsNearlyEqual(Cursors[0].ValueFloat, 10.0f, 1e-3f));
+
+		// Next non-wrapping frame (11) does not double-fire frame 10.
+		World->TimeSeconds = 1.0f + 11.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Post-wrap frame does not double-fire frame 10"), Requests[0].ValueInt32, static_cast<int32>(INDEX_NONE));
+
+		// 1-frame clip: suppressed on entry, fires on every exact 1-frame loop without overlap.
+		States[0].ValueInt8 = static_cast<int8>(OneFrameStateId);
+		World->TimeSeconds = 2.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("1-frame clip suppresses notify on entry"), Requests[0].ValueInt32, static_cast<int32>(INDEX_NONE));
+		TestEqual(TEXT("1-frame clip entry cursor is 25"), Cursors[0].ValueFloat, 25.0f);
+
+		World->TimeSeconds = 2.0f + 0.5f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("1-frame clip half-frame does not fire"), Requests[0].ValueInt32, static_cast<int32>(INDEX_NONE));
+
+		World->TimeSeconds = 2.0f + 1.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("1-frame clip fires once on exact wrap"), Requests[0].ValueInt32, HeadNotifyId);
+		TestEqual(TEXT("1-frame clip wrap is single fire (overlap unchanged)"), Sys.GetNotifyOverlapCount(), int64(1));
+
+		World->TimeSeconds = 2.0f + 2.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("1-frame clip fires once on second wrap"), Requests[0].ValueInt32, HeadNotifyId);
+		TestEqual(TEXT("1-frame clip second wrap has no double fire"), Sys.GetNotifyOverlapCount(), int64(1));
+	}
+
+	// 2. Variable-duration bRerollOnLoop (Profile B using SelectionSerial fallback): same-pick, hitch debt (MaxLoopsPerTick = 8), pause freeze, and cell re-entry.
+	{
+		UFluxPrimeAnimationData* Anim = NewObject<UFluxPrimeAnimationData>(GetTransientPackage());
+		Anim->SampleRate = 30.0f;
+		Anim->NumFrames = 50;
+		AddBake(Anim, 0, 9);   // 0: 10 frames (0..9)
+		AddBake(Anim, 10, 29); // 1: 20 frames (10..29)
+
+		Anim->DataAnimations.SetNum(1);
+		FFluxPrimeAnimationDefinition& Def = Anim->DataAnimations[0];
+		Def.StateTag = TAG_AnimationMappingAttack;
+		Def.AnimationForceNotify = false; // Gate notifies by spatial cell!
+		Def.bRerollOnLoop = true;
+		Def.Variants.SetNum(2);
+		Def.Variants[0].AnimationIndex = 0;
+		Def.Variants[0].AnimationStartFrame = 0;
+		Def.Variants[0].AnimationEndFrame = 9;
+		Def.Variants[0].Notifies.Add({ TAG_AnimationMappingNotify, 9 });
+		Def.Variants[1].AnimationIndex = 1;
+		Def.Variants[1].AnimationStartFrame = 10;
+		Def.Variants[1].AnimationEndFrame = 29;
+		Def.Variants[1].Notifies.Add({ TAG_AnimationMappingNotifyCosmetic, 10 });
+
+		TArray<FFluxPrimeArchetypeDataStore> Stores = MakeStore(2, 2); // Profile B (ActiveClip + Cycle, no Serials)
+		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Comps = MakeComponents(2);
+		TArray<TObjectPtr<UFluxPrimeAnimationData>> Anims{ Anim };
+		FFluxPrimeAnimationSystem Sys;
+		ConfigureSys(Sys, 2);
+
+		FFluxPrimeAnimationSystemsContext Ctx;
+		Ctx.world = World;
+		Ctx.componentsISMC = &Comps;
+		Ctx.resolvedAnimationData = &Anims;
+		Ctx.dataStores = &Stores;
+		Ctx.GlobalStateTags = StateTable.View();
+		Ctx.GlobalNotifyTags = NotifyTable.View();
+		Ctx.notifyFacts = Facts;
+		Ctx.sessionSeed = 1337u;
+		Sys.Initialized(Ctx);
+		if (!TestTrue(TEXT("Profile B reroll system initialized"), Sys.IsAllDataValid))
+		{
+			World->DestroyWorld(false);
+			return false;
+		}
+
+		auto* Ids = reinterpret_cast<FFluxPrimeWrapperInt16*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingId)));
+		auto* States = reinterpret_cast<FFluxPrimeWrapperInt8*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingState)));
+		auto* AnimStates = reinterpret_cast<FFluxPrimeWrapperInt8*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingAnimState)));
+		auto* Starts = reinterpret_cast<FFluxPrimeWrapperFloat*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingStart)));
+		auto* Cursors = reinterpret_cast<FFluxPrimeWrapperFloat*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingFrame)));
+		auto* Cells = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingCell)));
+		auto* Targets = reinterpret_cast<FVector*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingTarget)));
+		auto* Requests = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingRequest)));
+		auto* Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingActiveClip)));
+		auto* Cycles = reinterpret_cast<FFluxPrimeWrapperUint32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingCycle)));
+
+		// Row 0: inside target cell (Location == Target == ZeroVector), exercises variable durations + same-pick + hitch debt.
+		// Row 1: outside target cell (Cell mismatch), exercises clock/reroll advance while suppressed + clean re-entry.
+		Ids[0].ValueInt16 = 1;
+		States[0].ValueInt8 = static_cast<int8>(RerollStateId);
+		AnimStates[0].ValueInt8 = static_cast<int8>(INDEX_NONE);
+		Cursors[0].ValueFloat = -1.0f;
+		Targets[0] = FVector::ZeroVector;
+
+		Ids[1].ValueInt16 = 2;
+		States[1].ValueInt8 = static_cast<int8>(RerollStateId);
+		AnimStates[1].ValueInt8 = static_cast<int8>(INDEX_NONE);
+		Cursors[1].ValueFloat = -1.0f;
+		Targets[1] = FVector(100000.0, 0.0, 0.0); // SpatialGrid cell is computed from TargetLocation for BOTH Location and Target unless we force Cell mismatch; wait: Location == Target here!
+
+		// To test cell mismatch cleanly, set SpatialGridSystem's Location tag != Target tag? Both share Target above,
+		// so move Row 1's Target away AFTER we verify Row 0, OR test cell mismatch with a dedicated Location buffer below.
+		World->TimeSeconds = 0.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		const int32 InitialClip0 = Clips[0].ValueInt32;
+		TestTrue(TEXT("Row 0 selected a valid reroll variant"), InitialClip0 == 0 || InitialClip0 == 1);
+		TestEqual(TEXT("Row 0 starts at Cycle 0"), Cycles[0].ValueUint32, 0u);
+
+		// Step loop-by-loop across 16 loops to verify variable durations, residual time carry, same-pick, and blend updates.
+		bool bObservedSamePick = false;
+		bool bObservedSwitchPick = false;
+		float SimTime = 0.0f;
+		for (int32 Step = 0; Step < 16; ++Step)
+		{
+			const int32 PrevClip = Clips[0].ValueInt32;
+			const float PrevStart = Starts[0].ValueFloat;
+			const uint32 PrevCycle = Cycles[0].ValueUint32;
+			const float LenSec = (PrevClip == 0 ? 10.0f : 20.0f) / 30.0f;
+			// Advance slightly past exact wrap (by 2 frames) to test residual carry across variable clip durations.
+			SimTime = PrevStart + LenSec + 2.0f / 30.0f;
+			World->TimeSeconds = SimTime;
+			Sys.ExecuteSystem(0.016f, Stores);
+
+			TestEqual(TEXT("Cycle increments by 1 on each wrap"), Cycles[0].ValueUint32, PrevCycle + 1u);
+			TestTrue(TEXT("Start advances by outgoing clip duration"),
+				FMath::IsNearlyEqual(Starts[0].ValueFloat, PrevStart + LenSec, 1e-3f));
+			const int32 NewClip = Clips[0].ValueInt32;
+			const float ExpectedCursor = static_cast<float>(NewClip == 0 ? 0 : 10) + 2.0f;
+			TestTrue(TEXT("Residual 2 frames carried into next clip cursor"),
+				FMath::IsNearlyEqual(Cursors[0].ValueFloat, ExpectedCursor, 1e-2f));
+			TestTrue(TEXT("ISMC slot 0 records outgoing start time"),
+				FMath::IsNearlyEqual(Comps[0]->PerInstanceSMCustomData[0], PrevStart, 1e-3f));
+			TestTrue(TEXT("ISMC slot 3 records incoming start time"),
+				FMath::IsNearlyEqual(Comps[0]->PerInstanceSMCustomData[3], Starts[0].ValueFloat, 1e-3f));
+
+			if (NewClip == PrevClip) bObservedSamePick = true;
+			else bObservedSwitchPick = true;
+		}
+		TestTrue(TEXT("Reroll observed both same-pick repeat and different-clip switch"), bObservedSamePick && bObservedSwitchPick);
+
+		// Multi-wrap hitch debt: jump ahead by 10 full 20-frame durations (at least 10..20 loops).
+		const uint32 CycleBeforeHitch = Cycles[0].ValueUint32;
+		const float HitchTime = Starts[0].ValueFloat + 10.0f * (20.0f / 30.0f);
+		World->TimeSeconds = HitchTime;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Single hitch tick caps rerolls at MaxLoopsPerTick (8)"),
+			Cycles[0].ValueUint32, CycleBeforeHitch + static_cast<uint32>(FFluxPrimeAnimationSystem::MaxLoopsPerTick));
+		TestTrue(TEXT("Unpaid hitch debt retains Start < Now"), Starts[0].ValueFloat < HitchTime);
+
+		// Pause right after hitch freezes unpaid debt.
+		const uint32 CycleDuringPause = Cycles[0].ValueUint32;
+		const float StartDuringPause = Starts[0].ValueFloat;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Pause freezes unpaid hitch Cycle"), Cycles[0].ValueUint32, CycleDuringPause);
+		TestEqual(TEXT("Pause freezes unpaid hitch Start"), Starts[0].ValueFloat, StartDuringPause);
+
+		// Next tick unpauses and continues paying down the retained hitch debt!
+		World->TimeSeconds = HitchTime + 1.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestTrue(TEXT("Post-hitch tick pays down remaining debt"), Cycles[0].ValueUint32 > CycleDuringPause);
+	}
+
+	// 3. Spatial cell filtering: clock/cursor/reroll advance while outside target cell, and re-entry emits zero backlog.
+	{
+		UFluxPrimeAnimationData* Anim = NewObject<UFluxPrimeAnimationData>(GetTransientPackage());
+		Anim->SampleRate = 30.0f;
+		Anim->NumFrames = 20;
+		AddBake(Anim, 0, 9);
+		Anim->DataAnimations.SetNum(1);
+		FFluxPrimeAnimationDefinition& Def = Anim->DataAnimations[0];
+		Def.StateTag = TAG_AnimationMappingWalk;
+		Def.AnimationForceNotify = false; // Cell-gated!
+		FFluxPrimeAnimationVariant& V = Def.Variants.AddDefaulted_GetRef();
+		V.AnimationIndex = 0;
+		V.AnimationStartFrame = 0;
+		V.AnimationEndFrame = 9;
+		V.Notifies.Add({ TAG_AnimationMappingNotify, 5 });
+
+		TArray<FFluxPrimeArchetypeDataStore> Stores = MakeStore(2, 1);
+		// Add a separate Location buffer so SpatialGrid computes CellId from Location != TargetLocation!
+		Stores[0].AddBuffer(TAG_AnimationMappingCounter, TBaseStructure<FVector>::Get(), sizeof(FVector), 1);
+
+		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Comps = MakeComponents(1);
+		TArray<TObjectPtr<UFluxPrimeAnimationData>> Anims{ Anim };
+		FFluxPrimeAnimationSystem Sys;
+		ConfigureSys(Sys, 2);
+		{
+			auto& Grid = *FindFProperty<FStructProperty>(FFluxPrimeAnimationSystem::StaticStruct(), TEXT("SpatialGridSystem"))
+				->ContainerPtrToValuePtr<FFluxPrimeSpatialGridSystem>(&Sys);
+			auto& GridConfig = *FindFProperty<FStructProperty>(FFluxPrimeSpatialGridSystem::StaticStruct(), TEXT("DataTagConfig"))
+				->ContainerPtrToValuePtr<FSpatialGridSystemDataTagConfig>(&Grid);
+			GridConfig.EntityDataLocationConfig = { TAG_AnimationMappingCounter, TBaseStructure<FVector>::Get() };
+		}
+
+		FFluxPrimeAnimationSystemsContext Ctx;
+		Ctx.world = World;
+		Ctx.componentsISMC = &Comps;
+		Ctx.resolvedAnimationData = &Anims;
+		Ctx.dataStores = &Stores;
+		Ctx.GlobalStateTags = StateTable.View();
+		Ctx.GlobalNotifyTags = NotifyTable.View();
+		Ctx.notifyFacts = Facts;
+		Sys.Initialized(Ctx);
+		if (!TestTrue(TEXT("Cell-gated animation system initialized"), Sys.IsAllDataValid))
+		{
+			World->DestroyWorld(false);
+			return false;
+		}
+
+		auto* States = reinterpret_cast<FFluxPrimeWrapperInt8*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingState)));
+		auto* AnimStates = reinterpret_cast<FFluxPrimeWrapperInt8*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingAnimState)));
+		auto* Cursors = reinterpret_cast<FFluxPrimeWrapperFloat*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingFrame)));
+		auto* Locations = reinterpret_cast<FVector*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingCounter)));
+		auto* Targets = reinterpret_cast<FVector*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingTarget)));
+		auto* Requests = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingRequest)));
+		auto* Cycles = reinterpret_cast<FFluxPrimeWrapperUint32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_AnimationMappingCycle)));
+
+		States[0].ValueInt8 = static_cast<int8>(FixedStateId);
+		AnimStates[0].ValueInt8 = static_cast<int8>(INDEX_NONE);
+		Cursors[0].ValueFloat = -1.0f;
+		Locations[0] = FVector(0.0, 0.0, 0.0);
+		Targets[0] = FVector(50000.0, 50000.0, 0.0); // Different spatial cell!
+
+		World->TimeSeconds = 1.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+
+		// Cross notify frame 5 while outside target cell -> suppressed, but cursor advances to 7!
+		World->TimeSeconds = 1.0f + 7.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Out-of-cell notify is suppressed"), Requests[0].ValueInt32, static_cast<int32>(INDEX_NONE));
+		TestTrue(TEXT("Out-of-cell cursor still advances to frame 7"), FMath::IsNearlyEqual(Cursors[0].ValueFloat, 7.0f, 1e-2f));
+
+		// Re-enter target cell at frame 8 -> no backlog fires for frame 5!
+		Targets[0] = Locations[0];
+		World->TimeSeconds = 1.0f + 8.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Cell re-entry emits zero backlog for skipped frame 5"), Requests[0].ValueInt32, static_cast<int32>(INDEX_NONE));
+
+		// Next loop crosses frame 5 while inside cell -> fires normally!
+		World->TimeSeconds = 1.0f + 16.0f / 30.0f;
+		Sys.ExecuteSystem(0.016f, Stores);
+		TestEqual(TEXT("Inside cell, next loop's frame 5 fires"), Requests[0].ValueInt32, TailNotifyId);
+		TestEqual(TEXT("Cycle incremented to 1"), Cycles[0].ValueUint32, 1u);
+	}
+
+	// 4. Gameplay state with bRerollOnLoop = true is rejected at initialization.
+	{
+		UFluxPrimeAnimationData* Anim = NewObject<UFluxPrimeAnimationData>(GetTransientPackage());
+		Anim->SampleRate = 30.0f;
+		Anim->NumFrames = 40;
+		AddBake(Anim, 0, 9);
+		AddBake(Anim, 10, 19);
+		Anim->DataAnimations.SetNum(1);
+		FFluxPrimeAnimationDefinition& Def = Anim->DataAnimations[0];
+		Def.StateTag = TAG_AnimationMappingAttack;
+		Def.bRerollOnLoop = true;
+		Def.Variants.SetNum(2);
+		Def.Variants[0].AnimationIndex = 0;
+		Def.Variants[0].AnimationStartFrame = 0;
+		Def.Variants[0].AnimationEndFrame = 9;
+		Def.Variants[0].Notifies.Add({ TAG_AnimationMappingNotifyGameplay, 5 });
+		Def.Variants[1].AnimationIndex = 1;
+		Def.Variants[1].AnimationStartFrame = 10;
+		Def.Variants[1].AnimationEndFrame = 19;
+		Def.Variants[1].Notifies.Add({ TAG_AnimationMappingNotifyGameplay, 15 });
+
+		TArray<FFluxPrimeArchetypeDataStore> Stores = MakeStore(3, 1);
+		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Comps = MakeComponents(1);
+		TArray<TObjectPtr<UFluxPrimeAnimationData>> Anims{ Anim };
+		FFluxPrimeAnimationSystem Sys;
+		ConfigureSys(Sys, 3);
+
+		FFluxPrimeAnimationSystemsContext Ctx;
+		Ctx.world = World;
+		Ctx.componentsISMC = &Comps;
+		Ctx.resolvedAnimationData = &Anims;
+		Ctx.dataStores = &Stores;
+		Ctx.GlobalStateTags = StateTable.View();
+		Ctx.GlobalNotifyTags = NotifyTable.View();
+		Ctx.notifyFacts = Facts;
+		Ctx.networked = true;
+		Ctx.replicatedPlayback = true;
+		AddExpectedError(TEXT("loop reroll requires proven cosmetic playback"), EAutomationExpectedErrorFlags::Contains, 1);
+		Sys.Initialized(Ctx);
+		TestFalse(TEXT("Gameplay state with bRerollOnLoop rejected"), Sys.IsAllDataValid);
+	}
+
+	World->DestroyWorld(false);
+	return true;
+}
 #endif
