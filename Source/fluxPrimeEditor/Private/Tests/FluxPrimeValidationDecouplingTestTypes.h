@@ -108,6 +108,22 @@ public:
 		}
 	}
 
+	virtual void GetConfigurationFacts(FFluxPrimeSystemFacts& Out) const override
+	{
+		Out.bServer = AvailableOnLocalServer;
+		Out.bClient = AvailableOnLocalClient;
+		for (const FGameplayTag& Tag : GameplayNotifyTags)
+		{
+			if (!Tag.IsValid()) continue;
+			Out.GameplayNotifyTags.Add({ Tag, TEXT("FFluxPrimeDecouplingProgrammaticSystem"), TEXT("GameplayNotifyTags"), EFluxPrimeConfigRole::Server });
+		}
+		for (const FGameplayTag& Tag : CosmeticNotifyTags)
+		{
+			if (!Tag.IsValid()) continue;
+			Out.CosmeticNotifyTags.Add({ Tag, TEXT("FFluxPrimeDecouplingProgrammaticSystem"), TEXT("CosmeticNotifyTags"), EFluxPrimeConfigRole::Any });
+		}
+	}
+
 	UPROPERTY(EditAnywhere)
 	FFluxPrimeDataConfig ReflectedConfig;
 
@@ -115,6 +131,8 @@ public:
 	FString ProgrammaticField = TEXT("ProgrammaticBuffer");
 	bool bEmitProgrammaticConsumer = true;
 	bool bEmitDuplicateReflected = false;
+	TArray<FGameplayTag> GameplayNotifyTags;
+	TArray<FGameplayTag> CosmeticNotifyTags;
 };
 
 /** Configurable-domain entity identity for testing neutral vs strict state machine validation. */

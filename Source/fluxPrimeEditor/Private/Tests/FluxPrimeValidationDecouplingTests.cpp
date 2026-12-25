@@ -6,10 +6,14 @@
 
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
+#include "Framework/Configurations/FluxPrimeEntityConfiguration.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeStateConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
 #include "Framework/Systems/StateMachine/FluxPrimeStateMachineRegistry.h"
+#include "Generics/Data/FluxPrimeAnimationIdentity.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationNotifySystem.h"
+#include "Generics/Systems/Animation/FluxPrimeAnimationSystem.h"
 #include "Misc/ScopeExit.h"
 #include "NativeGameplayTags.h"
 #include "Tests/FluxPrimeEditorTestUtils.h"
@@ -541,6 +545,75 @@ bool FFluxPrimeNeutralStatesValidationTest::RunTest(const FString& Parameters)
 	}
 
 	TestFalse(TEXT("Neutral state validation leaves package clean"), Fixture.Package->IsDirty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeValidationNeutralNotifyFactsTest,
+	"FluxPrime.Editor.Validation.NeutralNotifyFactsDecoupling",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFluxPrimeValidationNeutralNotifyFactsTest::RunTest(const FString& Parameters)
+{
+	FluxPrimeEditorTest::FFluxPrimeEditorFixture Fixture;
+
+	UFluxPrimeAnimationData* Anim = NewObject<UFluxPrimeAnimationData>(GetTransientPackage());
+	Anim->SampleRate = 30.0f;
+	Anim->NumFrames = 40;
+	FAnimToTextureAnimInfo& B0 = Anim->Animations.AddDefaulted_GetRef();
+	B0.StartFrame = 0; B0.EndFrame = 19;
+	FAnimToTextureAnimInfo& B1 = Anim->Animations.AddDefaulted_GetRef();
+	B1.StartFrame = 20; B1.EndFrame = 39;
+
+	FFluxPrimeAnimationDefinition& Def = Anim->DataAnimations.AddDefaulted_GetRef();
+	Def.StateTag = TagDecouplingStateWalk;
+	Def.bRerollOnLoop = true;
+	Def.Variants.SetNum(2);
+	Def.Variants[0].AnimationIndex = 0;
+	Def.Variants[0].AnimationStartFrame = 0;
+	Def.Variants[0].AnimationEndFrame = 19;
+	Def.Variants[0].Notifies.Add({ TagDecouplingValidSchema, 5 });
+	Def.Variants[1].AnimationIndex = 1;
+	Def.Variants[1].AnimationStartFrame = 20;
+	Def.Variants[1].AnimationEndFrame = 39;
+	Def.Variants[1].Notifies.Add({ TagDecouplingValidSchema, 25 });
+
+	UFluxPrimeStateConfiguration* StateCfg = NewObject<UFluxPrimeStateConfiguration>(Fixture.Package);
+	StateCfg->StateData.AddDefaulted_GetRef().IdentityState = TagDecouplingStateWalk;
+
+	UFluxPrimeEntityConfiguration* Entity = NewObject<UFluxPrimeEntityConfiguration>(Fixture.Package);
+	Entity->Identity = TEXT("NeutralNotifyEntity");
+	Entity->StateIdentity = StateCfg;
+	Entity->AnimationData = Anim;
+
+	UFluxPrimeEntityCatalogConfiguration* Catalog = NewObject<UFluxPrimeEntityCatalogConfiguration>(Fixture.Package);
+	FFluxPrimeArchetypeEntityCatalog& Entry = Catalog->ArchetypeEntityCatalog.AddDefaulted_GetRef();
+	Entry.EntityIdentity = Entity;
+	Entry.TotalEntityOnPool = 2;
+
+	// Use neutral FFluxPrimeAnimationNotifySystem with an unclassified (Unknown) notify -> fails closed without Crowds symbols.
+	UFluxPrimeSystemsConfiguration* Systems = NewObject<UFluxPrimeSystemsConfiguration>(Fixture.Package);
+	{
+		FInstancedStruct NotifySysFrag = FInstancedStruct::Make<FFluxPrimeAnimationNotifySystem>();
+		auto& NotifySys = NotifySysFrag.GetMutable<FFluxPrimeAnimationNotifySystem>();
+		FInstancedStruct BaseNotify = FInstancedStruct::Make<FFluxPrimeNotifyBase>();
+		if (FStructProperty* TagProp = FindFProperty<FStructProperty>(FFluxPrimeNotifyBase::StaticStruct(), TEXT("NotifyTag")))
+		{
+			TagProp->CopyCompleteValue(TagProp->ContainerPtrToValuePtr<void>(BaseNotify.GetMutableMemory()), &TagDecouplingValidSchema);
+		}
+		NotifySys.AddNotifyFragment(MoveTemp(BaseNotify));
+		Systems->SystemFragments.Add(MoveTemp(NotifySysFrag));
+	}
+
+	FFluxPrimeResolvedProfile Context;
+	Context.EntityCatalog = Catalog;
+	Context.SystemsConfiguration = Systems;
+
+	const FFluxPrimeValidationReport Report = FFluxPrimeValidationService::Validate(Context);
+	TestNotNull(TEXT("Unclassified neutral notify fails closed with VAT.NotifyRoleUnknown"),
+		FindDiagnosticByCode(Report, TEXT("VAT.NotifyRoleUnknown")));
+	TestNotNull(TEXT("bRerollOnLoop with Unknown notify policy fails with VAT.RerollRequiresCosmetic"),
+		FindDiagnosticByCode(Report, TEXT("VAT.RerollRequiresCosmetic")));
+	TestFalse(TEXT("Neutral notify validation leaves package clean"), Fixture.Package->IsDirty());
 	return true;
 }
 
