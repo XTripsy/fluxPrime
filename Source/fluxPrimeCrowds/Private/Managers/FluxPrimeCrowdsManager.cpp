@@ -840,20 +840,25 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		if (selectedEntityLocation.ContainsNaN() || !DataStores.IsValidIndex(entityType) || entityIndex < 0
 			|| entityIndex >= DataStores[entityType].GetActiveEntityCount() || !healthSystem->IsAllDataValid
 			|| !healthSystem->EntityDataDamageTakenID.IsValidIndex(entityType)
-			|| !healthSystem->EntityDataHealthID.IsValidIndex(entityType)) return;
+			|| !healthSystem->EntityDataHealthID.IsValidIndex(entityType)
+			|| !healthSystem->EntityDataConditionAliveID.IsValidIndex(entityType)) return;
 
 		FFluxPrimeArchetypeDataStore& store = DataStores[entityType];
 		const int16 damageID = healthSystem->EntityDataDamageTakenID[entityType];
 		const int16 healthID = healthSystem->EntityDataHealthID[entityType];
-		if (!store.IsValidBufferIndex(damageID) || !store.IsValidBufferIndex(healthID)
-			|| entityIndex >= store.GetElementCount(damageID) || entityIndex >= store.GetElementCount(healthID)) return;
+		const int16 aliveID = healthSystem->EntityDataConditionAliveID[entityType];
+		if (!store.IsValidBufferIndex(damageID) || !store.IsValidBufferIndex(healthID) || !store.IsValidBufferIndex(aliveID)
+			|| entityIndex >= store.GetElementCount(damageID) || entityIndex >= store.GetElementCount(healthID)
+			|| entityIndex >= store.GetElementCount(aliveID)) return;
 
 		const auto* damageTaken = reinterpret_cast<const FFluxPrimeWrapperInt16*>(store.GetRawBufferData(damageID));
 		const auto* health = reinterpret_cast<const FFluxPrimeWrapperInt16*>(store.GetRawBufferData(healthID));
-		if (!damageTaken || !health) return;
+		const auto* alive = reinterpret_cast<const FFluxPrimeWrapperBool*>(store.GetRawBufferData(aliveID));
+		if (!damageTaken || !health || !alive) return;
 
 		const int32 committedHealth = health[entityIndex].ValueInt16;
 		const int32 priorDamage = damageTaken[entityIndex].ValueInt16;
+		const bool bWasAlive = alive[entityIndex].ValueBool && committedHealth > 0;
 		const int64 projectedDamage = static_cast<int64>(priorDamage) + pair->CrowdDamageTaken;
 		const int64 postHitHealth = committedHealth - projectedDamage;
 
@@ -870,6 +875,12 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 			remainingDamage -= step;
 		}
 		while (remainingDamage != 0);
+
+		const int32 postWritePendingDamage = damageTaken[entityIndex].ValueInt16;
+		const int32 EffectiveHPBefore = bWasAlive ? FMath::Max(0, committedHealth - priorDamage) : 0;
+		const int32 EffectiveHPAfter = bWasAlive ? FMath::Max(0, committedHealth - postWritePendingDamage) : 0;
+		const int32 ActualHealthLost = pair->CrowdDamageTaken > 0 ? FMath::Max(0, EffectiveHPBefore - EffectiveHPAfter) : 0;
+		const FFluxPrimeCrowdsDamageEvent DamageEvent{ActualHealthLost, pair->UniqueId};
 
 		if (pair->CrowdDamageTaken > 0 && postHitHealth > 0)
 		{
@@ -907,10 +918,9 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 		}
 
 		auto* killEventSystem = systemsModule->GetSystem<FFluxPrimeCrowdsKillEventSystem>();
-		if (!killEventSystem) return;
-		
 		const int16 killEventDamage = static_cast<int16>(FMath::Clamp<int32>(acceptedDamage, MIN_int16, MAX_int16));
-		if (committedHealth - priorDamage > 0 && killEventSystem->CheckKillEvent(store, entityType, entityIndex, killEventDamage))
+		if (killEventSystem && committedHealth - priorDamage > 0
+			&& killEventSystem->CheckKillEvent(store, entityType, entityIndex, killEventDamage))
 		{
 			int32& valueKill = PlayerKillsData.FindOrAdd(pair->UniqueId);
 			valueKill++;
@@ -925,6 +935,17 @@ void UFluxPrimeCrowdsManager::RequestAction(const FInstancedStruct& payload)
 
 			DispatchPayload(FInstancedStruct::Make(data));
 		}
+
+		// Listeners may request another hit, so publish after the row writes and kill hooks.
+		if (ActualHealthLost > 0 && IsValid(World))
+		{
+			if (auto* Subsystem = World->GetSubsystem<UFluxPrimeCrowdsWorldSubsystem>();
+				IsValid(Subsystem) && Subsystem->OnCrowdDamageReceived.IsBound())
+			{
+				Subsystem->BroadcastCrowdDamageReceived(DamageEvent);
+			}
+		}
+		return;
 	}
 	
 	if (payload.GetScriptStruct() == FFluxPrimeCrowdsUpdatePriorityActionPayload::StaticStruct())

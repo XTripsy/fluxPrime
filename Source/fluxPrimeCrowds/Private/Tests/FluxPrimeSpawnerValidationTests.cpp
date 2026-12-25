@@ -735,19 +735,93 @@ bool FFluxPrimeCrowdsDeathEventsTest::RunTest(const FString& Parameters)
 	const auto Flush = [&] { FWorldDelegates::OnWorldPostActorTick.Broadcast(World, LEVELTICK_All, 0.016f); };
 	const auto SlotBuffer = [&](int32 Index, FGameplayTag Tag) { return Stores[Index].GetRawBufferData(Stores[Index].GetDataID(Tag)); };
 	auto* OriginDamage = reinterpret_cast<FFluxPrimeWrapperInt16*>(SlotBuffer(1, DamageConfig.EntityDataTag));
+	auto* OriginHealth = reinterpret_cast<FFluxPrimeWrapperInt16*>(SlotBuffer(1, Tags.Health));
+	auto* OriginAlive = reinterpret_cast<FFluxPrimeWrapperBool*>(SlotBuffer(1, Tags.Condition));
 	auto* OriginLocation = reinterpret_cast<FVector*>(SlotBuffer(1, Tags.Location));
 	auto* Channel = NewObject<UFluxPrimeCrowdsDeathEventChannel>();
 
+	TArray<FFluxPrimeCrowdsDamageEvent> DamageEvents;
+	const FDelegateHandle DamageHandle = Subsystem->OnCrowdDamageReceived.AddLambda(
+		[&DamageEvents](const FFluxPrimeCrowdsDamageEvent& Event) { DamageEvents.Add(Event); });
+	ON_SCOPE_EXIT
+	{
+		Subsystem->OnCrowdDamageReceived.Remove(DamageHandle);
+		Manager->OutboundPayload.Unbind();
+	};
+	const auto CheckDamage = [&](int32 Index, int32 Amount, const FUniqueNetIdRepl& Player)
+	{
+		if (!TestTrue(TEXT("Damage event exists"), DamageEvents.IsValidIndex(Index))) return;
+		TestEqual(TEXT("Damage event reports HP removed"), DamageEvents[Index].ActualHealthLost, Amount);
+		TestTrue(TEXT("Damage event identifies the instigator"), DamageEvents[Index].InstigatorId == Player);
+	};
+
+	OriginHealth[0].ValueInt16 = 10;
 	TestNull(TEXT("Channel defaults to null"), Manager->GetDeathEventChannel());
 	Hit(Origin, 100, PlayerOne);
+	TestEqual(TEXT("Overkill emits one damage event"), DamageEvents.Num(), 1);
+	CheckDamage(0, 10, PlayerOne);
+	TestEqual(TEXT("Overkill retains the pending damage write"), OriginDamage[0].ValueInt16, int16(100));
 	TestTrue(TEXT("Missing channel and no subsystem listeners enqueue nothing"), Manager->PendingDeathEvents.IsEmpty());
 	OriginDamage[0].ValueInt16 = 0;
 	Manager->DeathEventChannel = Channel;
-	Hit(Origin, 100, PlayerOne);
+	Hit(Origin, 10, PlayerTwo);
+	TestEqual(TEXT("Exact lethal hit adds one damage event"), DamageEvents.Num(), 2);
+	CheckDamage(1, 10, PlayerTwo);
 	TestTrue(TEXT("Unbound channel enqueues nothing"), Manager->PendingDeathEvents.IsEmpty());
 	OriginDamage[0].ValueInt16 = 0;
 	Manager->PlayerKillsData.Reset();
 	KillPayloads = 0;
+	DamageEvents.Reset();
+
+	Hit(Origin, 0, PlayerOne);
+	TestEqual(TEXT("Zero damage leaves pending unchanged"), OriginDamage[0].ValueInt16, int16(0));
+	Hit(Origin, -4, PlayerOne);
+	TestEqual(TEXT("Negative damage retains the signed pending write"), OriginDamage[0].ValueInt16, int16(-4));
+	TestTrue(TEXT("Nonpositive hits emit no damage event"), DamageEvents.IsEmpty());
+	OriginDamage[0].ValueInt16 = 0;
+
+	Stores[1].SetActiveEntityCount(0);
+	Hit(Origin, 10, PlayerOne);
+	TestTrue(TEXT("Inactive row emits no damage event"), DamageEvents.IsEmpty());
+	TestEqual(TEXT("Inactive row pending damage stays zero"), OriginDamage[0].ValueInt16, int16(0));
+	Stores[1].SetActiveEntityCount(1);
+
+	FFluxPrimeHealthSystem* HealthSystem = Module.GetSystem<FFluxPrimeHealthSystem>();
+	if (!TestNotNull(TEXT("Health system"), HealthSystem)) return false;
+	for (TArray<int16>* BufferIds : {&HealthSystem->EntityDataHealthID, &HealthSystem->EntityDataDamageTakenID,
+		&HealthSystem->EntityDataConditionAliveID})
+	{
+		TGuardValue<int16> Unbound((*BufferIds)[1], INDEX_NONE);
+		Hit(Origin, 10, PlayerOne);
+		TestTrue(TEXT("An unbound health, damage, or alive buffer emits no damage event"), DamageEvents.IsEmpty());
+		TestEqual(TEXT("An unbound buffer leaves pending damage untouched"), OriginDamage[0].ValueInt16, int16(0));
+	}
+
+	const TArray<FInstancedStruct> ConfiguredSystems = Systems->SystemFragments;
+	Raycast.DataTagConfig.EntityDataConditionAliveConfig = {};
+	Systems->SystemFragments = {FInstancedStruct::Make(Raycast), FInstancedStruct::Make(Health)};
+	Module.InitializeSystems(SystemsContext);
+	TestNull(TEXT("Kill event system is absent"), Module.GetSystem<FFluxPrimeCrowdsKillEventSystem>());
+	OriginAlive[0].ValueBool = false;
+	Hit(Origin, 4, PlayerOne);
+	TestEqual(TEXT("Without an alive filter the ray still selects the dead row"), OriginDamage[0].ValueInt16, int16(4));
+	TestTrue(TEXT("Committed-dead row emits no damage event"), DamageEvents.IsEmpty());
+	OriginAlive[0].ValueBool = true;
+	OriginHealth[0].ValueInt16 = 0;
+	OriginDamage[0].ValueInt16 = -4;
+	Hit(Origin, 4, PlayerOne);
+	TestTrue(TEXT("Zero committed HP emits no event even with prior negative pending damage"), DamageEvents.IsEmpty());
+	OriginHealth[0].ValueInt16 = 10;
+	OriginDamage[0].ValueInt16 = 0;
+	Hit(Origin, 100, PlayerTwo);
+	TestEqual(TEXT("Lethal damage emits even without a kill system"), DamageEvents.Num(), 1);
+	CheckDamage(0, 10, PlayerTwo);
+	TestEqual(TEXT("Missing kill system emits no kill payload"), KillPayloads, 0);
+	TestTrue(TEXT("Missing kill system enqueues no death"), Manager->PendingDeathEvents.IsEmpty());
+	OriginDamage[0].ValueInt16 = 0;
+	DamageEvents.Reset();
+	Systems->SystemFragments = ConfiguredSystems;
+	Module.InitializeSystems(SystemsContext);
 
 	auto* BlueprintReceiver = NewObject<UFluxPrimeCrowdsDeathEventTestReceiver>(World);
 	auto* OtherReceiver = NewObject<UFluxPrimeCrowdsDeathEventTestReceiver>(OtherWorld);
@@ -772,23 +846,49 @@ bool FFluxPrimeCrowdsDeathEventsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Subsystem exposes the assigned channel"), Subsystem->GetDeathEventChannel(), Channel);
 	for (const double InvalidZ : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
 	{
+		FFluxPrimeCrowdsShootRayPayload InvalidRay;
+		InvalidRay.StartRayLocation = Origin - FVector::ForwardVector * 70;
+		InvalidRay.EndRayLocation = Origin + FVector::ForwardVector * 70;
+		InvalidRay.StartRayLocation.Z = InvalidZ;
+		InvalidRay.CrowdDamageTaken = 100;
+		InvalidRay.UniqueId = PlayerOne;
+		Manager->RequestAction(FInstancedStruct::Make(InvalidRay));
+		TestEqual(TEXT("Non-finite ray does not apply damage"), OriginDamage[0].ValueInt16, int16(0));
 		OriginLocation[0].Z = InvalidZ;
 		Hit(Origin, 100, PlayerOne);
 		Manager->EnqueueDeathEvent(OriginLocation[0], TEXT("Ranged"));
 		TestEqual(TEXT("Non-finite position does not apply damage"), OriginDamage[0].ValueInt16, int16(0));
 		TestTrue(TEXT("Non-finite position is never queued"), Manager->PendingDeathEvents.IsEmpty());
+		TestTrue(TEXT("Non-finite ray or hit location emits no damage event"), DamageEvents.IsEmpty());
 	}
 	OriginLocation[0] = Origin;
 
-	Hit(First, 40, PlayerTwo);
+	reinterpret_cast<FFluxPrimeWrapperInt16*>(SlotBuffer(0, Tags.Health))[0].ValueInt16 = 10;
+	Hit(First, 4, PlayerTwo);
 	TestEqual(TEXT("Nonlethal damage emits no credit"), KillPayloads, 0);
-	Hit(First, 60, PlayerOne);
+	bool bRetriedLethalHit = false;
+	const FDelegateHandle RetryHandle = Subsystem->OnCrowdDamageReceived.AddLambda(
+		[&](const FFluxPrimeCrowdsDamageEvent& Event)
+		{
+			if (bRetriedLethalHit || !(Event.InstigatorId == PlayerOne)) return;
+			bRetriedLethalHit = true;
+			TestEqual(TEXT("Kill credit is visible during the damage callback"), KillPayloads, 1);
+			TestEqual(TEXT("Death is queued before the damage callback"), Manager->PendingDeathEvents.Num(), 1);
+			Hit(First, 100, PlayerTwo, FVector::RightVector);
+		});
+	Hit(First, 100, PlayerOne);
+	Subsystem->OnCrowdDamageReceived.Remove(RetryHandle);
+	TestTrue(TEXT("Lethal callback retried the ray"), bRetriedLethalHit);
 	Hit(First, 100, PlayerTwo, FVector::RightVector);
+	TestEqual(TEXT("Split kill emits only two ordered damage events"), DamageEvents.Num(), 2);
+	CheckDamage(0, 4, PlayerTwo);
+	CheckDamage(1, 6, PlayerOne);
 	TestEqual(TEXT("Only the threshold-crossing player receives credit"), Manager->GetPlayerKillsData().FindRef(PlayerOne), 1);
 	TestEqual(TEXT("Other player gets no duplicate credit"), Manager->GetPlayerKillsData().FindRef(PlayerTwo), 0);
 	TestEqual(TEXT("Only one kill RPC payload is dispatched"), KillPayloads, 1);
 	Module.GetSystem<FFluxPrimeHealthSystem>()->ExecuteSystem(0.016f, Stores);
 	Hit(First, 100, PlayerTwo);
+	TestEqual(TEXT("Health tick does not allow another damage event"), DamageEvents.Num(), 2);
 	TestEqual(TEXT("Health commits without a second death"), Manager->PendingDeathEvents.Num(), 1);
 
 	FFluxPrimeCrowdsNotifyDead Notify;
@@ -845,19 +945,28 @@ bool FFluxPrimeCrowdsDeathEventsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Saturated pair awards one additional kill"), KillPayloads, 2);
 	TestEqual(TEXT("Saturated lethal belongs to its first player"), Manager->GetPlayerKillsData().FindRef(PlayerTwo), 1);
 	TestEqual(TEXT("Saturated follow-up gives no credit"), Manager->GetPlayerKillsData().FindRef(PlayerOne), 1);
+	TestEqual(TEXT("Huge hit saturates pending damage"), OriginDamage[0].ValueInt16, int16(MAX_int16));
+	TestEqual(TEXT("Only the first saturated hit reports damage"), DamageEvents.Num(), 3);
+	CheckDamage(2, 10, PlayerTwo);
 
 	Manager->DeathEventChannel = nullptr;
 	World->SetPlayInEditorInitialNetMode(NM_DedicatedServer);
-	Hit(Reused, 100, PlayerOne);
+	Hit(Reused, 200, PlayerOne);
+	TestEqual(TEXT("Reused row emits one damage event"), DamageEvents.Num(), 4);
+	CheckDamage(3, 100, PlayerOne);
 	Flush();
 	if (!TestEqual(TEXT("Dedicated server delivers reused occupant through the subsystem alone"), WorldEvents.Num(), 3)) return false;
 	TestEqual(TEXT("Reuse has its own location"), WorldEvents[2].Location, Reused);
 	World->SetPlayInEditorInitialNetMode(NM_Client);
 	Hit(Survivor, 100, PlayerOne);
+	Subsystem->BroadcastCrowdDamageReceived({10, PlayerOne});
+	TestEqual(TEXT("Client request and publish helper emit no damage event"), DamageEvents.Num(), 4);
 	Manager->EnqueueDeathEvent(Survivor, NAME_None);
 	TestTrue(TEXT("Client cannot enqueue or credit a death"), Manager->PendingDeathEvents.IsEmpty() && KillPayloads == 3);
 	World->SetPlayInEditorInitialNetMode(NM_ListenServer);
 	Hit(Survivor, 100, PlayerOne);
+	TestEqual(TEXT("Listen server emits damage once"), DamageEvents.Num(), 5);
+	CheckDamage(4, 100, PlayerOne);
 	World->SetPlayInEditorInitialNetMode(NM_Client);
 	Flush();
 	TestEqual(TEXT("Client cannot flush pending data"), WorldEvents.Num(), 3);
@@ -869,6 +978,7 @@ bool FFluxPrimeCrowdsDeathEventsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("One event pending before deinitialize"), Manager->PendingDeathEvents.Num(), 1);
 	Subsystem->Deinitialize();
 	TestTrue(TEXT("Subsystem teardown discards pending events"), Manager->PendingDeathEvents.IsEmpty());
+	TestFalse(TEXT("Subsystem teardown clears damage bindings"), Subsystem->OnCrowdDamageReceived.IsBound());
 	Manager->DeathEventChannel = Channel;
 	Manager->EnqueueDeathEvent(First, NAME_None);
 	TestEqual(TEXT("One event pending before EndPlay"), Manager->PendingDeathEvents.Num(), 1);

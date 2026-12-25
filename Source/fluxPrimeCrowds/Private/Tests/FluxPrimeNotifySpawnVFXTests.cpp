@@ -7,6 +7,7 @@
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "FluxPrimeCrowdsController.h"
+#include "FluxPrimeCrowdsWorldSubsystem.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/WorldSettings.h"
 #include "Managers/FluxPrimeCrowdsManager.h"
@@ -783,6 +784,12 @@ bool FFluxPrimeHitVFXTriggerPolicyTest::RunTest(const FString& Parameters)
 	{
 		if (Payload.GetPtr<FFluxPrimeCrowdsKillDataPayload>()) ++KillEvents;
 	});
+	auto* Crowds = World->GetSubsystem<UFluxPrimeCrowdsWorldSubsystem>();
+	if (!TestNotNull(TEXT("Crowds subsystem"), Crowds)) return false;
+	TArray<int32> DamageEvents;
+	const FDelegateHandle DamageHandle = Crowds->OnCrowdDamageReceived.AddLambda(
+		[&DamageEvents](const FFluxPrimeCrowdsDamageEvent& Event) { DamageEvents.Add(Event.ActualHealthLost); });
+	ON_SCOPE_EXIT { Crowds->OnCrowdDamageReceived.Remove(DamageHandle); };
 
 	const auto Hit = [Manager](int32 Amount, const FVector& Start, const FVector& End)
 	{
@@ -800,6 +807,7 @@ bool FFluxPrimeHitVFXTriggerPolicyTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Paused hit leaves the reaction sentinel"), CustomData[6], -100.0f);
 	TestEqual(TEXT("Paused hit leaves velocity untouched"), Velocity[0], FVector::ZeroVector);
 	TestEqual(TEXT("Paused hit does not dirty the component"), Manager->FlushPendingCustomDataDirty(), 0);
+	TestTrue(TEXT("Paused hit emits no damage event"), DamageEvents.IsEmpty());
 	World->GetWorldSettings()->SetPauserPlayerState(nullptr);
 	World->TimeSeconds = 2.0;
 	Hit(25, RayStart, RayEnd);
@@ -815,6 +823,8 @@ bool FFluxPrimeHitVFXTriggerPolicyTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Committed-health impulses reach cap"), Velocity[0], FVector(1600, 0, 0));
 	auto& Pending = VFX->FindListenerEntry(Channel)->PendingHitVFX;
 	TestEqual(TEXT("Two hits queued and saturated aligned hit suppressed"), Pending.Num(), 2);
+	TestTrue(TEXT("All three surviving hits report their damage even at the impulse cap"),
+		DamageEvents == TArray<int32>{25, 25, 25});
 	const FVector BeforeTurn = Velocity[0];
 	Hit(1, FVector(100, -70, 13), FVector(100, 60, 13));
 	TestEqual(TEXT("Direction change at cap queues a third hit"), Pending.Num(), 3);
@@ -824,12 +834,14 @@ bool FFluxPrimeHitVFXTriggerPolicyTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Turn angle uses applied delta"), CustomData[7], float(FMath::Atan2(TurnDelta.Y, TurnDelta.X)));
 	const float BeforeLethalTime = CustomData[6];
 	World->TimeSeconds = 2.03;
-	Hit(24, RayStart, RayEnd);
-	TestEqual(TEXT("Cumulative lethal damage is still queued"), Damage[0].ValueInt16, int16(100));
+	Hit(44, RayStart, RayEnd);
+	TestEqual(TEXT("Cumulative lethal damage is still queued"), Damage[0].ValueInt16, int16(120));
 	TestEqual(TEXT("Lethal hit preserves existing velocity"), Velocity[0], BeforeLethal);
 	TestEqual(TEXT("Lethal hit queues no VFX"), Pending.Num(), 3);
 	TestEqual(TEXT("Lethal hit preserves reaction time"), CustomData[6], BeforeLethalTime);
 	TestEqual(TEXT("Lethal hit still emits the kill payload"), KillEvents, 1);
+	TestTrue(TEXT("Lethal hit reports only the remaining HP"),
+		DamageEvents == TArray<int32>{25, 25, 25, 1, 24});
 	TestEqual(TEXT("All qualifying hits share one archetype dirty call"), Manager->FlushPendingCustomDataDirty(), 1);
 	TestEqual(TEXT("Repeated flush has no pending work"), Manager->FlushPendingCustomDataDirty(), 0);
 

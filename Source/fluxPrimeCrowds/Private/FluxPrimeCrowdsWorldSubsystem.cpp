@@ -23,7 +23,17 @@ void UFluxPrimeCrowdsWorldSubsystem::Deinitialize()
 		Manager->ClearPendingDeathEvents();
 	}
 	OnCrowdDeathsBatch.Clear();
+	OnCrowdDamageReceived.Clear();
 	Super::Deinitialize();
+}
+
+void UFluxPrimeCrowdsWorldSubsystem::BroadcastCrowdDamageReceived(const FFluxPrimeCrowdsDamageEvent& Event)
+{
+	const UWorld* World = GetWorld();
+	if (!IsValid(World) || World->bIsTearingDown || World->GetNetMode() == NM_Client
+		|| Event.ActualHealthLost <= 0 || !OnCrowdDamageReceived.IsBound()) return;
+
+	OnCrowdDamageReceived.Broadcast(Event);
 }
 
 UFluxPrimeCrowdsDeathEventChannel* UFluxPrimeCrowdsWorldSubsystem::GetDeathEventChannel() const
