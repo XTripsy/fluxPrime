@@ -303,6 +303,18 @@ public:
 		RegisteredSystemFragments.Reserve(SystemFragments.Num());
 		StartInitializedSystem(SystemFragments.Num());
 
+		// Aggregate neutral notify role facts across configured systems before initializing AnimationSystem.
+		for (const FInstancedStruct& Fragment : SystemFragments)
+		{
+			if (const FFluxPrimeBaseSystem* BaseSystem = Fragment.GetPtr<FFluxPrimeBaseSystem>())
+			{
+				FFluxPrimeSystemFacts FragmentFacts;
+				BaseSystem->GetConfigurationFacts(FragmentFacts);
+				EffectiveContext.NotifyFacts.GameplayNotifyTags.Append(MoveTemp(FragmentFacts.GameplayNotifyTags));
+				EffectiveContext.NotifyFacts.CosmeticNotifyTags.Append(MoveTemp(FragmentFacts.CosmeticNotifyTags));
+			}
+		}
+
 		for (int32 FragmentIndex = 0; FragmentIndex < SystemFragments.Num(); ++FragmentIndex)
 		{
 			FInstancedStruct& Fragment = SystemFragments[FragmentIndex];
@@ -413,6 +425,11 @@ public:
 					AnimContext.GlobalNotifyTags = EffectiveContext.GlobalNotifyTags;
 					AnimContext.globalStateCount = EffectiveContext.GlobalStateTags.Num();
 					AnimContext.dataStores = EffectiveContext.DataStores;
+					AnimContext.hasAuthority = EffectiveContext.bHasAuthority;
+					AnimContext.networked = EffectiveContext.bNetworked;
+					AnimContext.replicatedPlayback = EffectiveContext.bReplicatedPlayback;
+					AnimContext.sessionSeed = EffectiveContext.SessionSeed;
+					AnimContext.notifyFacts = EffectiveContext.NotifyFacts;
 					Animation->Initialized(AnimContext);
 					Animation->InitializeSystem(EffectiveContext);
 				}
