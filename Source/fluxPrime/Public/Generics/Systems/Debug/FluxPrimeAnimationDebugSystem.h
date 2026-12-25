@@ -5,6 +5,13 @@ USTRUCT(BlueprintType)
 struct FLUXPRIME_API FFluxPrimeAnimationDebugSystem : public FFluxPrimeBaseDebugSystem
 {
 	GENERATED_BODY()
+
+public:
+	FFluxPrimeAnimationDebugSystem();
+
+	void Initialized(const FFluxPrimeDebugInitContext& Context);
+	void ExecuteDebug(const FFluxPrimeDebugExecuteContext& Context, FFluxPrimeDebugFrame& Frame) const;
+
 	UPROPERTY(EditAnywhere, Category="Data")
 	FFluxPrimeDataConfig Location;
 	
@@ -13,6 +20,9 @@ struct FLUXPRIME_API FFluxPrimeAnimationDebugSystem : public FFluxPrimeBaseDebug
 	
 	UPROPERTY(EditAnywhere, Category="Data")
 	FFluxPrimeDataConfig AnimState;
+
+	UPROPERTY(EditAnywhere, Category="Data")
+	FFluxPrimeDataConfig ActiveClipIndex;
 	
 	UPROPERTY(EditAnywhere, Category="Data")
 	FFluxPrimeDataConfig StartTimeAnim;
@@ -31,7 +41,4 @@ struct FLUXPRIME_API FFluxPrimeAnimationDebugSystem : public FFluxPrimeBaseDebug
 	
 	UPROPERTY(EditAnywhere, Category="Presentation")
 	FColor TargetLineColor = FColor::Blue;
-	
-	void Initialized(const FFluxPrimeDebugInitContext& Context);
-	void ExecuteDebug(const FFluxPrimeDebugExecuteContext& Context, FFluxPrimeDebugFrame& Frame) const;
 };

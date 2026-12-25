@@ -17,6 +17,7 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ModularInt16, "FluxPrime.Tests.Modular.Int16")
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ModularInt32, "FluxPrime.Tests.Modular.Int32");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ModularInt8, "FluxPrime.Tests.Modular.Int8");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ModularFloat, "FluxPrime.Tests.Modular.Float");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ModularClipIndex, "FluxPrime.Tests.Modular.ClipIndex");
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFluxPrimeModularTest, "FluxPrime.Debug.Modular", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FFluxPrimeModularTest::RunTest(const FString& Parameters)
 {
@@ -69,7 +70,7 @@ bool FFluxPrimeModularTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Movement"), Frame.Labels[0].Text, FString(TEXT("CrowdA #0 | v=5 | max=150 | wp=0")));
 		TestEqual(TEXT("Identity"), Frame.Labels[1].Text, FString(TEXT("CrowdA | renderRow=0 | storedId=50")));
 		TestEqual(TEXT("Health"), Frame.Labels[2].Text, FString(TEXT("Health #0 | hp=50 | alive")));
-		TestEqual(TEXT("Animation optional values"), Frame.Labels[3].Text, FString(TEXT("Anim #0 | state=3 | anim=n/a | t=n/a | notify=n/a")));
+		TestEqual(TEXT("Animation optional values"), Frame.Labels[3].Text, FString(TEXT("Anim #0 | state=3 | anim=n/a | clip=n/a | t=n/a | notify=n/a")));
 		TestEqual(TEXT("Boids"), Frame.Labels[4].Text, FString(TEXT("Boids #0 | size=50 | radius=30.0")));
 		TestEqual(TEXT("Navigation"), Frame.Labels[5].Text, FString(TEXT("Nav #0 | wp=0 | wait=0.0")));
 		TestEqual(TEXT("Grid sampled occupancy"), Frame.Labels[6].Text, FString(TEXT("Grid #0 | Stored cell (post-manager)=0 | members=2 (sampled)")));
@@ -89,6 +90,36 @@ bool FFluxPrimeModularTest::RunTest(const FString& Parameters)
 	Limits.MaxLabels = 256; Run();
 	TestEqual(TEXT("Invalid system fails locally"), Frame.Labels.Num(), 12);
 	for (int32 I = 0; I < 5; ++I) TestTrue(TEXT("No entity writes"), FMemory::Memcmp(Before[I].GetData(), Stores[0].PeekRawBufferData(I), Before[I].Num()) == 0);
+
+	// Optional ActiveClipIndex readout: default ExpectedStructType, bound value, and post-swap fidelity.
+	{
+		FFluxPrimeAnimationDebugSystem DefaultAnimDebug;
+		TestEqual(TEXT("Default ActiveClipIndex ExpectedStructType is FFluxPrimeWrapperInt32"),
+			DefaultAnimDebug.ActiveClipIndex.ExpectedStructType, FFluxPrimeWrapperInt32::StaticStruct());
+
+		const auto ClipCfg = Add(TAG_ModularClipIndex, FFluxPrimeWrapperInt32::StaticStruct());
+		auto* Clips = reinterpret_cast<FFluxPrimeWrapperInt32*>(Stores[0].GetRawBufferData(Stores[0].GetDataID(TAG_ModularClipIndex)));
+		Clips[0].ValueInt32 = 7;
+		Clips[1].ValueInt32 = 19;
+
+		auto& AnimSys = Systems[3].GetMutable<FFluxPrimeAnimationDebugSystem>();
+		AnimSys.ActiveClipIndex.EntityDataTag = ClipCfg.EntityDataTag;
+		FluxPrimeInitializeDebugSystems(View, Meta, Systems, Entries);
+		Run();
+		TestTrue(TEXT("Bound ActiveClipIndex renders clip=7 on row 0"),
+			Frame.Labels.ContainsByPredicate([](const FFluxPrimeDebugLabel& L)
+			{
+				return L.Text.Contains(TEXT("Anim #0")) && L.Text.Contains(TEXT("clip=7"));
+			}));
+
+		Stores[0].SwapManualBuffer(0, 1);
+		Run();
+		TestTrue(TEXT("Post-swap row 0 renders survivor clip=19"),
+			Frame.Labels.ContainsByPredicate([](const FFluxPrimeDebugLabel& L)
+			{
+				return L.Text.Contains(TEXT("Anim #0")) && L.Text.Contains(TEXT("clip=19"));
+			}));
+	}
 	return true;
 }
 #endif
