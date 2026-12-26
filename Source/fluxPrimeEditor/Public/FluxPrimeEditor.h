@@ -25,5 +25,7 @@ public:
 
 private:
 	FName DataConfigEditorStructName = NAME_None;
+	FName IntRangeStructName = NAME_None;
+	FName FloatRangeStructName = NAME_None;
 	bool bCustomizationsRegistered = false;
 };

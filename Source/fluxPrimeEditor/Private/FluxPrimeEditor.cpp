@@ -4,7 +4,9 @@
 
 #include "Details/FluxPrimeDataConfigCustomization.h"
 #include "Details/FluxPrimeDataConfigEditorCustomization.h"
+#include "Details/FluxPrimeRangeCustomization.h"
 #include "Framework/Configurations/FluxPrimeDataStoreConfiguration.h"
+#include "Framework/Data/FluxPrimeRangeTypes.h"
 #include "Misc/CommandLine.h"
 #include "PropertyEditorModule.h"
 #include "Authoring/FluxPrimeAssetFactory.h"
@@ -29,10 +31,18 @@ void FFluxPrimeEditorModule::StartupModule()
 
 	bCustomizationsRegistered = true;
 	DataConfigEditorStructName = FFluxPrimeDataConfigEditor::StaticStruct()->GetFName();
+	IntRangeStructName = FFluxPrimeIntRange::StaticStruct()->GetFName();
+	FloatRangeStructName = FFluxPrimeFloatRange::StaticStruct()->GetFName();
 	FPropertyEditorModule& PropertyEditor = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
 	PropertyEditor.RegisterCustomPropertyTypeLayout(
 		DataConfigEditorStructName,
 		FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FFluxPrimeDataConfigEditorCustomization::MakeInstance));
+	PropertyEditor.RegisterCustomPropertyTypeLayout(
+		IntRangeStructName,
+		FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FFluxPrimeIntRangeCustomization::MakeInstance));
+	PropertyEditor.RegisterCustomPropertyTypeLayout(
+		FloatRangeStructName,
+		FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FFluxPrimeFloatRangeCustomization::MakeInstance));
 	PropertyEditor.NotifyCustomizationModuleChanged();
 	FluxPrimeWorkbench::Register();
 	UFluxPrimeAssetFactory::Category = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get().RegisterAdvancedAssetCategory(TEXT("fluxPrime"), FText::FromString(TEXT("fluxPrime")));
@@ -45,14 +55,24 @@ void FFluxPrimeEditorModule::ShutdownModule()
 {
 	if (bCustomizationsRegistered)
 	{
-		if (!DataConfigEditorStructName.IsNone())
+		if (FPropertyEditorModule* PropertyEditor = FModuleManager::GetModulePtr<FPropertyEditorModule>(TEXT("PropertyEditor")))
 		{
-			if (FPropertyEditorModule* PropertyEditor = FModuleManager::GetModulePtr<FPropertyEditorModule>(TEXT("PropertyEditor")))
+			if (!DataConfigEditorStructName.IsNone())
 			{
 				PropertyEditor->UnregisterCustomPropertyTypeLayout(DataConfigEditorStructName);
 			}
-			DataConfigEditorStructName = NAME_None;
+			if (!IntRangeStructName.IsNone())
+			{
+				PropertyEditor->UnregisterCustomPropertyTypeLayout(IntRangeStructName);
+			}
+			if (!FloatRangeStructName.IsNone())
+			{
+				PropertyEditor->UnregisterCustomPropertyTypeLayout(FloatRangeStructName);
+			}
 		}
+		DataConfigEditorStructName = NAME_None;
+		IntRangeStructName = NAME_None;
+		FloatRangeStructName = NAME_None;
 		UToolMenus::UnRegisterStartupCallback(AuthoringMenuStartupHandle);
 		FluxPrimeAuthoringMenus::Unregister();
 		FluxPrimeWorkbench::Unregister();

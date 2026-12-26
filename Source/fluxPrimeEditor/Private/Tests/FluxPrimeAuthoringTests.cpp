@@ -210,7 +210,7 @@ bool FFluxPrimeRegistrationUndoTest::RunTest(const FString& Parameters)
 	UFluxPrimeAnimationData* VAT = NewObject<UFluxPrimeAnimationData>(VATPackage, TEXT("VAT"));
 	UFluxPrimeEditorTestIdentity* Identity = NewObject<UFluxPrimeEditorTestIdentity>(ContentPackage);
 	Identity->Identity = TEXT("Undoable");
-	Identity->Size = 1;
+	Identity->Size = FFluxPrimeIntRange(1);
 	Identity->StateIdentity = State;
 	Identity->Mesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Engine/BasicShapes/Cube.Cube")));
 	Identity->AnimationData = TSoftObjectPtr<UFluxPrimeAnimationData>(FSoftObjectPath(VAT));
@@ -438,7 +438,7 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 	const FString BoneRotPackageName = VAT->BoneRotationTexture.ToSoftObjectPath().GetLongPackageName();
 	const FString BoneWeightPackageName = VAT->BoneWeightTexture.ToSoftObjectPath().GetLongPackageName();
 	// Dirty the live object so a reload must overwrite it with the saved value.
-	Identity->Size = 12345;
+	Identity->Size = FFluxPrimeIntRange(12345);
 
 	for (UObject* Asset : Result.CreatedAssets)
 	{
@@ -463,7 +463,7 @@ bool FFluxPrimeDraftPersistenceTest::RunTest(const FString& Parameters)
 		if (TestNotNull(TEXT("Identity comes back after reload"), Reloaded))
 		{
 			TestTrue(TEXT("Draft keeps its concrete identity class"), Reloaded->GetClass() == ExpectedIdentityClass);
-			TestEqual(TEXT("Saved size wins over the in-memory edit"), Reloaded->Size, 0);
+			TestEqual(TEXT("Saved size wins over the in-memory edit"), Reloaded->Size, FFluxPrimeIntRange(5, 5));
 
 			TArray<FFluxPrimeConfigReference> Refs;
 			Reloaded->GetConfigurationReferences(Refs);

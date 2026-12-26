@@ -124,13 +124,15 @@ public:
 				return false;
 			}
 
-			const int32 EntitySize = EntityCatalog[Index].EntityIdentity->Size;
-			if (EntitySize < 0 || EntitySize > TNumericLimits<int16>::Max())
+			const FFluxPrimeIntRange& EntitySizeRange = EntityCatalog[Index].EntityIdentity->Size;
+			if (EntitySizeRange.Min > EntitySizeRange.Max
+				|| EntitySizeRange.Min < 0
+				|| EntitySizeRange.Max > TNumericLimits<int16>::Max())
 			{
 				IsAllDataValid = false;
 				UE_LOG(LogFluxPrime, Error,
-					TEXT("Data module cannot initialize archetype %d: identity size %d is outside the valid Int16 range [0, %d]."),
-					Index, EntitySize, TNumericLimits<int16>::Max());
+					TEXT("Data module cannot initialize archetype %d: identity size range [%d..%d] is outside the valid Int16 range [0, %d] or inverted."),
+					Index, EntitySizeRange.Min, EntitySizeRange.Max, TNumericLimits<int16>::Max());
 				return false;
 			}
 		}
@@ -181,7 +183,7 @@ public:
 			FFluxPrimeWrapperInt16* InstanceIDs = reinterpret_cast<FFluxPrimeWrapperInt16*>(Store.GetRawBufferData(EntityDataIdID[Index]));
 			FFluxPrimeWrapperInt16* Sizes = reinterpret_cast<FFluxPrimeWrapperInt16*>(Store.GetRawBufferData(EntityDataSizeID[Index]));
 
-			const int16 EntitySize = static_cast<int16>(EntityCatalog[Index].EntityIdentity->Size);
+			const int16 EntitySize = static_cast<int16>(EntityCatalog[Index].EntityIdentity->Size.Min);
 			const int32 PoolCount = EntityCatalog[Index].TotalEntityOnPool;
 
 			Components[Index]->ClearInstances();

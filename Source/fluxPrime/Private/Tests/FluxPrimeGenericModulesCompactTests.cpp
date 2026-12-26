@@ -225,7 +225,7 @@ bool FFluxPrimeGenericDataModuleRollbackTest::RunTest(const FString& Parameters)
 
 	UFluxPrimeTestAbilityEntityConfig* Identity = NewObject<UFluxPrimeTestAbilityEntityConfig>(Outer);
 	Identity->Identity = FName(TEXT("Pedestrian"));
-	Identity->Size = 42;
+	Identity->Size = FFluxPrimeIntRange(42);
 
 	TArray<FFluxPrimeArchetypeEntityCatalog> Catalog;
 	{
@@ -300,17 +300,17 @@ bool FFluxPrimeGenericDataModuleRollbackTest::RunTest(const FString& Parameters)
 	Catalog[0].TotalEntityOnPool = 4;
 
 	// Rollback 2: EntityIdentity->Size > int16::Max (32768).
-	Identity->Size = static_cast<int32>(TNumericLimits<int16>::Max()) + 1;
+	Identity->Size = FFluxPrimeIntRange(static_cast<int32>(TNumericLimits<int16>::Max()) + 1);
 	AddExpectedError(TEXT("outside the valid Int16 range"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestFalse(TEXT("Size > int16::Max rejected"), DataModule.Initialized(Context));
 	VerifySentinelPreserved(TEXT("SizeOverflow"));
 
 	// Rollback 3: EntityIdentity->Size < 0.
-	Identity->Size = -1;
+	Identity->Size = FFluxPrimeIntRange(-1);
 	AddExpectedError(TEXT("outside the valid Int16 range"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestFalse(TEXT("Negative Size rejected"), DataModule.Initialized(Context));
 	VerifySentinelPreserved(TEXT("NegativeSize"));
-	Identity->Size = 42;
+	Identity->Size = FFluxPrimeIntRange(42);
 
 	// Rollback 4: PendingStores partial build failure (missing Size tag in schema) must NOT overwrite live DataStores via MoveTemp.
 	UFluxPrimeDataStoreConfiguration* IncompleteSchema = NewObject<UFluxPrimeDataStoreConfiguration>(Outer);
@@ -356,7 +356,7 @@ bool FFluxPrimeGenericSpawnerPedestrianTest::RunTest(const FString& Parameters)
 	UObject* Outer = GetTransientPackage();
 	UFluxPrimeTestAbilityEntityConfig* PedestrianIdentity = NewObject<UFluxPrimeTestAbilityEntityConfig>(Outer);
 	PedestrianIdentity->Identity = FName(TEXT("Pedestrian"));
-	PedestrianIdentity->Size = 35;
+	PedestrianIdentity->Size = FFluxPrimeIntRange(35);
 
 	// Store has ONLY the 6 core columns — intentionally NO Health, NO MaxSpeed, NO Ability, NO Nav, NO Animation.
 	TArray<FFluxPrimeArchetypeDataStore> Stores;
@@ -478,7 +478,7 @@ bool FFluxPrimeGenericSpawnerRespawnWithValuesTest::RunTest(const FString& Param
 	UObject* Outer = GetTransientPackage();
 	UFluxPrimeTestAbilityEntityConfig* Identity = NewObject<UFluxPrimeTestAbilityEntityConfig>(Outer);
 	Identity->Identity = FName(TEXT("HybridUnit"));
-	Identity->Size = 50;
+	Identity->Size = FFluxPrimeIntRange(50);
 
 	TArray<FFluxPrimeArchetypeDataStore> Stores;
 	Stores.SetNum(1);
@@ -486,7 +486,6 @@ bool FFluxPrimeGenericSpawnerRespawnWithValuesTest::RunTest(const FString& Param
 
 	FFluxPrimeSpawnerModule Spawner;
 	ConfigureFullOptionalSpawnerTags(Spawner);
-	Spawner.SetRandomOffsetPercent(0.5f); // Must NOT perturb RespawnWithValues exact speed.
 	Spawner.Initialized(Stores, true);
 	TestTrue(TEXT("Full-optional spawner initializes cleanly"), Spawner.IsAllDataValid);
 
@@ -789,7 +788,7 @@ bool FFluxPrimeGenericSpawnerPlaybackResetTest::RunTest(const FString& Parameter
 {
 	UFluxPrimeTestAbilityEntityConfig* Identity = NewObject<UFluxPrimeTestAbilityEntityConfig>(GetTransientPackage());
 	Identity->Identity = FName(TEXT("RecycledPedestrian"));
-	Identity->Size = 32;
+	Identity->Size = FFluxPrimeIntRange(32);
 
 	TMap<FName, int8> EntityTypes;
 	EntityTypes.Add(Identity->Identity, 0);

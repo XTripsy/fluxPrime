@@ -8,6 +8,10 @@
 #include "Framework/Configurations/FluxPrimeEntityCatalogConfiguration.h"
 #include "Framework/Configurations/FluxPrimeModuleConfiguration.h"
 #include "Framework/Configurations/FluxPrimeSystemsConfiguration.h"
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#include "UObject/UnrealType.h"
+#endif
 
 namespace
 {
@@ -180,3 +184,42 @@ FFluxPrimeBPEntityFacts UFluxPrimeBaseEntityConfiguration::GetConfigurationFacts
 	GetConfigurationFacts(Facts);
 	return FluxPrimeBlueprintCapabilities::ToBPEntityFacts(Facts);
 }
+
+#if WITH_EDITOR
+void UFluxPrimeBaseEntityConfiguration::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+
+	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
+	const FName MemberPropertyName = PropertyChangedEvent.GetMemberPropertyName();
+	const FName SizePropName = GET_MEMBER_NAME_CHECKED(UFluxPrimeBaseEntityConfiguration, Size);
+	if (PropertyName == SizePropName || MemberPropertyName == SizePropName)
+	{
+		Size.Normalize(1, static_cast<int32>(TNumericLimits<int16>::Max()));
+	}
+}
+
+EDataValidationResult UFluxPrimeBaseEntityConfiguration::IsDataValid(FDataValidationContext& Context) const
+{
+	EDataValidationResult Result = Super::IsDataValid(Context);
+	constexpr int32 MinSize = 1;
+	constexpr int32 MaxSize = static_cast<int32>(TNumericLimits<int16>::Max());
+
+	if (Size.Min > Size.Max)
+	{
+		Context.AddError(FText::FromString(FString::Printf(
+			TEXT("Size range is inverted (Min=%d > Max=%d); Min must be <= Max."),
+			Size.Min, Size.Max)));
+		Result = EDataValidationResult::Invalid;
+	}
+	if (Size.Min < MinSize || Size.Max > MaxSize)
+	{
+		Context.AddError(FText::FromString(FString::Printf(
+			TEXT("Size range [%d..%d] is outside valid int16 carrier limits [%d..%d]."),
+			Size.Min, Size.Max, MinSize, MaxSize)));
+		Result = EDataValidationResult::Invalid;
+	}
+
+	return Result;
+}
+#endif

@@ -7,6 +7,7 @@
 #include "Engine/DataAsset.h"
 #include "Framework/Capabilities/FluxPrimeBlueprintCapabilities.h"
 #include "Framework/Capabilities/FluxPrimeCapabilities.h"
+#include "Framework/Data/FluxPrimeRangeTypes.h"
 #include "FluxPrimeBaseEntityConfiguration.generated.h"
 
 class UStaticMesh;
@@ -58,6 +59,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "FluxPrime|Configuration", meta = (DisplayName = "Get Configuration Facts", ToolTip = "Returns ordered ability requests and required capabilities declared by this entity configuration."))
 	FFluxPrimeBPEntityFacts GetConfigurationFactsBP() const;
 
+#if WITH_EDITOR
+	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
+#endif
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Configuration")
 	TSoftObjectPtr<UStaticMesh> Mesh;
 
@@ -67,6 +73,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Configuration")
 	FName Identity;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Configuration")
-	int32 Size = 0;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Configuration", meta = (ClampMin = "1", ClampMax = "32767", UIMin = "1", UIMax = "32767"))
+	FFluxPrimeIntRange Size = FFluxPrimeIntRange(5, 5);
 };

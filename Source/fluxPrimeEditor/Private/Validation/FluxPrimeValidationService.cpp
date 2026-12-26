@@ -725,13 +725,15 @@ namespace
 				}
 			}
 
-			if (BaseIdentity->Size < 1 || BaseIdentity->Size > MaxPoolOrSize)
+			if (BaseIdentity->Size.Min > BaseIdentity->Size.Max
+				|| BaseIdentity->Size.Min < 1
+				|| BaseIdentity->Size.Max > MaxPoolOrSize)
 			{
 				Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.SizeRange"),
-					FString::Printf(TEXT("Identity '%s' has size %d; the int16 size buffer requires 1..%d."),
-						*BaseIdentity->Identity.ToString(), BaseIdentity->Size, MaxPoolOrSize),
+					FString::Printf(TEXT("Identity '%s' has size range [%d..%d]; the int16 size buffer requires 1 <= Min <= Max <= %d."),
+						*BaseIdentity->Identity.ToString(), BaseIdentity->Size.Min, BaseIdentity->Size.Max, MaxPoolOrSize),
 					EFluxPrimeValidationRole::Any, BaseIdentity, TEXT("Size"),
-					TEXT("Set Size between 1 and 32767."));
+					TEXT("Set Size Min <= Max between 1 and 32767."));
 			}
 
 			(void)Registry;
@@ -2493,12 +2495,15 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateDraft(const UFlu
 			TEXT("Create or assign a VAT asset before registration."));
 	}
 
-	if (Identity->Size < 0 || Identity->Size > MaxPoolOrSize)
+	if (Identity->Size.Min > Identity->Size.Max
+		|| Identity->Size.Min < 0
+		|| Identity->Size.Max > MaxPoolOrSize)
 	{
 		Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Draft.SizeRange"),
-			FString::Printf(TEXT("The draft size %d is outside 0..%d."), Identity->Size, MaxPoolOrSize),
+			FString::Printf(TEXT("The draft size range [%d..%d] is inverted or outside 0..%d."),
+				Identity->Size.Min, Identity->Size.Max, MaxPoolOrSize),
 			EFluxPrimeValidationRole::Any, Identity, TEXT("Size"),
-			TEXT("Set Size between 1 and 32767."));
+			TEXT("Set Size Min <= Max between 1 and 32767."));
 	}
 
 	FFluxPrimeConfigurationView View;
@@ -2629,12 +2634,15 @@ FFluxPrimeValidationReport FFluxPrimeValidationService::ValidateCatalogEntry(con
 		}
 	}
 
-	if (Identity->Size < 1 || Identity->Size > MaxPoolOrSize)
+	if (Identity->Size.Min > Identity->Size.Max
+		|| Identity->Size.Min < 1
+		|| Identity->Size.Max > MaxPoolOrSize)
 	{
 		Report.Add(EFluxPrimeDiagnosticSeverity::Error, TEXT("Catalog.SizeRange"),
-			FString::Printf(TEXT("Size %d is outside 1..%d."), Identity->Size, MaxPoolOrSize),
+			FString::Printf(TEXT("Size range [%d..%d] is inverted or outside 1..%d."),
+				Identity->Size.Min, Identity->Size.Max, MaxPoolOrSize),
 			EFluxPrimeValidationRole::Any, Identity, TEXT("Size"),
-			TEXT("Set Size between 1 and 32767."));
+			TEXT("Set Size Min <= Max between 1 and 32767."));
 	}
 
 	FFluxPrimeCatalogCandidate Candidate;

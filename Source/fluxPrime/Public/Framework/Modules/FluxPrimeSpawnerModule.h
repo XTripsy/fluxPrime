@@ -141,7 +141,7 @@ struct FLUXPRIME_API FFluxPrimeSpawnerContext
 
 /**
  * Custom simulation state values for deterministic entity re-injection (e.g., AActor handover demotion).
- * Unlike SpawnEntity, RespawnWithValues never applies RandomOffsetPercent speed jitter.
+ * Always restores exact Speed, Health, Velocity, CurrentWaypoint, and ConditionAlive without RNG variance.
  */
 struct FLUXPRIME_API FFluxPrimeRespawnValues
 {
@@ -358,11 +358,7 @@ public:
 
 		if (FFluxPrimeWrapperFloat* MaxSpeed = TryGetBuffer<FFluxPrimeWrapperFloat>(*DataStore, EntityDataMaxSpeedID, IndexDataID))
 		{
-			const float OffsetPercent = FMath::Clamp(RandomOffsetPercent, 0.0f, 1.0f);
-			const float BaseSpeed = FMath::Max(0.0f, Context.BaseSpeed);
-			MaxSpeed[IndexSelected].ValueFloat = FMath::FRandRange(
-				BaseSpeed * (1.0f - OffsetPercent),
-				BaseSpeed * (1.0f + OffsetPercent));
+			MaxSpeed[IndexSelected].ValueFloat = FMath::Max(0.0f, Context.BaseSpeed);
 		}
 
 		DataStore->SetActiveEntityCount(IndexSelected + 1);
@@ -475,13 +471,6 @@ public:
 		}
 		return true;
 	}
-
-	void SetRandomOffsetPercent(const float InPercent)
-	{
-		RandomOffsetPercent = FMath::Clamp(InPercent, 0.0f, 1.0f);
-	}
-
-	float GetRandomOffsetPercent() const { return RandomOffsetPercent; }
 
 	bool IsInitializedReady() const { return bIsInitialized && IsAllDataValid; }
 
@@ -710,9 +699,6 @@ private:
 			FFluxPrimeAnimationRowConfig::ResetRow(DataStore, PlaybackRowIDs[IndexDataID], IndexSelected);
 		}
 	}
-
-	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float RandomOffsetPercent = 0.5f;
 
 	bool bHasAuthorityState = false;
 	bool bIsInitialized = false;

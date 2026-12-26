@@ -155,7 +155,7 @@ bool FFluxPrimeGenericRuntimeBootAndTeardownTest::RunTest(const FString& Paramet
 
 	UFluxPrimeGenericBootTestEntityConfig* EntityA = NewObject<UFluxPrimeGenericBootTestEntityConfig>(Controller);
 	EntityA->Identity = FName(TEXT("PedestrianA"));
-	EntityA->Size = 35;
+	EntityA->Size = FFluxPrimeIntRange(35);
 	EntityA->Mesh = MeshA;
 	EntityA->StateIdentity = StateConfigA;
 	EntityA->AnimationData = AnimDataA;
@@ -164,7 +164,7 @@ bool FFluxPrimeGenericRuntimeBootAndTeardownTest::RunTest(const FString& Paramet
 
 	UFluxPrimeGenericBootTestEntityConfig* EntityB = NewObject<UFluxPrimeGenericBootTestEntityConfig>(Controller);
 	EntityB->Identity = FName(TEXT("PedestrianB"));
-	EntityB->Size = 40;
+	EntityB->Size = FFluxPrimeIntRange(40);
 	EntityB->Mesh = MeshB;
 	EntityB->StateIdentity = StateConfigB;
 	EntityB->bEmitAnimationSlot = true;

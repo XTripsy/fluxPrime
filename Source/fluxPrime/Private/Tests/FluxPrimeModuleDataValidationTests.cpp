@@ -154,7 +154,7 @@ bool FFluxPrimePlaybackRowProfilesTest::RunTest(const FString& Parameters)
 
 	// 2. DataModule: Legacy (empty), Profile A (4B), Profile B (8B), Profile C (24B) + INDEX_NONE init + client schema gate.
 	UFluxPrimeEntityConfiguration* EntityConfig = NewObject<UFluxPrimeEntityConfiguration>(GetTransientPackage());
-	EntityConfig->Size = 32;
+	EntityConfig->Size = FFluxPrimeIntRange(32);
 
 	TArray<FFluxPrimeArchetypeEntityCatalog> Catalog;
 	Catalog.SetNum(1);
